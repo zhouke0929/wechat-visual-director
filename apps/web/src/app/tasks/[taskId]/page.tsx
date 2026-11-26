@@ -3,6 +3,7 @@
 import Link, { useRouteParam } from "@/lib/router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BackIcon } from "@/components/icons";
+import { LocalSettingsLink } from "@/components/software-update";
 import { ImageReviewPanel } from "@/components/image-review-panel";
 import { CoverReviewPanel } from "@/components/cover-review-panel";
 import { HostImageEntry } from "@/components/host-image-entry";
@@ -966,7 +967,7 @@ export default function TaskReviewPage() {
           <h1>{detail.task.title}</h1>
         </div>
         <div className="review-topbar-actions">
-          <Link className="review-settings-link" href="/settings">本地设置</Link>
+          <LocalSettingsLink className="review-settings-link" />
           {workingCopyVisible && activePlan ? (
             <button
               className={`working-copy-button${wechatPublisher?.ready ? "" : " working-copy-primary"}`}

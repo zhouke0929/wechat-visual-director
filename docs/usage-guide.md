@@ -120,6 +120,10 @@ Agent 应核对实际安装版本与本次目标版本相同，再检查最终�
 
 ## 升级卸载与数据保留
 
+打开支持更新提醒的工作台时，只有确认当前平台有可安装的正式新版，「本地设置」入口才会出现小红点。点进去可以查看该版本的 GitHub 发布说明，也可以点「复制升级指令」，把指令发给 Agent。复制本身不会安装软件或中断当前任务。
+
+不打算升级，点「忽略此版本」即可：更新栏和小红点都会消失，之后的新版仍可提醒。没有提示也可以直接让 Agent 升级；未包含提醒功能的旧版同样适用。
+
 ### 数据存在哪里
 
 Windows 程序默认位于 `%LOCALAPPDATA%\wechat-visual-director`（部分宿主会重定向这个目录），但升级后的正式安装把共享历史固定放在 `%USERPROFILE%\.wechat-visual-director`。换 Agent 时优先打开共享登记中的工作台，不再各建一份历史。macOS 仍使用 `~/Library/Application Support/wechat-visual-director`。

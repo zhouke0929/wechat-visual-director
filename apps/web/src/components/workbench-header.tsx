@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import Link from "@/lib/router";
 import { getApplicationVersion } from "@/lib/api";
+import { LocalSettingsLink } from "@/components/software-update";
 
 const sections = [
   { href: "/tasks", label: "最近任务" },
@@ -31,7 +32,9 @@ export function WorkbenchHeader({ current, detail = false }: {
         <span className="wordmark-en">WECHAT VISUAL DIRECTOR</span>
       </Link>
       <nav className="workspace-nav" aria-label="工作台导航">
-        {sections.map(({ href, label }) => (
+        {sections.map(({ href, label }) => href === "/settings" ? (
+          <LocalSettingsLink key={href} current={current === href} />
+        ) : (
           <Link key={href} href={href} aria-current={href === current ? (detail ? "location" : "page") : undefined}>
             {label}
           </Link>

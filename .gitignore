@@ -20,6 +20,8 @@ out/
 .env.local
 *.local
 .runtime/
+/software-update-cache.json
+/software-update-preferences.json
 .visual-director-test-runtime/
 setup-preferences.json
 workbench-onboarding.json

@@ -134,7 +134,12 @@ from .delivery import (
 )
 from .wechat_publisher import WechatDraftPublisher
 from .repository import NotFoundError, PlanAlreadyExistsError, PublicationLockedError, Repository, VersionConflictError
+from .software_update import SoftwareUpdate
 from .version import TASK_WORKFLOW_CONTRACT_VERSION, application_version, runtime_identity
+
+
+class IgnoreSoftwareUpdateRequest(BaseModel):
+    version: str = Field(min_length=1, max_length=64)
 
 
 class GeneratePlansRequest(BaseModel):
@@ -597,6 +602,7 @@ def create_app(
         )
     )
     app.state.public_ip_probe = public_ip_probe or PublicIpProbe()
+    app.state.software_update = SoftwareUpdate(app.state.runtime_env_path.parent, application_version())
     app.state.setup_preferences_path = app.state.runtime_env_path.parent / "setup-preferences.json"
     app.state.onboarding_path = app.state.runtime_env_path.parent / "workbench-onboarding.json"
     app.state.provider_status_path = app.state.runtime_env_path.parent / "provider-status.json"
@@ -1538,6 +1544,25 @@ def create_app(
             return {"onboarding": acknowledge_workbench_onboarding(app.state.onboarding_path)}
         except OSError:
             return _error(500, "onboarding_save_failed", "暂时无法保存指南状态，请稍后重试。")
+
+    @app.get("/api/v1/settings/software-update")
+    def software_update_status() -> dict[str, Any]:
+        return app.state.software_update.status()
+
+    @app.post("/api/v1/settings/software-update/ignore")
+    def ignore_software_update(
+        payload: IgnoreSoftwareUpdateRequest,
+        request: Request,
+        x_settings_intent: str | None = Header(default=None, alias="X-Settings-Intent"),
+    ) -> Any:
+        if not _local_settings_request(request, x_settings_intent):
+            return _error(403, "local_settings_required", "请在本机工作台忽略此版本。")
+        try:
+            return app.state.software_update.ignore(payload.version)
+        except ValueError:
+            return _error(409, "software_update_changed", "可用版本已变化，请刷新后重试。")
+        except OSError:
+            return _error(500, "software_update_ignore_failed", "未能保存忽略设置，请稍后重试。")
 
     @app.put("/api/v1/settings/setup-preferences")
     def update_setup_preferences(

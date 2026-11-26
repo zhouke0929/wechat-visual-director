@@ -75,6 +75,25 @@ export async function getApplicationVersion(): Promise<string> {
   return payload.application_version;
 }
 
+export type SoftwareUpdate = {
+  current_version: string;
+  update: { version: string; release_url: string } | null;
+};
+
+export async function getSoftwareUpdate(): Promise<SoftwareUpdate> {
+  const response = await fetchWithTimeout(`${API_BASE}/settings/software-update`, { cache: "no-store" });
+  return parseResponse<SoftwareUpdate>(response);
+}
+
+export async function ignoreSoftwareUpdate(version: string): Promise<SoftwareUpdate> {
+  const response = await fetchWithTimeout(`${API_BASE}/settings/software-update/ignore`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Settings-Intent": "local-operator" },
+    body: JSON.stringify({ version }),
+  });
+  return parseResponse<SoftwareUpdate>(response);
+}
+
 export async function assertRuntimeCompatibility(): Promise<RuntimeHealth> {
   const response = await fetchWithTimeout(`${API_ORIGIN}/health`, { cache: "no-store" });
   const payload = await parseResponse<RuntimeHealth>(response);

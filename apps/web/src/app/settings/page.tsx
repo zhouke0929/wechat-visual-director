@@ -5,6 +5,7 @@ import { FormEvent, useEffect, useLayoutEffect, useState } from "react";
 import { CheckIcon } from "@/components/icons";
 import { WorkspacePageIntro } from "@/components/workspace-page";
 import { WorkbenchHeader } from "@/components/workbench-header";
+import { SoftwareUpdateNotice } from "@/components/software-update";
 import {
   getCapabilitySettings,
   getImageProviderSettings,
@@ -260,6 +261,7 @@ export default function ImageProviderSettingsPage() {
     <main className={`workspace-page ${styles.page}`}>
       <WorkbenchHeader current="/settings" />
       <WorkspacePageIntro eyebrow="LOCAL SETUP" title="本地设置" description="按需配置生图和公众号草稿。设置保存在这台电脑上，换个对话也能用。" />
+      <SoftwareUpdateNotice />
 
       {loading ? (
         <section className={styles.loading} aria-live="polite">
