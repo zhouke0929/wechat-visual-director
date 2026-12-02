@@ -95,9 +95,9 @@ Seedream 是图片模型；Seedance 是视频模型，不应出现在图片 Prov
 - 核心优先调用本机已有的 Tesseract 中文 OCR。OCR 核对的是模型实际被要求绘制的标题和标签；引擎缺失、识别失败或未完整匹配时，候选保持“需人工核对”，运营逐项确认后才能采用。
 - 每个候选保存模型原始输出和最终候选，便于核对图片服务的真实返回与工作台最终展示。
 
-## 图片视觉意图 V3
+## 图片视觉意图
 
-图片槽不再只保存“信息图/氛围图”标签。核心会先生成供应商无关的 `image_visual_intent.v3`，再由 Seedream、Gemini 或 OpenAI Adapter 编译为各自 Prompt：
+新稿使用供应商无关的 `image_visual_intent.v4`。宿主先根据原文选择用途、事实与信息关系；主题负责视觉处理，各图片 Adapter 只把同一意图编译成 Prompt。旧稿沿用已保存的版本，不重新解释旧候选。
 
 | 字段 | 作用 |
 |---|---|
@@ -111,7 +111,7 @@ Seedream 是图片模型；Seedance 是视频模型，不应出现在图片 Prov
 | `visual_grammar.spatial_zones` | 标题、核心场景和节点在画布中的空间区域 |
 | `visual_grammar.node_visuals` | 每个原文标签对应的具象物体或人物动作，只承担象征作用 |
 | `visual_grammar.connector_language` | 道路、桥、时间带或引导线等统一连接方式 |
-| `visual_grammar.display_labels` | 首轮排版从对应原文选出的上图标签，缺省时本地提取。图片 API 和宿主生图均使用已绑定的文案，不再总结 |
+| `visual_grammar.display_labels` | 首轮排版按原序绑定的上图文案；能完整放下的短原句可直接使用，不从长句自动摘词。图片 API 和宿主生图使用同一份文案 |
 | `visual_grammar.text_mode` | 长节点使用 `label_only`，全部较短时使用 `verbatim_full_copy` |
 | `visual_grammar.title_mode` | 结构信息图只保留原文语义标题，移除“第二层 / PART 02”等规划脚手架；氛围图不排标题 |
 | `visual_grammar.content_occupancy` | 核心内容占画布 70%–85%，避免把防裁切安全区误做成大面积留白 |

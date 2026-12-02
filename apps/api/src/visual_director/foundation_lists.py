@@ -61,9 +61,13 @@ def _render_list(
                 f'<p{field_attrs} style="{item_style}">{item}</p>'
                 f'<span style="display:inline-block;width:12%;padding:12px 0;color:{secondary};font-size:14px;font-weight:800;text-align:right;vertical-align:top;">{"□" if semantic_role == "action_checklist" else "·"}</span></section>'
             )
+        caption = (
+            '<p style="margin:0;padding:7px 0;color:#71807A;font-family:Georgia,serif;font-size:8px;font-weight:800;letter-spacing:.16em;">AUDIT TRACK</p>'
+            if semantic_role != "neutral" else ""
+        )
         return (
             f'<section style="margin:22px 0 25px;border-top:4px solid {accent};">'
-            f'<p style="margin:0;padding:7px 0;color:#71807A;font-family:Georgia,serif;font-size:8px;font-weight:800;letter-spacing:.16em;">AUDIT TRACK</p>'
+            f'{caption}'
             f'{"".join(rendered)}</section>'
         )
     if config["list_variant"] == "stitched_path":

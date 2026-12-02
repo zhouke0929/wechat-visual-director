@@ -64,7 +64,10 @@ def render_preview(
     semantic_source = SemanticSource.from_article(parsed, reading)
     section_index = 0
     foundation = FoundationRenderer.for_theme(config, reading, bind_list_fields)
-    opening = _opening_highlight(parsed)
+    # Absence identifies a saved legacy plan. An explicit empty map means the
+    # agent chose no special foundation roles: do not infer any from the text.
+    basic_roles = validated.get("basic_roles") if "basic_roles" in plan else None
+    opening = _opening_highlight(parsed) if basic_roles is None else (None, None)
 
     for block_index, block in enumerate(parsed.blocks):
         editor_start = len(body)
@@ -83,7 +86,7 @@ def render_preview(
         else:
             if block.type == "heading" and block.level == 2:
                 section_index += 1
-            field = bind_foundation_block(parsed, block_index, section_index, opening)
+            field = bind_foundation_block(parsed, block_index, section_index, opening, basic_roles=basic_roles)
             if field is None and block.type == "heading" and block.level == 1:
                 continue
             if field is not None:

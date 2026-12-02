@@ -143,9 +143,9 @@ def test_decorative_emoji_lines_become_a_content_preserving_list() -> None:
     lists = [block for block in article.blocks if block.type == "unordered_list"]
     assert len(lists) == 1
     assert lists[0].content == [
-        "如果只想报本部，就填写本部代码",
-        "如果只想报医学，就填写医学院代码",
-        "如果两个都想报，可以分别排序",
+        "🟥 如果只想报本部，就填写本部代码",
+        "🟦 如果只想报医学，就填写医学院代码",
+        "🟧 如果两个都想报，可以分别排序",
     ]
     assert any(
         block.type == "paragraph" and "单独一条风险提示" in str(block.content)

@@ -7,9 +7,12 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .component_catalog import COMPONENT_CATALOG, PLAN_SCHEMA_VERSION, allowed_variants
-from .image_intent import build_visual_grammar, normalize_source_copy
+from .basic_roles import BasicRoleAssignment, bind_basic_roles
+from .brief_errors import BriefDecisionError
+from .component_list_bindings import LIST_SIZE_LIMITS, LIST_TYPES, full_list_bindings
+from .image_intent import build_visual_grammar, normalize_source_copy, structured_relationship
 from .infographic_limits import MAX_INFOGRAPHIC_NODES, supports_node_count
-from .parser import ParsedArticle
+from .parser import ContentBlock, ParsedArticle
 from .visual_dna import IMAGE_STYLE_MANIFESTS
 
 
@@ -154,7 +157,7 @@ class ImageVisualIntent(BaseModel):
     tone: list[str] = Field(default_factory=list, max_length=4)
     negative_space: str = Field(pattern=r"^(none|lower_right|lower_third)$")
     visual_grammar: InfographicVisualGrammar = Field(default_factory=InfographicVisualGrammar)
-    intent_version: str = Field(default="image_visual_intent.v2", pattern=r"^image_visual_intent\.v[23]$")
+    intent_version: str = Field(default="image_visual_intent.v2", pattern=r"^image_visual_intent\.v[234]$")
     article_type: str = Field(
         default="viewpoint_trend",
         pattern=r"^(data_policy|tutorial_steps|viewpoint_trend|lively_growth)$",
@@ -168,6 +171,8 @@ class ImageFactBindings(BaseModel):
     title_ref: str | None = None
     item_refs: list[str] = Field(default_factory=list, max_length=MAX_INFOGRAPHIC_NODES)
     facts_locked: bool = True
+    # Only written for an edited v4 slot. Missing on all legacy/pinned requests.
+    source_cardinality_changed: bool = False
 
 
 class ImageHistoryEvidence(BaseModel):
@@ -204,7 +209,15 @@ class ImageSlotPlan(BaseModel):
         if self.purpose == "structured_infographic":
             if not supports_node_count(len(self.fact_bindings.item_refs)):
                 raise ValueError("结构信息图必须绑定 2–5 个原文节点")
-            if self.visual_intent.layout_family == "semantic_scene":
+            if self.visual_intent.intent_version == "image_visual_intent.v4":
+                structured_relationship(self.visual_intent.visual_role, self.visual_intent.layout_family,
+                                        len(self.fact_bindings.item_refs))
+                labels = self.visual_intent.visual_grammar.display_labels
+                facts = self.visual_intent.fact_anchors
+                if (len(facts) != len(self.fact_bindings.item_refs) or len(labels) != len(facts)
+                        or any(not label or label not in normalize_source_copy(fact) for label, fact in zip(labels, facts))):
+                    raise ValueError("结构信息图必须为每个节点带有已锁定的原文事实及上图标签")
+            elif self.visual_intent.layout_family == "semantic_scene":
                 self.visual_intent.layout_family = "linear_progression"
             if self.visual_intent.visual_role in {"establish_context", "create_emotional_pause"}:
                 self.visual_intent.visual_role = "explain_sequence"
@@ -215,6 +228,7 @@ class ImageSlotPlan(BaseModel):
                         fact_anchors=self.visual_intent.fact_anchors,
                         style_family=self.visual_intent.style_family,
                         article_type=self.visual_intent.article_type,
+                        legacy_replay=True,
                     )
                 )
         elif self.fact_bindings.item_refs or self.fact_bindings.title_ref:
@@ -268,10 +282,50 @@ def _binding_refs(slot: ComponentSlot) -> list[str]:
     return refs
 
 
+def _expected_list_fields(kind: str, source_ids: list[str], blocks: dict[str, ContentBlock],
+                          path: str) -> dict[str, str | list[str]] | None:
+    """A two-paragraph comparison is not a list. Never retarget an existing slot."""
+    if kind not in LIST_SIZE_LIMITS:
+        if any(key in blocks and blocks[key].type in LIST_TYPES for key in source_ids):
+            raise BriefDecisionError(path, f"{kind} 不能消费原文列表并只展示部分条目。")
+        return None
+    if kind == "comparison_card" and len(source_ids) == 2 and all(
+        key in blocks and blocks[key].type == "paragraph" for key in source_ids
+    ):
+        return None
+    if len(source_ids) != 1 or source_ids[0] not in blocks or blocks[source_ids[0]].type not in LIST_TYPES:
+        raise BriefDecisionError(path, "列表组件必须完整绑定同一个原文列表，不能改绑、合并或截取来源。")
+    return full_list_bindings(kind, blocks[source_ids[0]], path)
+
+
+def rebind_component_lists(plan: dict[str, Any], parsed: ParsedArticle) -> None:
+    """After a content edit, project the approved list and every item in its new order."""
+    if "basic_roles" not in plan:
+        return
+    blocks = {block.id: block for block in parsed.blocks}
+    for i, slot in enumerate(plan.get("slots", [])):
+        fields = _expected_list_fields(slot["component_type"], slot["consume_block_ids"], blocks,
+                                       f"slots[{i}].content_bindings")
+        if fields is not None:
+            slot["content_bindings"] = fields
+
+
 def validate_plan_for_article(plan: dict[str, Any], parsed: ParsedArticle) -> dict[str, Any]:
     contract = VisualPlanContract.model_validate(plan)
     blocks = {block.id: block for block in parsed.blocks}
-    for slot in contract.slots:
+    if "basic_roles" in plan:
+        roles = plan["basic_roles"]
+        if not isinstance(roles, dict):
+            raise ValueError("基础角色必须是原文块到角色的明确映射，未选择时使用空对象")
+        if roles:
+            bind_basic_roles([BasicRoleAssignment(block_id=k, role=v) for k, v in roles.items()], parsed,
+                             {ref for slot in contract.slots for ref in slot.consume_block_ids})
+    for i, slot in enumerate(contract.slots):
+        if "basic_roles" in plan:
+            path = f"slots[{i}].content_bindings"
+            fields = _expected_list_fields(slot.component_type, slot.consume_block_ids, blocks, path)
+            if fields is not None and slot.content_bindings != fields:
+                raise BriefDecisionError(path, "必须按原文顺序完整绑定同一列表的每一项，不能漏项、重复或调换。")
         if slot.anchor_block_id not in blocks:
             raise ValueError(f"锚点内容块不存在：{slot.anchor_block_id}")
         if slot.anchor_block_id != slot.consume_block_ids[0]:
@@ -307,6 +361,19 @@ def validate_plan_for_article(plan: dict[str, Any], parsed: ParsedArticle) -> di
         for block_id in image_slot.source_block_ids:
             if block_id not in blocks:
                 raise ValueError(f"图片来源内容块不存在：{block_id}")
+        refs = image_slot.fact_bindings.item_refs
+        changed_count = image_slot.fact_bindings.source_cardinality_changed
+        if image_slot.purpose == "structured_infographic" and image_slot.visual_intent.intent_version == "image_visual_intent.v4":
+            source_id = refs[0].partition(":item:")[0]
+            source = blocks.get(source_id)
+            if not source or source.type not in {"ordered_list", "unordered_list"} or refs != [
+                f"{source_id}:item:{i}" for i in range(len(refs))
+            ]:
+                raise ValueError("信息图须完整绑定同一份原文列表")
+            if (len(refs) != len(source.content)) != changed_count:
+                raise ValueError("信息图节点数与原文不一致，请重新规划")
+        elif changed_count:
+            raise ValueError("只有新版结构图可标记为需要重新规划")
         references = [
             reference
             for reference in [image_slot.fact_bindings.title_ref, *image_slot.fact_bindings.item_refs]
@@ -325,9 +392,13 @@ def validate_plan_for_article(plan: dict[str, Any], parsed: ParsedArticle) -> di
                 block = blocks[block_id]
                 if block.type not in {"ordered_list", "unordered_list"}:
                     raise ValueError(f"图片非列表内容不能使用 item 引用：{reference}")
-                if int(item_index) >= len(block.content):
+                if not changed_count and int(item_index) >= len(block.content):
                     raise ValueError(f"图片列表项不存在：{reference}")
         if image_slot.purpose != "structured_infographic":
+            continue
+        if changed_count:
+            # This is an inert, non-generatable slot: preserve the original
+            # locked facts, including now-missing nodes, rather than inventing a rebind.
             continue
         recovered_anchors = []
         for reference in image_slot.fact_bindings.item_refs:
@@ -343,13 +414,14 @@ def validate_plan_for_article(plan: dict[str, Any], parsed: ParsedArticle) -> di
                     fact_anchors=recovered_anchors,
                     style_family=image_slot.visual_intent.style_family,
                     article_type=image_slot.visual_intent.article_type,
+                    legacy_replay=True,
                 )
             )
         # Older plans persisted only the first 120 characters of each fact.
         if len(recovered_anchors) != len(image_slot.visual_intent.fact_anchors):
             raise ValueError("图片事实锚点数量与原文节点数量不符")
         for fact_anchor, source in zip(image_slot.visual_intent.fact_anchors, recovered_anchors):
-            if fact_anchor not in (source, source[:120]):
+            if fact_anchor != source and (image_slot.visual_intent.intent_version == "image_visual_intent.v4" or fact_anchor != source[:120]):
                 raise ValueError(f"图片事实锚点未逐字绑定原文：{fact_anchor}")
         normalized_anchors = [
             normalize_source_copy(value)
@@ -361,4 +433,8 @@ def validate_plan_for_article(plan: dict[str, Any], parsed: ParsedArticle) -> di
         for display_label, anchor in zip(labels, normalized_anchors):
             if not display_label or display_label not in anchor:
                 raise ValueError(f"图片短标签未逐字绑定事实锚点：{display_label}")
-    return contract.model_dump(mode="json")
+    validated = contract.model_dump(mode="json")
+    for image in validated["image_slots"]:
+        if not image["fact_bindings"]["source_cardinality_changed"]:
+            del image["fact_bindings"]["source_cardinality_changed"]
+    return validated

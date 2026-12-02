@@ -41,6 +41,7 @@ def _fixture_prompts(direction: dict, profile: str, candidate_index: int) -> dic
             title=TITLE,
             fact_anchors=ITEMS if purpose == "structured_infographic" else [],
             article_type=article_type,
+            legacy_replay=True,  # Fixed pre-v4 request-id fingerprints, not newly compiled host slots.
         )
         slot = apply_theme_to_image_slot(
             {"purpose": purpose, "aspect_ratio": "4:3" if purpose == "structured_infographic" else "16:9",

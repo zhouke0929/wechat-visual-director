@@ -75,7 +75,7 @@
 - `host_cover_request_stale`、`host_cover_semantic_context_changed`、`host_cover_revision_changed`：封面历史请求不存在、文章封面语义已变化或候选列表已变化；重新读取封面上下文。
 - `planner_provider=host_agent`：本次使用了宿主提交的 Brief，核心没有再次调用文本模型。
 - `host_brief_invalid`：没有生成稿件。按返回的问题修正原 Brief，在同一任务重交一次；仍失败就停下来说明原因。
-- `normalization_count>0`：核心对 Brief 做了不改变事实的安全规范化。
+- `accepted_decisions`（支持时）：本次交稿的基础角色、组件绑定、图片关系与上图文案。它是返回本次调用的结果，不是后台使用日志。`fallback_used=false` 只表示未调用另一套规划器。
 - `idempotency_replayed=true`：相同输入已存在，返回原任务。
 - `opened=false`：可能尚无成稿，也可能没有请求打开浏览器；仅在非空时提供 `review_url`。
 - `doctor.capabilities.host_agent_text_planning=true`：核心支持接收宿主 Agent Brief，不代表当前任务已成功采用。

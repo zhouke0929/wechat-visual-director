@@ -82,16 +82,19 @@ def _clean(value: str, *, limit: int = 160) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
 
 
-def normalize_source_copy(value: str) -> str:
-    """Normalize Markdown display syntax without rewriting source wording."""
+def normalize_source_copy(value: str, *, legacy_replay: bool = False) -> str:
+    """Parsed list items no longer have a structural marker (e.g. '2.5' is data)."""
     plain = re.sub(r"\*\*|__|`", "", str(value or ""))
-    plain = re.sub(r"^\s*(?:[-*+]\s+|\d+[.、]\s*)", "", plain)
+    if legacy_replay:
+        plain = re.sub(r"^\s*(?:[-*+]\s+|\d+[.、]\s*)", "", plain)
     return " ".join(plain.split())
 
 
-def strip_structural_title_prefix(value: str) -> str:
+def strip_structural_title_prefix(value: str, *, legacy_replay: bool = False) -> str:
     """Remove authoring scaffolds while preserving the semantic source suffix."""
-    source = normalize_source_copy(value)[:160]
+    source = normalize_source_copy(value, legacy_replay=legacy_replay)[:160]
+    if not legacy_replay and re.match(r"\d+[.．/—\-:]\s*\d", source):
+        return source  # Decimal amounts, ratios, times and ranges are not chapter numbers.
     cleaned = _STRUCTURAL_TITLE_PREFIX_RE.sub("", source, count=1).strip()
     return cleaned or source
 
@@ -218,9 +221,9 @@ def evaluate_theme_compatibility(
 MAX_NODE_COPY = 32  # Whole phrases only; never slice text to fit the canvas.
 
 
-def source_bound_label(label: str, item: str) -> bool:
+def source_bound_label(label: str, item: str, *, legacy_replay: bool = False) -> bool:
     label = label.strip()
-    return 0 < len(label) <= MAX_NODE_COPY and label in normalize_source_copy(item)
+    return 0 < len(label) <= MAX_NODE_COPY and label in normalize_source_copy(item, legacy_replay=legacy_replay)
 
 
 def extract_display_label(value: str, *, budget: int = 14) -> str:
@@ -229,7 +232,7 @@ def extract_display_label(value: str, *, budget: int = 14) -> str:
     The function never summarizes. It first honors an author-written bold lead,
     then a phrase before Chinese punctuation, and finally a whole sentence.
     """
-    source = normalize_source_copy(value)
+    source = normalize_source_copy(value, legacy_replay=True)
     if not source:
         return ""
     bold = re.match(r"^\s*\*\*([^*]{2,24})\*\*", str(value or ""))
@@ -237,7 +240,7 @@ def extract_display_label(value: str, *, budget: int = 14) -> str:
     candidates.extend(match.group(0) for match in _LABEL_PHRASE_RE.finditer(source))
     candidates.extend(part.strip() for part in re.split(r"[：:；;，,。]", source, maxsplit=1)[:1])
     for candidate in candidates:
-        candidate = normalize_source_copy(candidate)
+        candidate = normalize_source_copy(candidate, legacy_replay=True)
         if 2 <= len(candidate) <= budget and candidate in source:
             return candidate
     return re.split(r"(?<=[。！？；])", source, maxsplit=1)[0]
@@ -247,25 +250,36 @@ def readable_node_copy(labels: list[str]) -> bool:
     return bool(labels) and all(0 < len(label) <= MAX_NODE_COPY for label in labels)
 
 
-def rebind_visual_grammar(intent: dict[str, Any], anchors: list[str]) -> None:
-    """Only a change to the bound item invalidates its selected copy."""
+def rebind_visual_grammar(intent: dict[str, Any], anchors: list[str], *, previous_source: list[str] | None = None) -> None:
+    """Keep unaffected stored copy and art, even on a pre-upgrade slot."""
     anchors = [" ".join(value.split()) for value in anchors]
     previous = intent.get("fact_anchors") or []
-    if previous == anchors:
-        return
-    stored = (intent.get("visual_grammar") or {}).get("display_labels") or []
     # Historical slots stored 120-character excerpts, not full anchors. Retain
-    # their locked text when upgrading; candidate source hashes still use full items.
-    retained = [
-        stored[i] if i < min(len(stored), len(previous)) and previous[i] in (anchor, anchor[:120])
-        else "" for i, anchor in enumerate(anchors)
-    ]
+    # those bytes on an unrelated edit/replay. If editing a real old task we
+    # have its previous full source, so an edit past character 120 is detected.
+    legacy = intent.get("intent_version") != "image_visual_intent.v4"
+    originals = ([" ".join(value.split()) for value in previous_source] if previous_source is not None else previous)
+    unchanged = [i < len(originals) and (originals[i] == anchor or
+                 (legacy and previous_source is None and originals[i] == anchor[:120])) for i, anchor in enumerate(anchors)]
+    if len(originals) == len(anchors) and all(unchanged):
+        return
+    old_grammar = intent.get("visual_grammar") or {}
+    stored = old_grammar.get("display_labels") or []
+    retained = [stored[i] if keep and i < len(stored) else "" for i, keep in enumerate(unchanged)]
     intent["fact_anchors"] = anchors
-    intent["visual_grammar"] = build_visual_grammar(
+    grammar = build_visual_grammar(
         layout_family=intent.get("layout_family") or "structural_breakdown",
         fact_anchors=anchors, style_family=intent.get("style_family") or "editorial_paper_cut",
         article_type=intent.get("article_type") or "viewpoint_trend", suggested_labels=retained,
     )
+    if legacy and old_grammar:
+        # Do not rerun the legacy keyword-based copy/icon picker on new words.
+        # Retain the historical layout, custom direction and unchanged icons.
+        old_visuals = old_grammar.get("node_visuals") or []
+        grammar = {**old_grammar, "display_labels": grammar["display_labels"], "text_mode": "label_only",
+                   "node_visuals": [old_visuals[i] if keep and i < len(old_visuals) else "对应的具象物体"
+                                    for i, keep in enumerate(unchanged)] if old_visuals else []}
+    intent["visual_grammar"] = grammar
 
 
 def _node_visual(label: str, article_type: str) -> str:
@@ -307,18 +321,22 @@ def build_visual_grammar(
     style_family: str,
     article_type: str,
     suggested_labels: list[str] | None = None,
+    legacy_replay: bool = False,
 ) -> dict[str, Any]:
     """Compile an illustration-first spatial script from source-bound facts."""
-    full_copy = [normalize_source_copy(value) for value in fact_anchors]
+    full_copy = [normalize_source_copy(value, legacy_replay=legacy_replay) for value in fact_anchors]
     compact = all(len(value) <= 16 for value in full_copy)
     proposed = suggested_labels if suggested_labels and len(suggested_labels) == len(full_copy) else []
     labels: list[str] = []
     for index, (anchor, source) in enumerate(zip(fact_anchors, full_copy)):
         label = proposed[index].strip() if proposed else ""
-        if source_bound_label(label, anchor):
+        if source_bound_label(label, anchor, legacy_replay=legacy_replay):
             labels.append(label)
         else:
-            labels.append(source if compact else extract_display_label(anchor))
+            # A verbatim phrase may omit a negation, condition or number. Only
+            # the host selects excerpts. Otherwise preserve the whole item;
+            # readability is checked separately, before a generation request.
+            labels.append(extract_display_label(anchor) if legacy_replay and not compact else source)
     text_mode = "verbatim_full_copy" if labels == full_copy else "label_only"
 
     recipes = {
@@ -372,7 +390,7 @@ def build_visual_grammar(
         "grammar_version": "infographic_visual_grammar.v0.2",
         "scene_metaphor": metaphor,
         "spatial_zones": zones,
-        "node_visuals": [_node_visual(label, article_type) for label in labels],
+        "node_visuals": [_node_visual(label, article_type) for label in labels] if legacy_replay else [],
         "connector_language": connector,
         "label_budget": 14,
         "display_labels": labels,
@@ -385,7 +403,7 @@ def build_visual_grammar(
 
 
 def infer_structured_layout(subject: str, facts: list[str]) -> tuple[str, str]:
-    """Infer an information relationship without inventing article facts."""
+    """Reproduce the historical rules-only baseline; never use for host choices."""
     clean_subject = _clean(subject)
     combined = " ".join([clean_subject, *(_clean(item) for item in facts)])
     # The heading/subject is the strongest relationship signal. A single list
@@ -414,6 +432,29 @@ def infer_structured_layout(subject: str, facts: list[str]) -> tuple[str, str]:
     return "structural_breakdown", "explain_framework"
 
 
+_RELATION_LAYOUTS = {
+    "explain_sequence": ("linear_progression", "pathway"),
+    "compare_options": ("comparison_matrix", "binary_comparison"),
+    "show_evolution": ("timeline",),
+    "explain_framework": ("structural_breakdown", "hierarchical_layers", "hub_spoke"),
+}
+
+
+def structured_relationship(role: str | None, layout: str | None, count: int) -> tuple[str, str]:
+    """Project a declared relationship to a layout, never infer one from prose."""
+    if layout:
+        owner = next((key for key, layouts in _RELATION_LAYOUTS.items() if layout in layouts), None)
+        if not owner or (role and role != owner):
+            raise ValueError("信息图布局与指定关系不兼容，请修订 visual_role / layout_family。")
+        if layout == "binary_comparison" and count != 2:
+            raise ValueError("binary_comparison 只能展示两项，请改用匹配节点数的布局。")
+        return layout, owner
+    if role not in _RELATION_LAYOUTS:
+        raise ValueError("请明确结构图的 visual_role 或 layout_family；系统不推测节点关系。")
+    return ("binary_comparison" if role == "compare_options" and count == 2
+            else _RELATION_LAYOUTS[role][0]), role
+
+
 def build_visual_intent(
     *,
     purpose: str,
@@ -429,6 +470,7 @@ def build_visual_intent(
     requested_learning_objective: str | None = None,
     requested_layout_family: str | None = None,
     suggested_labels: list[str] | None = None,
+    legacy_replay: bool = False,
 ) -> dict[str, Any]:
     """Compile provider-neutral visual intent from article-bound evidence.
 
@@ -440,23 +482,10 @@ def build_visual_intent(
     anchors = anchors[:6]
 
     if purpose == "structured_infographic":
-        inferred_layout, inferred_role = infer_structured_layout(clean_subject, anchors)
-        compatible_layouts = {
-            "explain_sequence": {"linear_progression", "pathway"},
-            "compare_options": {"binary_comparison", "comparison_matrix"},
-            "show_evolution": {"timeline"},
-            "explain_framework": {"hierarchical_layers", "hub_spoke", "structural_breakdown"},
-        }[inferred_role]
-        layout_family = (
-            requested_layout_family
-            if requested_layout_family in compatible_layouts
-            else inferred_layout
-        )
-        visual_role = (
-            requested_visual_role
-            if requested_visual_role == inferred_role
-            else inferred_role
-        )
+        if legacy_replay:
+            layout_family, visual_role = infer_structured_layout(clean_subject, anchors)
+        else:
+            layout_family, visual_role = structured_relationship(requested_visual_role, requested_layout_family, len(anchors))
         objective_subject = _clean(title or clean_subject, limit=80)
         learning_objective = _clean(
             requested_learning_objective
@@ -477,6 +506,7 @@ def build_visual_intent(
             style_family=style_family,
             article_type=article_type,
             suggested_labels=suggested_labels,
+            legacy_replay=legacy_replay,
         )
     else:
         layout_family = "semantic_scene"
@@ -524,7 +554,7 @@ def build_visual_intent(
         "tone": list(tone or [])[:4],
         "negative_space": negative_space or default_negative_space,
         "visual_grammar": visual_grammar,
-        "intent_version": "image_visual_intent.v3",
+        "intent_version": "image_visual_intent.v3" if legacy_replay else "image_visual_intent.v4",
         "article_type": article_type,
     }
 
@@ -535,18 +565,21 @@ def resolve_display_copy(
     items: list[str],
 ) -> tuple[str, list[str]]:
     """Resolve exactly what model-generated infographic text must contain."""
+    legacy = visual_intent.get("intent_version") != "image_visual_intent.v4"
     grammar = visual_intent.get("visual_grammar") or build_visual_grammar(
         layout_family=str(visual_intent.get("layout_family") or "structural_breakdown"),
         fact_anchors=items,
         style_family=str(visual_intent.get("style_family") or "editorial_paper_cut"),
         article_type=str(visual_intent.get("article_type") or "viewpoint_trend"),
+        legacy_replay=legacy,
     )
     if grammar.get("text_mode") == "verbatim_full_copy":
-        labels = [normalize_source_copy(value) for value in items]
+        labels = [normalize_source_copy(value, legacy_replay=legacy) for value in items]
     else:
         stored = list(grammar.get("display_labels") or [])
-        labels = stored if len(stored) == len(items) else [extract_display_label(value) for value in items]
-    return strip_structural_title_prefix(title), labels
+        fallback = extract_display_label if legacy else normalize_source_copy
+        labels = stored if len(stored) == len(items) else [fallback(value) for value in items]
+    return strip_structural_title_prefix(title, legacy_replay=legacy), labels
 
 
 def layout_instruction(layout_family: str, item_count: int) -> str:

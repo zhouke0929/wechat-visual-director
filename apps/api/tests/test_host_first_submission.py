@@ -122,7 +122,7 @@ def test_completely_foreign_blocks_are_not_equivalent_to_intentionally_plain(tmp
             brief["sections"] = sections
             rejected = client.post(f"{url}/generate-plans", json=body)
             assert rejected.status_code == 422, rejected.text
-            assert "block_id" in rejected.json()["error"]["details"]["issues"][0]["message"]
+            assert "block_id" in rejected.json()["error"]["details"]["issues"][0]["path"]
             assert client.get(url).json() == initial
         brief["sections"], brief["image_intents"] = [], []
         assert client.post(f"{url}/generate-plans", json=body).status_code == 202

@@ -279,6 +279,9 @@ COMPONENT_LABELS = {
 
 def _list_heading(grammar: str, component_type: str, label: str) -> str:
     """Return a theme-flavoured heading without changing the list's meaning."""
+    if component_type == "neutral":
+        # A generic list carries no claim about evidence, actions or key ideas.
+        return ""
     if grammar == "press":
         return f"CLIPPING · {label}"
     if grammar == "atlas":
@@ -517,7 +520,8 @@ def _distinct_payload_html(
                 + '</section>'
                 for index, field_attrs, item in items
             )
-            return f'<section data-theme-grammar="bound-folio" data-list-role="{component_type}" style="margin:31px 0;padding:19px 0 3px 24px;background-color:{p["surface"]};"><p style="margin:0 0 18px -24px;color:{p["primary"]};font-size:9px;letter-spacing:.28em;">— {list_heading}</p>{rows}</section>'
+            heading = f'<p style="margin:0 0 18px -24px;color:{p["primary"]};font-size:9px;letter-spacing:.28em;">— {list_heading}</p>' if list_heading else ""
+            return f'<section data-theme-grammar="bound-folio" data-list-role="{component_type}" style="margin:31px 0;padding:19px 0 3px 24px;background-color:{p["surface"]};">{heading}{rows}</section>'
         if grammar == "press":
             rows = "".join(
                 f'<section style="margin:0 0 10px;padding:11px 12px;background-color:{p["surface"]};border:1px solid #C9BAA0;box-shadow:3px 3px 0 {p["secondary_pale"]};white-space:normal;transform:rotate({-0.35 if index % 2 else 0.35}deg);"><span style="display:inline-block;width:13%;color:{p["accent"]};font-family:Georgia,serif;font-size:19px;font-weight:900;vertical-align:top;">{index}</span>'
@@ -525,7 +529,8 @@ def _distinct_payload_html(
                 + '</section>'
                 for index, field_attrs, item in items
             )
-            return f'<section data-theme-grammar="clipping-stack" data-list-role="{component_type}" style="margin:31px 0;padding:18px 13px 8px;background-color:{p["pale"]};border-top:1px dashed {p["accent"]};border-bottom:1px dashed {p["accent"]};"><p style="margin:-29px 0 15px;text-align:center;"><span style="display:inline-block;padding:4px 13px;background-color:{p["accent"]};color:#FFFFFF;font-size:8px;letter-spacing:.18em;transform:rotate(-2deg);">{list_heading}</span></p>{rows}</section>'
+            heading = f'<p style="margin:-29px 0 15px;text-align:center;"><span style="display:inline-block;padding:4px 13px;background-color:{p["accent"]};color:#FFFFFF;font-size:8px;letter-spacing:.18em;transform:rotate(-2deg);">{list_heading}</span></p>' if list_heading else ""
+            return f'<section data-theme-grammar="clipping-stack" data-list-role="{component_type}" style="margin:31px 0;padding:18px 13px 8px;background-color:{p["pale"]};border-top:1px dashed {p["accent"]};border-bottom:1px dashed {p["accent"]};">{heading}{rows}</section>'
         if grammar == "atlas":
             rows = "".join(
                 f'<section style="margin:0 0 13px;white-space:normal;"><span style="display:inline-block;width:34px;height:34px;margin-left:-24px;border:1px solid {p["primary"]};border-radius:50%;background-color:{p["surface"]};color:{p["primary"]};font:700 10px/34px Georgia;text-align:center;vertical-align:top;">{index:02d}</span>'
@@ -533,7 +538,8 @@ def _distinct_payload_html(
                 + '</section>'
                 for index, field_attrs, item in items
             )
-            return f'<section data-theme-grammar="field-log" data-list-role="{component_type}" style="margin:31px 0;padding:18px 12px 5px 32px;border-left:2px dotted {p["sky"]};background:repeating-linear-gradient(0deg,{p["surface"]}, {p["surface"]} 31px, {p["sky_pale"]} 32px);"><p style="margin:-28px 0 18px;color:{p["primary"]};font:700 9px/1.2 Georgia;letter-spacing:.22em;">{list_heading}</p>{rows}</section>'
+            heading = f'<p style="margin:-28px 0 18px;color:{p["primary"]};font:700 9px/1.2 Georgia;letter-spacing:.22em;">{list_heading}</p>' if list_heading else ""
+            return f'<section data-theme-grammar="field-log" data-list-role="{component_type}" style="margin:31px 0;padding:18px 12px 5px 32px;border-left:2px dotted {p["sky"]};background:repeating-linear-gradient(0deg,{p["surface"]}, {p["surface"]} 31px, {p["sky_pale"]} 32px);">{heading}{rows}</section>'
         if grammar == "business":
             marker_align, body_align = marker_alignment_css(recipe.layout if recipe else None, 4)
             rows = "".join(
@@ -542,14 +548,16 @@ def _distinct_payload_html(
                 + '</section>'
                 for index, field_attrs, item in items
             )
-            return f'<section data-theme-grammar="signal-orbit" data-list-role="{component_type}" style="margin:31px 0;padding:9px 12px 2px 0;"><p style="margin:0 0 17px;color:{p["accent"]};font-size:8px;font-weight:800;letter-spacing:.22em;text-align:right;">{list_heading}</p>{rows}</section>'
+            heading = f'<p style="margin:0 0 17px;color:{p["accent"]};font-size:8px;font-weight:800;letter-spacing:.22em;text-align:right;">{list_heading}</p>' if list_heading else ""
+            return f'<section data-theme-grammar="signal-orbit" data-list-role="{component_type}" style="margin:31px 0;padding:9px 12px 2px 0;">{heading}{rows}</section>'
         rows = "".join(
             f'<section style="margin:0 0 11px;padding-left:{0 if index % 2 else 8}%;white-space:normal;"><span style="display:inline-block;width:20%;padding:11px 5px;color:{p["accent"]};font:700 9px/1.3 Georgia;letter-spacing:.12em;vertical-align:top;">{index:02d}:00</span>'
             + paragraph(field_attrs, f'box-sizing:border-box;display:inline-block;width:{80 if index % 2 else 72}%;margin:0;padding:10px 13px 11px;border-left:2px solid {p["accent"]};border-bottom:1px dashed {p["primary"]};color:{p["ink"]};font-size:14px;line-height:1.75;vertical-align:top;', item)
             + '</section>'
             for index, field_attrs, item in items
         )
-        return f'<section data-theme-grammar="storyboard-track" data-list-role="{component_type}" style="margin:32px 0;padding:13px 0 3px;border-top:4px solid {p["primary"]};"><p style="margin:0 0 16px;color:{p["secondary"]};font:700 8px/1.2 Georgia;letter-spacing:.24em;">{list_heading}</p>{rows}</section>'
+        heading = f'<p style="margin:0 0 16px;color:{p["secondary"]};font:700 8px/1.2 Georgia;letter-spacing:.24em;">{list_heading}</p>' if list_heading else ""
+        return f'<section data-theme-grammar="storyboard-track" data-list-role="{component_type}" style="margin:32px 0;padding:13px 0 3px;border-top:4px solid {p["primary"]};">{heading}{rows}</section>'
 
     if kind == "pair":
         left = timeline_field(payload["left"], "left", recipe, _inline)
@@ -652,7 +660,8 @@ def _payload_html(
                 + '</section>'
                 for index, field_attrs, item in items
             )
-            return f'<section data-list-role="{component_type}" style="margin:29px 0;padding:7px 18px 13px;border-left:5px solid {p["primary"]};border-bottom:1px solid {p["secondary"]};background-color:{p["surface"]};"><p style="margin:0 0 8px;color:{p["primary"]};font-size:10px;font-weight:800;letter-spacing:.2em;">{list_heading}</p>{rows}</section>'
+            heading = f'<p style="margin:0 0 8px;color:{p["primary"]};font-size:10px;font-weight:800;letter-spacing:.2em;">{list_heading}</p>' if list_heading else ""
+            return f'<section data-list-role="{component_type}" style="margin:29px 0;padding:7px 18px 13px;border-left:5px solid {p["primary"]};border-bottom:1px solid {p["secondary"]};background-color:{p["surface"]};">{heading}{rows}</section>'
         if grammar == "press":
             rows = "".join(
                 f'<section style="border-top:1px solid {p["ink"]};white-space:normal;"><span style="display:inline-block;width:18%;padding:12px 0;color:{p["accent"]};font-family:Georgia,serif;font-size:22px;font-weight:900;vertical-align:top;">{index:02d}</span>'
@@ -660,7 +669,8 @@ def _payload_html(
                 + '</section>'
                 for index, field_attrs, item in items
             )
-            return f'<section data-list-role="{component_type}" style="margin:29px 0;border-top:12px solid {p["primary"]};border-bottom:3px solid {p["primary"]};"><p style="margin:0;padding:7px 0;color:{p["accent"]};font-size:9px;font-weight:900;letter-spacing:.18em;">{list_heading}</p>{rows}</section>'
+            heading = f'<p style="margin:0;padding:7px 0;color:{p["accent"]};font-size:9px;font-weight:900;letter-spacing:.18em;">{list_heading}</p>' if list_heading else ""
+            return f'<section data-list-role="{component_type}" style="margin:29px 0;border-top:12px solid {p["primary"]};border-bottom:3px solid {p["primary"]};">{heading}{rows}</section>'
         if grammar == "pop":
             colors = (p["secondary_pale"], p["accent_pale"], p["sky_pale"])
             rows = "".join(
@@ -669,7 +679,8 @@ def _payload_html(
                 + '</section>'
                 for index, field_attrs, item in items
             )
-            return f'<section data-list-role="{component_type}" style="margin:30px 0;padding:18px 13px 7px;border:3px solid {p["primary"]};box-shadow:7px 7px 0 {p["secondary"]};"><p style="margin:-31px 0 16px;"><span style="display:inline-block;padding:5px 12px;background-color:{p["accent"]};color:#FFFFFF;font-size:9px;font-weight:900;letter-spacing:.14em;transform:rotate(-2deg);">{list_heading}</span></p>{rows}</section>'
+            heading = f'<p style="margin:-31px 0 16px;"><span style="display:inline-block;padding:5px 12px;background-color:{p["accent"]};color:#FFFFFF;font-size:9px;font-weight:900;letter-spacing:.14em;transform:rotate(-2deg);">{list_heading}</span></p>' if list_heading else ""
+            return f'<section data-list-role="{component_type}" style="margin:30px 0;padding:18px 13px 7px;border:3px solid {p["primary"]};box-shadow:7px 7px 0 {p["secondary"]};">{heading}{rows}</section>'
         if grammar == "atlas":
             rows = "".join(
                 f'<section style="margin:0 0 13px;white-space:normal;"><span style="display:inline-block;width:30px;height:30px;margin-left:-17px;border:1px solid {p["primary"]};border-radius:50% 50% 8px 50%;background-color:{p["surface"]};color:{p["primary"]};font-family:Georgia,serif;font-size:10px;font-weight:800;line-height:30px;text-align:center;transform:rotate(-8deg);vertical-align:top;">{index:02d}</span>'
@@ -677,7 +688,8 @@ def _payload_html(
                 + '</section>'
                 for index, field_attrs, item in items
             )
-            return f'<section data-list-role="{component_type}" style="margin:29px 0;padding:16px 13px 6px 21px;border-left:3px dotted {p["sky"]};background-color:{p["pale"]};border-radius:3px 24px 3px 24px;"><p style="margin:-25px 0 15px;color:{p["primary"]};font-size:9px;font-weight:800;letter-spacing:.18em;">{list_heading}</p>{rows}</section>'
+            heading = f'<p style="margin:-25px 0 15px;color:{p["primary"]};font-size:9px;font-weight:800;letter-spacing:.18em;">{list_heading}</p>' if list_heading else ""
+            return f'<section data-list-role="{component_type}" style="margin:29px 0;padding:16px 13px 6px 21px;border-left:3px dotted {p["sky"]};background-color:{p["pale"]};border-radius:3px 24px 3px 24px;">{heading}{rows}</section>'
         if grammar == "business":
             rows = "".join(
                 f'<section style="border-top:1px solid #B8C0C1;white-space:normal;"><span style="display:inline-block;width:20%;padding:12px 7px 11px 0;color:{p["secondary"]};font-family:Georgia,serif;font-size:17px;font-weight:800;vertical-align:top;">{index:02d}</span>'
@@ -685,14 +697,16 @@ def _payload_html(
                 + '</section>'
                 for index, field_attrs, item in items
             )
-            return f'<section data-list-role="{component_type}" style="margin:29px 0;border-top:8px solid {p["primary"]};border-bottom:2px solid {p["primary"]};"><p style="margin:0;padding:8px 0;color:{p["accent"]};font-size:9px;font-weight:800;letter-spacing:.18em;text-align:right;">{list_heading}</p>{rows}</section>'
+            heading = f'<p style="margin:0;padding:8px 0;color:{p["accent"]};font-size:9px;font-weight:800;letter-spacing:.18em;text-align:right;">{list_heading}</p>' if list_heading else ""
+            return f'<section data-list-role="{component_type}" style="margin:29px 0;border-top:8px solid {p["primary"]};border-bottom:2px solid {p["primary"]};">{heading}{rows}</section>'
         rows = "".join(
             f'<section style="padding:11px 0;border-top:1px solid #C9C5BC;white-space:normal;"><span style="display:inline-block;width:24%;color:{p["secondary"]};font-family:Georgia,serif;font-size:11px;font-weight:800;letter-spacing:.08em;vertical-align:top;">SCENE {index:02d}</span>'
             + paragraph(field_attrs, f'box-sizing:border-box;display:inline-block;width:76%;margin:0;padding-left:14px;border-left:5px solid {p["accent"]};color:{p["ink"]};font-size:14px;line-height:1.75;vertical-align:top;', item)
             + '</section>'
             for index, field_attrs, item in items
         )
-        return f'<section data-list-role="{component_type}" style="margin:30px 0;padding:8px 16px 13px;border-top:12px solid {p["primary"]};border-bottom:12px solid {p["primary"]};background-color:{p["surface"]};"><p style="margin:0 0 7px;color:{p["accent"]};font-size:9px;font-weight:800;letter-spacing:.2em;">{list_heading}</p>{rows}</section>'
+        heading = f'<p style="margin:0 0 7px;color:{p["accent"]};font-size:9px;font-weight:800;letter-spacing:.2em;">{list_heading}</p>' if list_heading else ""
+        return f'<section data-list-role="{component_type}" style="margin:30px 0;padding:8px 16px 13px;border-top:12px solid {p["primary"]};border-bottom:12px solid {p["primary"]};background-color:{p["surface"]};">{heading}{rows}</section>'
 
     if kind == "pair":
         left = timeline_field(payload["left"], "left", recipe, _inline)
@@ -1028,7 +1042,7 @@ def render_extended_list(
     if theme_id is None:
         return None
     payload = {"kind": "list", "items": items, "ordered": ordered}
-    component_type = "numbered_insight" if ordered else semantic_role
+    component_type = semantic_role
     return _payload_html(EXTENDED_THEME_KITS[theme_id]["grammar"], component_type, payload, _palette(config["palette"]), quiet_folio=config.get("theme_id") == "oriental_archive")
 
 

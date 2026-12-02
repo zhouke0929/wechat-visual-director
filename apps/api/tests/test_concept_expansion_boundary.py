@@ -26,5 +26,17 @@ def test_inferred_concept_series_does_not_take_a_reserved_sibling(separated, pla
     raw.update(image_intents=[], sections=[plain, concept] if plain_first else [concept, plain])
     brief, _ = normalize_editorial_brief_for_article(raw, article)
     plan = compile_editorial_brief(article, brief, 5)
-    assert any(set(first) <= set(s["consume_block_ids"]) for s in plan["slots"])
-    assert all(middle[1] not in s["consume_block_ids"] for s in plan["slots"])
+    assert [s["consume_block_ids"] for s in plan["slots"]] == [list(first)]
+
+
+def test_fifth_selected_concept_never_binds_first_four_instead():
+    article = parse_markdown("# 索引\n\n## 材料\n\n" + "\n\n".join(
+        f"### 术语{i}\n\n术语{i}是指第{i}种材料的性质。" for i in range(1, 6)))
+    req = TextPlannerRequest(article, "viewpoint_trend", 5, [], {})
+    raw = MockTextPlannerProvider().generate(req).model_dump(mode="json")
+    chosen = [article.blocks[-2].id, article.blocks[-1].id]
+    raw.update(image_intents=[], sections=[dict(source_block_ids=chosen, semantic_role="concept",
+               visual_priority="high", component_intent="concept_explainer", reasoning="只强调第五项。")])
+    brief, adjustments = normalize_editorial_brief_for_article(raw, article)
+    assert not adjustments
+    assert [s["consume_block_ids"] for s in compile_editorial_brief(article, brief, 5)["slots"]] == [chosen]

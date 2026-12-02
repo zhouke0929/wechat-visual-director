@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .parser import ContentBlock, ParsedArticle
@@ -21,7 +22,7 @@ class FoundationBlock:
 
 def bind_foundation_block(
     parsed: ParsedArticle, index: int, section_index: int,
-    opening: tuple[str | None, str | None],
+    opening: tuple[str | None, str | None], *, basic_roles: Mapping[str, str] | None = None,
 ) -> FoundationBlock | None:
     block = parsed.blocks[index]
     role = block.type
@@ -29,10 +30,17 @@ def bind_foundation_block(
         if block.level == 1:
             return None  # The document title is projected exactly once as the hero.
         role = "section_heading" if (block.level or 2) == 2 else "subheading"
-    elif role == "paragraph" and block.id == opening[0]:
-        return FoundationBlock("lead", block, lead_label=opening[1] or "本文导读")
+    elif role == "paragraph":
+        if basic_roles is not None:
+            selected = basic_roles.get(block.id)
+            if selected in ("lead", "conclusion"):
+                return FoundationBlock("lead", block, lead_label="先看结论" if selected == "conclusion" else "本文导读")
+        elif block.id == opening[0]:
+            return FoundationBlock("lead", block, lead_label=opening[1] or "本文导读")
     elif role in {"ordered_list", "unordered_list"}:
-        return FoundationBlock(role, block, list_context=_list_semantic_role(parsed, index, role == "ordered_list"))
+        context = (basic_roles.get(block.id, "neutral") if basic_roles is not None
+                   else _list_semantic_role(parsed, index, role == "ordered_list"))
+        return FoundationBlock(role, block, list_context=context)
     elif role == "thematic_break":
         role = "divider"
     elif role == "image_reference":
@@ -54,12 +62,7 @@ ACTION_LIST_CONTEXT_RE = re.compile(
 
 
 def _opening_highlight(parsed: ParsedArticle) -> tuple[str | None, str | None]:
-    """Select one substantive pre-section lead instead of styling the first paragraph.
-
-    A short scene setter such as “7月来了。” is not a conclusion. Only
-    paragraphs before the first H2 can become a lead, and they need an explicit
-    conclusion or guide cue plus enough information to stand on their own.
-    """
+    """Historical v1.1 plan compatibility only; new plans declare basic roles."""
     candidates: list[ContentBlock] = []
     for block in parsed.blocks:
         if block.type == "heading" and block.level == 2:

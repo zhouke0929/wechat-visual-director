@@ -62,8 +62,10 @@ from .plan_envelope import structural_difference_count
 from .brief_compiler import (
     apply_visual_system,
     compile_editorial_brief_recommended,
+    structure_fingerprint,
 )
 from .editorial_brief import EDITORIAL_BRIEF_NORMALIZER_VERSION, EDITORIAL_BRIEF_SCHEMA_VERSION
+from .brief_errors import BriefDecisionError
 from .text_planner import (
     HOST_AGENT_PROMPT_VERSION,
     TextPlannerRequest,
@@ -72,6 +74,7 @@ from .text_planner import (
 )
 from .infographic_overlay import (
     InfographicOverlayError,
+    current_list_copy,
     resolve_overlay_copy,
 )
 from .ocr_verifier import verify_locked_copy, verify_no_text
@@ -83,7 +86,7 @@ from .image_intent import (
     evaluate_theme_compatibility,
     resolve_display_copy,
 )
-from .plan_schema import validate_plan_for_article
+from .plan_schema import rebind_component_lists, validate_plan_for_article
 from .renderer import render_preview
 from .delivery_markup import preserve_wechat_decorative_nodes
 from .theme_gallery import THEME_GALLERY_SCHEMA_VERSION, build_theme_gallery
@@ -639,22 +642,30 @@ def create_app(
         allow_headers=["*"],
     )
 
+    def legacy_source(task: dict[str, Any]) -> bool:
+        return task["input_summary"].get("source_parser_version", 1) < 2
+
+    def source_article(task: dict[str, Any]):
+        return parse_markdown(task["normalized_markdown"], task["title"], legacy_semantics=legacy_source(task))
+
     def parsed_task_article(task: dict[str, Any]):
-        parsed = parse_markdown(task["normalized_markdown"], task["title"])
+        parsed = source_article(task)
         return apply_content_edits(parsed, task.get("content_edits"))
 
-    def rebind_plan_image_facts(plan: dict[str, Any], parsed: Any) -> dict[str, Any]:
-        """Keep structured-image facts aligned when operators edit their source copy."""
+    def rebind_edited_plan(plan: dict[str, Any], parsed: Any, *, previous_article: Any = None) -> dict[str, Any]:
+        """Retain exactly the source selected by this plan after an operator edits it."""
         rebound = copy.deepcopy(plan)
+        rebind_component_lists(rebound, parsed)
         blocks = {block.id: block for block in parsed.blocks}
+        previous_blocks = {b.id: b for b in previous_article.blocks} if previous_article is not None else {}
 
-        def resolve_reference(reference: str | None) -> str | None:
+        def resolve_reference(reference: str | None, source: dict) -> str | None:
             if not reference:
                 return None
             match = re.fullmatch(r"(block-\d{3})(?::item:(\d+))?", reference)
             if not match:
                 return None
-            block = blocks.get(match.group(1))
+            block = source.get(match.group(1))
             if block is None:
                 return None
             item_index = match.group(2)
@@ -669,19 +680,50 @@ def create_app(
             if image_slot.get("purpose") != "structured_infographic":
                 continue
             bindings = image_slot.get("fact_bindings") or {}
+            if (image_slot.get("visual_intent") or {}).get("intent_version") == "image_visual_intent.v4":
+                refs = bindings.get("item_refs") or []
+                source = blocks.get(refs[0].partition(":item:")[0]) if refs else None
+                if source and source.type in {"ordered_list", "unordered_list"} and len(source.content) != len(refs):
+                    bindings["source_cardinality_changed"] = True
+                    continue
+                bindings.pop("source_cardinality_changed", None)
             anchors = [
                 value
-                for value in (resolve_reference(reference) for reference in bindings.get("item_refs") or [])
+                for value in (resolve_reference(reference, blocks) for reference in bindings.get("item_refs") or [])
                 if value
             ]
             if not anchors:
                 continue
             visual_intent = image_slot.setdefault("visual_intent", {})
-            title = resolve_reference(bindings.get("title_ref"))
-            if title:
-                visual_intent["subject"] = title
-            rebind_visual_grammar(visual_intent, anchors)
+            prior_facts = None
+            if previous_article is not None and visual_intent.get("intent_version") != "image_visual_intent.v4":
+                title_ref = bindings.get("title_ref")
+                current_title = resolve_reference(title_ref, blocks)
+                if current_title and current_title != resolve_reference(title_ref, previous_blocks):
+                    visual_intent["subject"] = current_title[:160]
+                prior_facts = [resolve_reference(ref, previous_blocks) or "" for ref in bindings.get("item_refs") or []]
+            rebind_visual_grammar(visual_intent, anchors, previous_source=prior_facts)
+        if "basic_roles" in rebound:
+            rebound["structure_fingerprint"] = structure_fingerprint(rebound)
         return rebound
+
+    def infographic_candidate_stale(parsed, slot, candidate) -> bool:
+        if slot.get("purpose") != "structured_infographic":
+            return False
+        checks = candidate.get("machine_checks") or {}
+        intent = slot["visual_intent"]
+        try:
+            if manual_source := checks.get("manual_source_sha256"):
+                title, rows = current_list_copy(parsed, slot["fact_bindings"])
+                return manual_source != hash_json([title, *rows])
+            if not checks.get("locked_copy"):
+                return False
+            title, rows = resolve_overlay_copy(parsed, slot["fact_bindings"], intent_version=intent.get("intent_version"))
+            heading, labels = resolve_display_copy(intent, title, rows)
+            return (checks["locked_copy"] != [heading, *labels] or
+                    (checks.get("bound_source_sha256") is not None and checks["bound_source_sha256"] != hash_json([title, *rows])))
+        except InfographicOverlayError:
+            return True
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError) -> Response:
@@ -709,7 +751,7 @@ def create_app(
         return repository.ensure_preflight_report(task_id, lambda task: run_preflight(
             task["normalized_markdown"] or task["markdown"],
             title_override=task["title"], requested_article_type=task["article_type"],
-            promote_images=False,
+            promote_images=False, legacy_semantics=legacy_source(task),
         ).report.to_dict())
 
     def publication_readiness(task_id: str, *, body_only: bool = False) -> tuple[dict[str, Any], dict[str, Any] | None]:
@@ -861,13 +903,23 @@ def create_app(
                 block("selected_asset_missing", "已确认原稿图片文件不存在", "preflight_asset", asset["id"], "replace_asset")
 
         selected_states: list[dict[str, Any]] = []
+        omit_unusable_suggestions = False
         if plan is not None:
             if not body_only:
                 repository.ensure_image_slot_states(task_id, plan["id"], plan.get("image_slots", []))
             selected_states = repository.list_image_slot_states(task_id, plan["id"])
             slots_by_id = {slot["image_slot_id"]: slot for slot in plan.get("image_slots", [])}
             for state in selected_states:
-                if not body_only and state["decision"] not in {"accepted", "replaced", "skipped"}:
+                slot = slots_by_id.get(state["image_slot_id"], {})
+                intent = slot.get("visual_intent") or {}
+                unrenderable = (
+                    slot.get("purpose") == "structured_infographic" and intent.get("intent_version") == "image_visual_intent.v4"
+                    and ((slot.get("fact_bindings") or {}).get("source_cardinality_changed") or
+                         not readable_node_copy((intent.get("visual_grammar") or {}).get("display_labels") or []))
+                )
+                if unrenderable and state["decision"] not in {"accepted", "replaced", "skipped"}:
+                    omit_unusable_suggestions = True
+                if not body_only and not unrenderable and state["decision"] not in {"accepted", "replaced", "skipped"}:
                     block(
                         "image_slot_pending",
                         "规划图片槽尚未做出采用、替换或跳过决定",
@@ -889,21 +941,9 @@ def create_app(
                             "review_image_slot",
                         )
                     else:
-                        slot = slots_by_id.get(state["image_slot_id"], {})
-                        machine_checks = selected.get("machine_checks") or {}
-                        locked_copy = machine_checks.get("locked_copy")
-                        if locked_copy and slot.get("purpose") == "structured_infographic":
-                            try:
-                                title, items = resolve_overlay_copy(parsed, slot["fact_bindings"])
-                                display_title, display_items = resolve_display_copy(slot["visual_intent"], title, items)
-                                expected_copy = [display_title, *display_items]
-                                expected_source = hash_json([title, *items])
-                            except InfographicOverlayError:
-                                expected_copy, expected_source = [], None
-                            source_hash = machine_checks.get("bound_source_sha256")
-                            if locked_copy != expected_copy or (source_hash and source_hash != expected_source):
-                                block("image_slot_content_changed", "信息图对应的正文已改动，请换图或跳过这张图",
-                                      "image_slot", state["image_slot_id"], "review_image_slot")
+                        if infographic_candidate_stale(parsed, slot, selected):
+                            block("image_slot_content_changed", "信息图对应的正文已改动，请换图或跳过这张图",
+                                  "image_slot", state["image_slot_id"], "review_image_slot")
                         try:
                             selected_path_for_check, _ = repository.get_image_candidate_asset(selected["id"])
                             verify_asset_hash(
@@ -958,8 +998,11 @@ def create_app(
             adopted_slots = {
                 str(state["image_slot_id"]) for state in selected_states
                 if state["decision"] in {"accepted", "replaced"}
-            } if body_only else None
-            document = materialize_preview_document(repository, plan["preview_artifact_id"], adopted_slots=adopted_slots)
+            }
+            document = materialize_preview_document(
+                repository, plan["preview_artifact_id"],
+                adopted_slots=adopted_slots if body_only or omit_unusable_suggestions else None,
+            )
             if body_only:
                 document = extract_delivery_body(document)
             asset_sources: list[dict[str, Any]] = []
@@ -1986,6 +2029,9 @@ def create_app(
             for finding in preflight.report.findings
         ]
         input_summary = {
+            "source_parser_version": 2,
+            "article_type_source": ("user" if article_type == resolved_type else
+                                    "frontmatter" if parsed.frontmatter.get("article_type") == resolved_type else "suggested"),
             "title_source": parsed.title_source if parsed.title_source != "override" else "frontmatter",
             "section_count": parsed.section_count,
             "image_reference_count": parsed.image_reference_count,
@@ -2093,7 +2139,7 @@ def create_app(
             return _error(422, "invalid_operator", "请选择有效的操作身份")
         repository.assert_task_editable(task_id)
         task = repository.get_task(task_id)
-        base_parsed = parse_markdown(task["normalized_markdown"], task["title"])
+        base_parsed = source_article(task)
         edits = copy.deepcopy(task["content_edits"])
         title = task["title"]
         block_id: str | None = None
@@ -2119,10 +2165,11 @@ def create_app(
 
         proposed_task = {**task, "title": title, "content_edits": edits}
         parsed = parsed_task_article(proposed_task)
+        previous_article = apply_content_edits(base_parsed, task.get("content_edits"))
         rendered_plans = []
         try:
             for plan in repository.list_plans(task_id):
-                validated = validate_plan_for_article(rebind_plan_image_facts(plan, parsed), parsed)
+                validated = validate_plan_for_article(rebind_edited_plan(plan, parsed, previous_article=previous_article), parsed)
                 rendered_plans.append(
                     (
                         plan["id"],
@@ -2716,7 +2763,7 @@ def create_app(
         # a legacy task. Compute a missing preflight report in memory only.
         preflight_report = current["input_summary"].get("preflight_report") or run_preflight(
             current["normalized_markdown"] or current["markdown"], title_override=current["title"],
-            requested_article_type=current["article_type"], promote_images=False,
+            requested_article_type=current["article_type"], promote_images=False, legacy_semantics=legacy_source(current),
         ).report.to_dict()
         pending = [f for f in preflight_report.get("findings", []) if blocks_planning(f)]
         if preflight_report.get("status") == "BLOCK" or pending:
@@ -2731,6 +2778,9 @@ def create_app(
         try:
             result = adopt_host_agent_editorial_brief(payload.editorial_brief, request, host_model=payload.host_model)
             plan = compile_editorial_brief_recommended(parsed, result.brief, request.history_window, recent)
+        except BriefDecisionError as exc:
+            return _brief_error(task_id, current["version"],
+                                [{"path": "editorial_brief." + exc.path, "message": exc.message}])
         except (ValueError, TypeError, KeyError) as exc:
             issues = [
                 {"path": ".".join(["editorial_brief", *map(str, item["loc"])]), "message": item["msg"]}
@@ -2755,6 +2805,16 @@ def create_app(
         return {
             "task_id": task_id, "status": saved["status"], "planner": "host_agent", "planner_call_count": 0,
             "planner_metadata": metadata, "version": saved["version"], "review_path": saved["review_path"],
+            "accepted_decisions": {
+                "basic_roles": plan["basic_roles"],
+                "components": [{"type": slot["component_type"], "bindings": slot["content_bindings"]}
+                               for slot in plan["slots"]],
+                "images": [{"anchor_block_id": slot["anchor_block_id"], "purpose": slot["purpose"],
+                            "fact_bindings": slot["fact_bindings"], "visual_role": slot["visual_intent"]["visual_role"],
+                            "layout_family": slot["visual_intent"]["layout_family"],
+                            "display_labels": slot["visual_intent"]["visual_grammar"]["display_labels"]}
+                           for slot in plan["image_slots"]],
+            },
         }
 
     @app.get("/api/v1/article-tasks/{task_id}/editorial-brief/context")
@@ -2771,6 +2831,7 @@ def create_app(
             history_window=task["history_window"],
             recent_summaries=recent_summaries,
             brand_config=public_brand_profile(app.state.brand_profile),
+            article_type_source=task["input_summary"].get("article_type_source", "unspecified"),
         )
         return {
             "task_id": task_id,
@@ -2993,7 +3054,10 @@ def create_app(
         restored["undo_stack"] = undo_stack[:-1]
         task = repository.get_task(task_id)
         parsed = parsed_task_article(task)
-        restored = validate_plan_for_article(rebind_plan_image_facts(restored, parsed), parsed)
+        try:
+            restored = validate_plan_for_article(rebind_edited_plan(restored, parsed), parsed)
+        except ValueError as exc:
+            return _error(422, "revision_incompatible_with_content", f"当前正文与待撤回的排版不兼容：{exc}")
         document = render_preview(parsed, restored, brand_profile=app.state.brand_profile)
         saved = repository.save_plan_revision(
             task_id=task_id,
@@ -3032,7 +3096,10 @@ def create_app(
         restored["undo_stack"] = [*current.get("undo_stack", []), current["revision"]]
         task = repository.get_task(task_id)
         parsed = parsed_task_article(task)
-        restored = validate_plan_for_article(rebind_plan_image_facts(restored, parsed), parsed)
+        try:
+            restored = validate_plan_for_article(rebind_edited_plan(restored, parsed), parsed)
+        except ValueError as exc:
+            return _error(422, "revision_incompatible_with_content", f"当前正文与历史排版不兼容：{exc}")
         document = render_preview(parsed, restored, brand_profile=app.state.brand_profile)
         saved = repository.save_plan_revision(
             task_id=task_id,
@@ -3146,10 +3213,15 @@ def create_app(
                 if image_slot["purpose"] == "structured_infographic":
                     if parsed is None:
                         parsed = parsed_task_article(task)
-                    infographic_title, infographic_items = resolve_overlay_copy(
-                        parsed,
-                        image_slot["fact_bindings"],
-                    )
+                    try:
+                        infographic_title, infographic_items = resolve_overlay_copy(
+                            parsed, image_slot["fact_bindings"],
+                            intent_version=(image_slot.get("visual_intent") or {}).get("intent_version"),
+                        )
+                    except InfographicOverlayError as exc:
+                        blocked_targets.append({"asset_type": "body_image", "image_slot_id": image_slot["image_slot_id"],
+                                                "reason": "infographic_source_changed", "message": str(exc)})
+                        continue
                     display_title, display_items = resolve_display_copy(
                         generation_slot["visual_intent"],
                         infographic_title,
@@ -3162,14 +3234,21 @@ def create_app(
                                                 "message": "当前节点没有适合上图的短句，可重新规划此图、上传或跳过。"})
                         continue
                 candidate_index = model_candidate_count + 1
-                prompt = build_provider_prompt(
-                    generation_slot,
-                    str(plan.get("article_type") or "viewpoint_trend"),
-                    infographic_title=infographic_title,
-                    infographic_items=infographic_items,
-                    prompt_profile="generic",
-                    candidate_index=candidate_index,
-                )
+                try:
+                    prompt = build_provider_prompt(
+                        generation_slot,
+                        str(plan.get("article_type") or "viewpoint_trend"),
+                        infographic_title=infographic_title,
+                        infographic_items=infographic_items,
+                        prompt_profile="generic",
+                        candidate_index=candidate_index,
+                    )
+                except ImageProviderError as exc:
+                    # Never send unsafe/oversize copy or suppress the requests
+                    # for otherwise valid slots in the same article.
+                    blocked_targets.append({"asset_type": "body_image", "image_slot_id": image_slot["image_slot_id"],
+                                            "reason": exc.code, "message": exc.public_message})
+                    continue
                 prompt_sha256 = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
                 request_seed = "|".join(
                     [
@@ -3911,7 +3990,7 @@ def create_app(
             # A historical layout revision predates any later text autosaves.
             # Keep its visual direction, but recompute bound facts against current copy.
             # If those facts changed since generation, the prompt-derived ID won't match.
-            generation_plan = rebind_plan_image_facts(
+            generation_plan = rebind_edited_plan(
                 generation_plan, parsed_task_article(repository.get_task(task_id))
             )
         generation_slot = next(
@@ -4139,6 +4218,7 @@ def create_app(
                 infographic_title, infographic_items = resolve_overlay_copy(
                     parsed,
                     image_slot["fact_bindings"],
+                    intent_version=(image_slot.get("visual_intent") or {}).get("intent_version"),
                 )
                 display_title, display_items = resolve_display_copy(
                     generation_slot["visual_intent"],
@@ -4295,6 +4375,8 @@ def create_app(
         ):
             return _error(404, "image_candidate_not_found", "图片候选不存在")
         if image_slot["purpose"] == "structured_infographic":
+            if infographic_candidate_stale(parsed_task_article(repository.get_task(task_id)), image_slot, candidate):
+                return _error(409, "image_slot_content_changed", "当前正文与这张候选图的来源不一致，请换图或跳过。")
             text_check = candidate["machine_checks"].get("text_consistency", {})
             if text_check.get("status") != "passed" and not payload.text_verified:
                 return _error(
@@ -4362,6 +4444,10 @@ def create_app(
         expected_ratio = 4 / 3 if image_slot["aspect_ratio"] == "4:3" else 16 / 9
         actual_ratio = width / height
         ratio_valid = abs(actual_ratio - expected_ratio) / expected_ratio <= 0.08
+        source_check = {}
+        if image_slot["purpose"] == "structured_infographic" and image_slot["visual_intent"].get("intent_version") == "image_visual_intent.v4":
+            title, rows = current_list_copy(parsed_task_article(repository.get_task(task_id)), image_slot["fact_bindings"])
+            source_check["manual_source_sha256"] = hash_json([title, *rows])
         updated = repository.add_image_candidate(
             task_id=task_id,
             plan_id=plan_id,
@@ -4377,6 +4463,7 @@ def create_app(
             height=height,
             latency_ms=0,
             machine_checks={
+                **source_check,
                 "file_valid": True,
                 "ratio_valid": ratio_valid,
                 "qr_risk": "unknown",

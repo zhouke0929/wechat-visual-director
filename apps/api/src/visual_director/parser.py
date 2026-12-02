@@ -58,16 +58,16 @@ def _is_source_text(value: str) -> bool:
     return bool(SOURCE_PREFIX_RE.match(value.strip()))
 
 
-def _is_reference_list(blocks: list[ContentBlock], items: list[str]) -> bool:
-    """Keep citations and further-reading links out of action-list semantics."""
+def _is_reference_list(blocks: list[ContentBlock], items: list[str], *, legacy_semantics: bool) -> bool:
+    """Only an explicit source heading identifies citations in new manuscripts."""
     previous = blocks[-1] if blocks else None
     under_reference_heading = bool(
         previous
         and previous.type == "heading"
         and REFERENCE_HEADING_RE.fullmatch(str(previous.content).strip())
     )
-    link_only = bool(items) and all(REFERENCE_ITEM_RE.fullmatch(item.strip()) for item in items)
-    return under_reference_heading or link_only
+    return under_reference_heading or (legacy_semantics and bool(items)
+                                      and all(REFERENCE_ITEM_RE.fullmatch(item.strip()) for item in items))
 
 
 def _ordered_step_continuation(first: str, following: str, content_column: int) -> tuple[str, str] | None:
@@ -119,7 +119,7 @@ def _flush_paragraph(blocks: list[ContentBlock], buffer: list[str]) -> None:
     buffer.clear()
 
 
-def parse_markdown(markdown: str, title_override: str | None = None) -> ParsedArticle:
+def parse_markdown(markdown: str, title_override: str | None = None, *, legacy_semantics: bool = False) -> ParsedArticle:
     if not markdown.strip():
         raise MarkdownInputError("Markdown 文件为空")
 
@@ -228,7 +228,7 @@ def parse_markdown(markdown: str, title_override: str | None = None) -> ParsedAr
                     f"block-{len(blocks) + 1:03d}",
                     (
                         "reference_list"
-                        if not ordered_list and _is_reference_list(blocks, items)
+                        if not ordered_list and _is_reference_list(blocks, items, legacy_semantics=legacy_semantics)
                         else "ordered_list" if ordered_list else "unordered_list"
                     ),
                     items,
@@ -249,7 +249,9 @@ def parse_markdown(markdown: str, title_override: str | None = None) -> ParsedAr
                 candidate = DECORATIVE_BULLET_RE.match(lines[cursor])
                 if not candidate:
                     break
-                items.append(candidate.group(1).strip())
+                # Adjacent authored markers can delimit a list while carrying
+                # meaning of their own (✅ vs ❌). Keep the same block/item IDs.
+                items.append(candidate.group(1).strip() if legacy_semantics else lines[cursor].strip())
                 cursor += 1
             blocks.append(
                 ContentBlock(

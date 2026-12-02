@@ -409,6 +409,7 @@ def run_preflight(
     title_override: str | None = None,
     requested_article_type: str | None = None,
     promote_images: bool = True,
+    legacy_semantics: bool = False,
 ) -> PreflightResult:
     normalized, repairs = normalize_markdown(markdown, promote_images=promote_images)
     findings: list[PreflightFinding] = []
@@ -438,7 +439,7 @@ def run_preflight(
 
     if not findings or all(item.code != "empty_body" for item in findings):
         try:
-            parsed = parse_markdown(normalized, title_override)
+            parsed = parse_markdown(normalized, title_override, legacy_semantics=legacy_semantics)
         except MarkdownInputError as exc:
             code = "missing_title" if "缺少标题" in str(exc) else "invalid_markdown"
             findings.append(

@@ -10,6 +10,7 @@ from typing import Any
 from .brief_compiler import compile_editorial_brief
 from .component_catalog import COMPONENT_CATALOG
 from .editorial_brief import normalize_editorial_brief_for_article
+from .brief_errors import BriefDecisionError
 from .parser import ContentBlock, parse_markdown
 from .renderer import render_preview
 from .text_planner import TextPlannerRequest
@@ -85,9 +86,16 @@ class BlindReviewDataset:
             baseline_brief = build_rule_based_brief(request)
             baseline_plan = generate_plans(parsed, article_type, 5, history)[0]
             if sample_id in report_results:
-                candidate_brief, _ = normalize_editorial_brief_for_article(
-                    report_results[sample_id]["brief"], parsed
-                )
+                try:
+                    candidate_brief, _ = normalize_editorial_brief_for_article(
+                        report_results[sample_id]["brief"], parsed
+                    )
+                except BriefDecisionError as exc:
+                    raise ValueError(
+                        f"盲评报告样本 {sample_id} 的原规划不符合当前协议：{exc}。"
+                        "重现历史结果请用生成报告时的代码版本；评审当前版本请另建新报告。"
+                        "不会自动改写冻结报告或替它补选组件。"
+                    ) from exc
             else:
                 candidate_brief = baseline_brief.model_copy(deep=True)
                 candidate_brief.art_direction.style_family = "editorial_paper_cut"

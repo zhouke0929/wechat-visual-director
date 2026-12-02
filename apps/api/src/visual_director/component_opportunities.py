@@ -7,7 +7,7 @@ from typing import Any
 
 from .component_catalog import COMPONENT_CATALOG, automatic_variants
 from .parser import ContentBlock, ParsedArticle
-from .editorial_brief import (
+from .opportunity_hints import (
     adjacent_comparison_pair,
     adjacent_concept_pairs,
     is_concept_pair,

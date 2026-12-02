@@ -56,7 +56,7 @@ def test_future_destination_does_not_turn_action_sequence_into_timeline() -> Non
     ) == ("linear_progression", "explain_sequence")
 
 
-def test_host_layout_suggestion_cannot_override_source_relationship() -> None:
+def test_host_layout_is_not_overridden_by_keywords_or_count() -> None:
     intent = build_visual_intent(
         purpose="structured_infographic",
         subject="提交前核对流程",
@@ -66,9 +66,9 @@ def test_host_layout_suggestion_cannot_override_source_relationship() -> None:
         requested_visual_role="compare_options",
         requested_layout_family="comparison_matrix",
     )
-    assert intent["visual_role"] == "explain_sequence"
-    assert intent["layout_family"] == "linear_progression"
-    assert intent["intent_version"] == "image_visual_intent.v3"
+    assert intent["visual_role"] == "compare_options"
+    assert intent["layout_family"] == "comparison_matrix"
+    assert intent["intent_version"] == "image_visual_intent.v4"
 
 
 def test_visual_grammar_uses_exact_short_labels_and_concrete_scene() -> None:
@@ -83,6 +83,8 @@ def test_visual_grammar_uses_exact_short_labels_and_concrete_scene() -> None:
             "对照培养方案，判断课程结构是否匹配",
         ],
         style_family="soft_flat_illustration",
+        requested_visual_role="explain_sequence",
+        suggested_labels=["招生专业目录", "招生章程与选科要求", "培养方案"],
     )
     grammar = intent["visual_grammar"]
     assert grammar["scene_metaphor"] == "一条可行走的行动路线串起连续步骤"
@@ -92,7 +94,7 @@ def test_visual_grammar_uses_exact_short_labels_and_concrete_scene() -> None:
         "招生章程与选科要求",
         "培养方案",
     ]
-    assert len(grammar["node_visuals"]) == 3
+    assert not grammar["node_visuals"]  # A node's name does not dictate an industry-specific icon.
     assert "圆角卡片" not in grammar["connector_language"]
     title, labels = resolve_display_copy(
         intent,
@@ -233,6 +235,7 @@ def test_extended_visual_dna_values_are_accepted_by_the_plan_contract() -> None:
         intent = build_visual_intent(
             purpose="structured_infographic",
             subject="核验一所学校的专业培养条件",
+            requested_visual_role="explain_sequence",
             title="填报前完成三项核验",
             fact_anchors=["核对培养方案", "核对师资平台", "追踪真实去向"],
             article_type=article_type,

@@ -1245,6 +1245,7 @@ def _plan_task(args: argparse.Namespace) -> dict[str, Any]:
         "planner_model": metadata.get("model"),
         "normalization_count": int(metadata.get("normalization_count") or 0),
         "normalization_adjustments": metadata.get("normalization_adjustments") or [],
+        **({"accepted_decisions": generation["accepted_decisions"]} if "accepted_decisions" in generation else {}),
         "review_url": review_url,
         "opened": opened,
         "next_action": "human_review",

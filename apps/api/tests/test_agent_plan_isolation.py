@@ -1,5 +1,6 @@
 """Guard the separation of source advice, host compilation and authored gallery samples."""
 from collections import Counter
+from copy import deepcopy
 import json
 from pathlib import Path
 import subprocess
@@ -49,11 +50,22 @@ def test_approved_brief_structure_survives_compilation_and_theme_switch(no_rule_
     raw = json.loads((samples / f"brief-{article}.json").read_text(encoding="utf-8"))
     brief, _ = normalize_editorial_brief_for_article(raw, parsed)
     plan = compile_editorial_brief_recommended(parsed, brief, history_window=5)
-    assert plan["structure_fingerprint"] == fingerprint
+    # These checked-in hashes guard the originally approved slot and source
+    # bindings. Do not regenerate them merely because the new digest also
+    # covers foundation roles and the host's infographic decisions.
+    legacy_projection = {k: v for k, v in plan.items() if k != "basic_roles"}
+    assert structure_fingerprint(legacy_projection) == fingerprint
+    current = structure_fingerprint(plan)
+    assert plan["structure_fingerprint"] == current
+    assert structure_fingerprint({**plan, "basic_roles": {"block-002": "lead"}}) != current
+    changed_image = deepcopy(plan)
+    grammar = changed_image["image_slots"][0]["visual_intent"]
+    grammar["visual_grammar"]["display_labels"] = ["改成另一组标签"]
+    assert structure_fingerprint(changed_image) != current
     actual = Counter(slot["component_type"] for slot in plan["slots"])
     assert {key: value for key, value in plan["component_usage"].items() if key in COMPONENT_CATALOG} == actual
     switched = apply_visual_system(plan, "warm_humanist" if plan["visual_system"] != "warm_humanist" else "pop_poster")
-    assert structure_fingerprint(switched) == fingerprint
+    assert structure_fingerprint(switched) == current
     assert parsed.title in render_preview(parsed, switched)
 
 

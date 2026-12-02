@@ -115,13 +115,22 @@ def _infographic_copy(intent: dict[str, Any], title: str, items: list[str]) -> t
     return title, labels
 
 
-def sanitize_subject(value: str) -> str:
+def _infographic_brief(slot: dict[str, Any], grammar: dict[str, Any]) -> tuple[str, str]:
+    intent = slot["visual_intent"]
+    if intent.get("intent_version") == "image_visual_intent.v4":
+        return slot["aspect_ratio"], sanitize_subject(intent["subject"], limit=160)
+    # A host may be returning a pre-upgrade image; its request hashes the
+    # original prompt byte for byte. Never reinterpret a saved legacy slot.
+    return "4:3", grammar.get("scene_metaphor")
+
+
+def sanitize_subject(value: str, *, limit: int = 120) -> str:
     sanitized = EMAIL_RE.sub("[redacted]", value)
     sanitized = PHONE_RE.sub("[redacted]", sanitized)
     sanitized = LONG_NUMBER_RE.sub("[redacted]", sanitized)
     sanitized = SENSITIVE_LABEL_RE.sub("[redacted]", sanitized)
     sanitized = re.sub(r"扫码(?:了解|查看)?", "了解", sanitized)
-    return sanitized.strip()[:120]
+    return sanitized.strip()[:limit]
 
 
 def validate_provider_prompt(prompt: str) -> None:
@@ -510,6 +519,7 @@ def _seedream_provider_prompt(
             fact_anchors=items,
             style_family=str(intent.get("style_family") or "editorial_paper_cut"),
             article_type=article_type,
+            legacy_replay=intent.get("intent_version") != "image_visual_intent.v4",
         )
         node_visuals = list(grammar.get("node_visuals") or [])
         nodes = "；".join(
@@ -523,10 +533,11 @@ def _seedream_provider_prompt(
             candidate_index,
             style_variant,
         )
+        ratio, metaphor = _infographic_brief(image_slot, grammar)
         prompt = " ".join(
             [
-                "微信公众号横版4:3插画型信息图，像一本高质量编辑画册的跨页，不是PPT、表格或卡片模板。",
-                f'顶部只放左对齐标题“{title}”。核心场景隐喻：{grammar.get("scene_metaphor")}。空间分区：{zones}。',
+                f"微信公众号横版{ratio}插画型信息图，像一本高质量编辑画册的跨页，不是PPT、表格或卡片模板。",
+                f'顶部只放左对齐标题“{title}”。核心场景隐喻：{metaphor}。空间分区：{zones}。',
                 f'节点脚本：{nodes}。连接方式：{grammar.get("connector_language")}。图像承担主要解释，短标签贴近对应物体。',
                 f"阅读目标：{learning_objective or '帮助读者看懂节点关系'}。严格文字白名单：只允许标题和上述引号中的标签；场景隐喻、连接词和装饰要求只画不写，不补充句子、数据或结论。",
                 f"美术方向：{style_direction}；整篇统一采用{surface}、{article_composition}，气质{tone}。装饰仅用{motifs or '细线和少量手绘标记'}。",
@@ -663,6 +674,7 @@ def build_provider_prompt(
             fact_anchors=items,
             style_family=str(intent.get("style_family") or "editorial_paper_cut"),
             article_type=article_type,
+            legacy_replay=intent.get("intent_version") != "image_visual_intent.v4",
         )
         node_visuals = list(grammar.get("node_visuals") or [])
         nodes = "；".join(
@@ -677,10 +689,11 @@ def build_provider_prompt(
             style_variant,
         )
         direction_palette, surface, article_composition, direction_tone = _resolved_art_labels(intent)
+        ratio, metaphor = _infographic_brief(image_slot, grammar)
         prompt = " ".join(
             [
-                "设计一张微信公众号横版4:3插画型信息图，像一页有呼吸感的高质量编辑画册，不是PPT、后台界面、表格或卡片模板。",
-                f'顶部只放左对齐标题“{title}”。核心场景隐喻：{grammar.get("scene_metaphor")}。空间分区：{zones}。',
+                f"设计一张微信公众号横版{ratio}插画型信息图，像一页有呼吸感的高质量编辑画册，不是PPT、后台界面、表格或卡片模板。",
+                f'顶部只放左对齐标题“{title}”。核心场景隐喻：{metaphor}。空间分区：{zones}。',
                 f'节点脚本：{nodes}。连接方式：{grammar.get("connector_language")}。让物体、人物动作与空间关系承担主要解释。',
                 f"阅读目标：{learning_objective or '帮助读者理解原文节点关系'}。严格文字白名单：只允许标题和上述引号中的标签；场景隐喻、连接词和装饰要求只画不写，不增加说明、数据或结论。",
                 f"美术方向：{style_direction}；整篇统一采用{surface}、{article_composition}。气质：{direction_tone or tone}；配色只用：{direction_palette or palette}。",

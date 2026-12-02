@@ -400,7 +400,7 @@ export type ImageSlotPlan = {
       content_occupancy?: "dense_70_85";
       edge_treatment?: string;
     };
-    intent_version: "image_visual_intent.v2" | "image_visual_intent.v3";
+    intent_version: "image_visual_intent.v2" | "image_visual_intent.v3" | "image_visual_intent.v4";
     article_type: "data_policy" | "tutorial_steps" | "viewpoint_trend" | "lively_growth";
     article_art_direction?: VisualPlan["image_art_direction"];
   };

@@ -239,6 +239,7 @@ def _select_image_slots(
                 "reason": candidate["reason"],
                 "aspect_ratio": candidate["aspect_ratio"],
                 "visual_intent": build_visual_intent(
+                    legacy_replay=True,
                     purpose=candidate["purpose"],
                     subject=candidate["subject"],
                     article_type=article_type,

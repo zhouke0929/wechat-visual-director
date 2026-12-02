@@ -1,97 +1,272 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://wechat-visual-director.local/contracts/editorial-brief-v0.1.schema.json",
-  "title": "EditorialBrief v0.1",
-  "type": "object",
-  "additionalProperties": false,
-  "required": [
-    "schema_version",
-    "article",
-    "sections",
-    "image_intents",
-    "art_direction",
-    "facts_locked"
-  ],
-  "properties": {
-    "schema_version": { "const": "editorial_brief.v0.1" },
-    "article": { "$ref": "#/$defs/article" },
-    "sections": {
-      "type": "array",
-      "maxItems": 8,
-      "items": { "$ref": "#/$defs/section" }
-    },
-    "image_intents": {
-      "type": "array",
-      "maxItems": 3,
-      "items": { "$ref": "#/$defs/image_intent" }
-    },
-    "art_direction": { "$ref": "#/$defs/art_direction" },
-    "facts_locked": { "const": true }
-  },
   "$defs": {
-    "block_id": {
-      "type": "string",
-      "pattern": "^block-[0-9]{3}$"
-    },
-    "article": {
-      "type": "object",
+    "ArtDirection": {
       "additionalProperties": false,
-      "required": ["article_type", "audience", "reader_task", "narrative"],
+      "properties": {
+        "tone": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4,
+          "minItems": 1,
+          "title": "Tone",
+          "type": "array"
+        },
+        "palette_roles": {
+          "items": {
+            "enum": [
+              "deep_navy",
+              "muted_teal",
+              "warm_ivory",
+              "coral_accent",
+              "sunlit_yellow",
+              "soft_sky"
+            ],
+            "type": "string"
+          },
+          "maxItems": 5,
+          "minItems": 2,
+          "title": "Palette Roles",
+          "type": "array"
+        },
+        "style_family": {
+          "enum": [
+            "editorial_paper_cut",
+            "soft_flat_illustration",
+            "clean_3d_geometry",
+            "editorial_tech_collage",
+            "oriental_ink_folio",
+            "archival_halftone_collage",
+            "graphic_poster_collage",
+            "botanical_field_illustration",
+            "executive_signal_editorial",
+            "cinematic_storyboard_collage"
+          ],
+          "title": "Style Family",
+          "type": "string"
+        },
+        "avoid_recent_patterns": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 5,
+          "title": "Avoid Recent Patterns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tone",
+        "palette_roles",
+        "style_family",
+        "avoid_recent_patterns"
+      ],
+      "title": "ArtDirection",
+      "type": "object"
+    },
+    "ArticleAnalysis": {
+      "additionalProperties": false,
       "properties": {
         "article_type": {
-          "enum": ["data_policy", "tutorial_steps", "viewpoint_trend", "lively_growth"]
+          "enum": [
+            "data_policy",
+            "tutorial_steps",
+            "viewpoint_trend",
+            "lively_growth"
+          ],
+          "title": "Article Type",
+          "type": "string"
         },
         "audience": {
-          "type": "array",
-          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
           "maxItems": 4,
-          "items": { "type": "string", "minLength": 1, "maxLength": 40 }
-        },
-        "reader_task": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "narrative": { "type": "string", "minLength": 1, "maxLength": 160 }
-      }
-    },
-    "section": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["source_block_ids", "semantic_role", "visual_priority", "component_intent", "reasoning"],
-      "properties": {
-        "source_block_ids": {
-          "type": "array",
           "minItems": 1,
-          "maxItems": 8,
-          "uniqueItems": true,
-          "items": { "$ref": "#/$defs/block_id" }
+          "title": "Audience",
+          "type": "array"
         },
-        "semantic_role": {
-          "enum": [
-            "reader_question",
-            "key_evidence",
-            "action_step",
-            "comparison",
-            "concept",
-            "logic_sequence",
-            "plain_narrative"
-          ]
+        "reader_task": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Reader Task",
+          "type": "string"
         },
-        "visual_priority": { "enum": ["low", "medium", "high"] },
-        "component_intent": {
-          "enum": [
-            "plain",
-            "question_hook",
-            "numbered_insight",
-            "evidence_callout",
-            "before_after_timeline",
-            "logic_path",
-            "concept_explainer"
-          ]
-        },
-        "reasoning": { "type": "string", "minLength": 1, "maxLength": 240 }
-      }
+        "narrative": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Narrative",
+          "type": "string"
+        }
+      },
+      "required": [
+        "article_type",
+        "audience",
+        "reader_task",
+        "narrative"
+      ],
+      "title": "ArticleAnalysis",
+      "type": "object"
     },
-    "image_intent": {
-      "type": "object",
+    "BasicRoleAssignment": {
       "additionalProperties": false,
+      "properties": {
+        "block_id": {
+          "pattern": "^block-\\d{3,}$",
+          "title": "Block Id",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "lead",
+            "conclusion",
+            "key_points",
+            "action_checklist",
+            "case_points"
+          ],
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "block_id",
+        "role"
+      ],
+      "title": "BasicRoleAssignment",
+      "type": "object"
+    },
+    "ImageIntent": {
+      "additionalProperties": false,
+      "properties": {
+        "anchor_block_id": {
+          "pattern": "^block-\\d{3}$",
+          "title": "Anchor Block Id",
+          "type": "string"
+        },
+        "source_block_ids": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 6,
+          "minItems": 1,
+          "title": "Source Block Ids",
+          "type": "array"
+        },
+        "purpose": {
+          "enum": [
+            "atmosphere",
+            "structured_infographic"
+          ],
+          "title": "Purpose",
+          "type": "string"
+        },
+        "necessity": {
+          "enum": [
+            "optional",
+            "recommended"
+          ],
+          "title": "Necessity",
+          "type": "string"
+        },
+        "aspect_ratio": {
+          "enum": [
+            "4:3",
+            "16:9"
+          ],
+          "title": "Aspect Ratio",
+          "type": "string"
+        },
+        "visual_metaphor": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Visual Metaphor",
+          "type": "string"
+        },
+        "visual_role": {
+          "anyOf": [
+            {
+              "enum": [
+                "explain_sequence",
+                "compare_options",
+                "show_evolution",
+                "explain_framework",
+                "establish_context",
+                "create_emotional_pause"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Visual Role"
+        },
+        "learning_objective": {
+          "anyOf": [
+            {
+              "maxLength": 180,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Learning Objective"
+        },
+        "display_labels": {
+          "description": "结构信息图专用：按绑定列表原序逐项选取连续原文短语；完整表达该节点，勿改写。",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 5,
+          "title": "Display Labels",
+          "type": "array"
+        },
+        "layout_family": {
+          "anyOf": [
+            {
+              "enum": [
+                "semantic_scene",
+                "linear_progression",
+                "binary_comparison",
+                "comparison_matrix",
+                "hierarchical_layers",
+                "hub_spoke",
+                "structural_breakdown",
+                "timeline",
+                "pathway"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Layout Family"
+        },
+        "forbidden_elements": {
+          "items": {
+            "enum": [
+              "text_in_model_image",
+              "qr_code",
+              "logo",
+              "official_seal",
+              "fabricated_data",
+              "brand_cta"
+            ],
+            "type": "string"
+          },
+          "maxItems": 6,
+          "minItems": 3,
+          "title": "Forbidden Elements",
+          "type": "array"
+        }
+      },
       "required": [
         "anchor_block_id",
         "source_block_ids",
@@ -101,97 +276,135 @@
         "visual_metaphor",
         "forbidden_elements"
       ],
-      "properties": {
-        "anchor_block_id": { "$ref": "#/$defs/block_id" },
-        "source_block_ids": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 6,
-          "uniqueItems": true,
-          "items": { "$ref": "#/$defs/block_id" }
-        },
-        "purpose": { "enum": ["atmosphere", "structured_infographic"] },
-        "necessity": { "enum": ["optional", "recommended"] },
-        "aspect_ratio": { "enum": ["4:3", "16:9"] },
-        "visual_metaphor": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "visual_role": {
-          "enum": [
-            "explain_sequence",
-            "compare_options",
-            "show_evolution",
-            "explain_framework",
-            "establish_context",
-            "create_emotional_pause"
-          ]
-        },
-        "learning_objective": { "type": "string", "minLength": 1, "maxLength": 180 },
-        "display_labels": { "type": "array", "maxItems": 5, "items": { "type": "string" } },
-        "layout_family": {
-          "enum": [
-            "semantic_scene",
-            "linear_progression",
-            "binary_comparison",
-            "comparison_matrix",
-            "hierarchical_layers",
-            "hub_spoke",
-            "structural_breakdown",
-            "timeline",
-            "pathway"
-          ]
-        },
-        "forbidden_elements": {
-          "type": "array",
-          "minItems": 3,
-          "maxItems": 6,
-          "uniqueItems": true,
-          "items": {
-            "enum": [
-              "text_in_model_image",
-              "qr_code",
-              "logo",
-              "official_seal",
-              "fabricated_data",
-              "brand_cta"
-            ]
-          },
-          "allOf": [
-            { "contains": { "const": "text_in_model_image" } },
-            { "contains": { "const": "qr_code" } },
-            { "contains": { "const": "logo" } }
-          ]
-        }
-      }
+      "title": "ImageIntent",
+      "type": "object"
     },
-    "art_direction": {
-      "type": "object",
+    "SectionBrief": {
       "additionalProperties": false,
-      "required": ["tone", "palette_roles", "style_family", "avoid_recent_patterns"],
       "properties": {
-        "tone": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 4,
-          "items": { "type": "string", "minLength": 1, "maxLength": 30 }
-        },
-        "palette_roles": {
-          "type": "array",
-          "minItems": 2,
-          "maxItems": 5,
-          "uniqueItems": true,
+        "source_block_ids": {
           "items": {
-            "enum": ["deep_navy", "muted_teal", "warm_ivory", "coral_accent", "sunlit_yellow", "soft_sky"]
-          }
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Source Block Ids",
+          "type": "array"
         },
-        "style_family": {
-          "enum": ["editorial_paper_cut", "soft_flat_illustration", "clean_3d_geometry", "editorial_tech_collage"]
+        "semantic_role": {
+          "enum": [
+            "reader_question",
+            "key_evidence",
+            "action_step",
+            "comparison",
+            "concept",
+            "logic_sequence",
+            "case",
+            "warning",
+            "checklist",
+            "faq",
+            "summary",
+            "plain_narrative"
+          ],
+          "title": "Semantic Role",
+          "type": "string"
         },
-        "avoid_recent_patterns": {
-          "type": "array",
-          "maxItems": 5,
-          "items": { "type": "string", "minLength": 1, "maxLength": 160 }
+        "visual_priority": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "title": "Visual Priority",
+          "type": "string"
+        },
+        "component_intent": {
+          "enum": [
+            "plain",
+            "question_hook",
+            "numbered_insight",
+            "evidence_callout",
+            "before_after_timeline",
+            "logic_path",
+            "concept_explainer",
+            "case_card",
+            "warning_note",
+            "action_checklist",
+            "faq_card",
+            "comparison_card",
+            "section_summary"
+          ],
+          "title": "Component Intent",
+          "type": "string"
+        },
+        "reasoning": {
+          "maxLength": 240,
+          "minLength": 1,
+          "title": "Reasoning",
+          "type": "string"
         }
-      }
+      },
+      "required": [
+        "source_block_ids",
+        "semantic_role",
+        "visual_priority",
+        "component_intent",
+        "reasoning"
+      ],
+      "title": "SectionBrief",
+      "type": "object"
     }
   },
-  "$comment": "Runtime validation additionally requires every block reference to exist in the current article, the image anchor to be included in source_block_ids, no duplicate image anchors, and no more than three non-plain component intents."
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "editorial_brief.v0.1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "article": {
+      "$ref": "#/$defs/ArticleAnalysis"
+    },
+    "basic_roles": {
+      "items": {
+        "$ref": "#/$defs/BasicRoleAssignment"
+      },
+      "title": "Basic Roles",
+      "type": "array"
+    },
+    "sections": {
+      "items": {
+        "$ref": "#/$defs/SectionBrief"
+      },
+      "maxItems": 12,
+      "title": "Sections",
+      "type": "array"
+    },
+    "image_intents": {
+      "items": {
+        "$ref": "#/$defs/ImageIntent"
+      },
+      "maxItems": 3,
+      "title": "Image Intents",
+      "type": "array"
+    },
+    "art_direction": {
+      "$ref": "#/$defs/ArtDirection"
+    },
+    "facts_locked": {
+      "const": true,
+      "title": "Facts Locked",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema_version",
+    "article",
+    "sections",
+    "image_intents",
+    "art_direction",
+    "facts_locked"
+  ],
+  "title": "EditorialBrief",
+  "type": "object"
 }

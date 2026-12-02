@@ -81,7 +81,7 @@ def _concept_brief(request: TextPlannerRequest) -> EditorialBrief:
     raw = MockTextPlannerProvider().generate(request).model_dump(mode="json")
     raw["sections"] = [
         {
-            "source_block_ids": ["block-003", "block-004", "block-005"],
+            "source_block_ids": ["block-003", "block-004"],
             "semantic_role": "concept",
             "visual_priority": "high",
             "component_intent": "concept_explainer",
@@ -122,11 +122,11 @@ def test_editorial_brief_rejects_component_and_block_type_mismatch() -> None:
     brief.sections[0].component_intent = "numbered_insight"
     brief.sections[0].semantic_role = "action_step"
     brief.sections[0].source_block_ids = [paragraph_id]
-    with pytest.raises(ValueError, match="不兼容"):
+    with pytest.raises(ValueError, match=r"sections\[0\].*唯一完整"):
         validate_editorial_brief_for_article(brief, request.parsed)
 
 
-def test_normalizer_lowers_feature_heading_misclassified_as_concept() -> None:
+def test_normalizer_accepts_host_concept_even_when_heading_looks_operational() -> None:
     request = TextPlannerRequest(
         parsed=parse_markdown(
             """# 产品功能
@@ -150,15 +150,16 @@ def test_normalizer_lowers_feature_heading_misclassified_as_concept() -> None:
             "semantic_role": "concept",
             "visual_priority": "high",
             "component_intent": "concept_explainer",
-            "reasoning": "模型误判为概念。",
+            "reasoning": "在本文中这节定义了路线审批的安全机制。",
         }
     ]
     brief = EditorialBrief.model_validate(raw)
 
     normalized, adjustments = normalize_editorial_brief_for_article(brief, request.parsed)
 
-    assert normalized.sections[0].component_intent == "plain"
-    assert any(item["code"] == "component_intent_lowered_to_plain" for item in adjustments)
+    assert normalized.sections[0].component_intent == "concept_explainer"
+    plan = compile_editorial_brief(request.parsed, normalized, 5)
+    assert plan["slots"][0]["consume_block_ids"] == ["block-003", "block-004"]
 
 
 def test_normalizer_moves_image_out_of_component_middle_and_plan_compiles() -> None:
@@ -176,7 +177,7 @@ def test_normalizer_moves_image_out_of_component_middle_and_plan_compiles() -> N
     compile_editorial_brief(request.parsed, normalized, 5, [])
 
 
-def test_normalizer_expands_one_selected_concept_to_consecutive_sibling_group() -> None:
+def test_normalizer_only_binds_consecutive_siblings_when_explicitly_selected() -> None:
     parsed = parse_markdown(
         """# 新高考概念说明
 
@@ -217,34 +218,18 @@ def test_normalizer_expands_one_selected_concept_to_consecutive_sibling_group() 
     raw["image_intents"] = []
 
     normalized, adjustments = normalize_editorial_brief_for_article(raw, parsed)
-    assert normalized.sections[0].source_block_ids == [
-        "block-003",
-        "block-004",
-        "block-005",
-        "block-006",
-        "block-007",
-        "block-008",
-    ]
-    assert any(
-        item["code"] == "concept_group_expanded_from_sibling_terms"
-        for item in adjustments
-    )
-
-    plan = compile_editorial_brief(parsed, normalized, 5, [])
-    slot = next(
-        item for item in plan["slots"]
-        if item["component_type"] == "concept_explainer"
-    )
-    assert slot["content_bindings"]["related_titles"] == ["block-005", "block-007"]
-    assert slot["content_bindings"]["related_definitions"] == ["block-006", "block-008"]
-    preview = render_preview(parsed, plan)
-    assert "院校专业组" in preview
-    assert "等级赋分制" in preview
-    assert "选科要求与专业绑定" in preview
-    assert "普通正文从这里继续" in preview
+    plan = compile_editorial_brief(parsed, normalized, 5)
+    assert plan["slots"][0]["consume_block_ids"] == ["block-003", "block-004"]
+    assert not adjustments
+    group = [f"block-{n:03d}" for n in range(3, 9)]
+    raw["sections"][0]["source_block_ids"] = group
+    normalized, _ = normalize_editorial_brief_for_article(raw, parsed)
+    explicit = compile_editorial_brief(parsed, normalized, 5)
+    assert explicit["slots"][0]["consume_block_ids"] == group
+    assert explicit["slots"][0]["content_bindings"]["related_titles"] == ["block-005", "block-007"]
 
 
-def test_parallel_h3_series_keeps_all_members_in_place_and_drops_conflicting_warning() -> None:
+def test_parallel_h3_series_keeps_only_selected_member_and_explicit_warning() -> None:
     parsed = parse_markdown(
         """# 夜间服务观察
 
@@ -306,116 +291,54 @@ def test_parallel_h3_series_keeps_all_members_in_place_and_drops_conflicting_war
     raw["image_intents"] = []
 
     normalized, adjustments = normalize_editorial_brief_for_article(raw, parsed)
-    assert any(
-        item["code"] == "parallel_concept_series_expanded"
-        for item in adjustments
-    )
-
-    plan = compile_editorial_brief(parsed, normalized, 5, [])
-    concepts = [
-        slot for slot in plan["slots"]
-        if slot["component_type"] == "concept_explainer"
+    assert not adjustments
+    plan = compile_editorial_brief(parsed, normalized, 5)
+    assert [(s["component_type"], s["consume_block_ids"]) for s in plan["slots"]] == [
+        ("concept_explainer", ["block-003", "block-004"]), ("warning_note", ["block-010"]),
     ]
-    assert [slot["anchor_block_id"] for slot in concepts] == [
-        "block-003",
-        "block-007",
-        "block-011",
-    ]
-    assert not [
-        slot for slot in plan["slots"]
-        if slot["component_type"] == "warning_note"
-        and "block-010" in slot["consume_block_ids"]
-    ]
-
     preview = render_preview(parsed, plan)
     assert preview.index("时间上的可进入性") < preview.index("补充说明一")
-    assert preview.index("补充说明二") < preview.index("低压力的短暂停留")
     assert preview.index("不被打扰的自主性") < preview.index("与周边服务产生连接")
 
-    # When all protocol slots are already used, retain the host's selected
-    # member instead of expanding its siblings and rejecting the whole brief.
-    full = copy.deepcopy(raw)
-    full["sections"].extend([
-        {**full["sections"][0], "source_block_ids": [block.id], "component_intent": "plain"}
-        for block in parsed.blocks if block.id not in {"block-003", "block-004", "block-010"}
-    ][:10])
-    kept, changes = normalize_editorial_brief_for_article(full, parsed)
-    assert len(kept.sections) == 12
-    assert kept.sections[0].component_intent == "concept_explainer"
-    assert not any(c["code"] == "parallel_concept_series_expanded" for c in changes)
 
-
-def test_normalizer_handles_mechanical_model_output_issues_without_repair() -> None:
+def test_normalizer_rejects_duplicate_component_claims_before_spending_budget() -> None:
     request = _request(_dev_samples()[4])
     raw = MockTextPlannerProvider().generate(request).model_dump(mode="json")
-    raw.pop("schema_version")
-    raw.pop("facts_locked")
-    raw["image_intents"][0]["visual_metaphor"] = "用于表达理性核对路径的视觉隐喻" * 20
-    anchor = raw["image_intents"][0]["anchor_block_id"]
-    raw["image_intents"][0]["source_block_ids"] = [
-        block_id
-        for block_id in raw["image_intents"][0]["source_block_ids"]
-        if block_id != anchor
-    ]
-    # Four duplicate claims are resolved locally before applying the cap.
-    valid = next(section for section in raw["sections"] if section["component_intent"] == "logic_path")
-    raw["sections"] = [
-        {**copy.deepcopy(valid), "visual_priority": "low" if index == 4 else "high"}
-        for index in range(5)
-    ]
-
-    normalized, adjustments = normalize_editorial_brief_for_article(raw, request.parsed)
-    codes = {item["code"] for item in adjustments}
-    assert "visual_metaphor_truncated" in codes
-    assert "image_anchor_added_to_sources" in codes
-    assert "excess_component_intent_lowered_to_plain" not in codes
-    assert sum(item["code"] == "component_intent_lowered_to_plain" for item in adjustments) == 4
-    assert len([item for item in normalized.sections if item.component_intent != "plain"]) == 1
-    assert len(normalized.image_intents[0].visual_metaphor) == 160
-    compile_editorial_brief(request.parsed, normalized, 5, [])
+    valid = next(s for s in raw["sections"] if s["component_intent"] == "logic_path")
+    raw.update(sections=[valid, {**valid, "visual_priority": "low"}], image_intents=[])
+    with pytest.raises(ValueError, match=r"sections\[1\].*重复"):
+        normalize_editorial_brief_for_article(raw, request.parsed)
 
 
-def test_host_isolates_missing_references_and_duplicate_images_without_changing_good_choices() -> None:
+def test_host_rejects_missing_section_references_without_changing_good_choices() -> None:
     req = _concept_request()
     good = _concept_brief(req).model_dump(mode="json")
     raw = copy.deepcopy(good)
-    section, image = raw["sections"][0], raw["image_intents"][0]
-    raw["sections"] += [
-        {**section, "source_block_ids": ["block-999"]},
-        {**section, "source_block_ids": ["block-005", "block-999"]},
-    ]
-    raw["image_intents"] = [dict(image, source_block_ids=["block-999"]), image,
-                            dict(image, visual_metaphor="不要替换第一张")]
+    raw["image_intents"] = []
+    raw["sections"].append({**raw["sections"][0], "source_block_ids": ["block-005", "block-999"]})
     saved = copy.deepcopy(raw)
-    result = adopt_host_agent_editorial_brief(raw, req)
-    assert not result.fallback_used and raw == saved
-    assert [(s.component_intent, s.source_block_ids) for s in result.brief.sections] == [
-        ("concept_explainer", section["source_block_ids"]), ("plain", ["block-005"])]
-    assert len(result.brief.image_intents) == 1
-    codes = [item["code"] for item in result.normalization_adjustments]
-    assert codes.count("section_invalid_reference_isolated") == 2
-    assert "image_invalid_reference_removed" in codes and "duplicate_image_anchor_removed" in codes
-    before = adopt_host_agent_editorial_brief(good, req)
-    assert render_preview(req.parsed, compile_editorial_brief(req.parsed, result.brief, 5)) == render_preview(
-        req.parsed, compile_editorial_brief(req.parsed, before.brief, 5))
+    with pytest.raises(ValueError, match=r"sections\[1\].*block-999"):
+        adopt_host_agent_editorial_brief(raw, req)
+    assert raw == saved
+    raw["sections"].pop()
+    repaired = adopt_host_agent_editorial_brief(raw, req)
+    assert repaired.brief.sections[0].source_block_ids == good["sections"][0]["source_block_ids"]
 
 
-def test_budget_counts_only_bindable_unique_requests_and_keeps_priority_order() -> None:
+def test_budget_conflict_returns_to_host_instead_of_spending_priority_order() -> None:
     parsed = parse_markdown("# 通知\n\n" + "\n\n".join(f"事项 {i} 的具体约束。" for i in range(9)))
     base = _concept_brief(_concept_request()).model_dump(mode="json")
     base["image_intents"] = []
     def section(n, kind, priority):
         return dict(source_block_ids=[f"block-{n:03d}"], semantic_role="warning",
                     component_intent=kind, visual_priority=priority, reasoning="原稿说明。")
-    # The four high-priority invalid requests must not take the three seats.
-    base["sections"] = [section(n, "comparison_card", "high") for n in (3, 5, 7, 9)] + [
-        section(2, "warning_note", "low"), section(4, "warning_note", "medium"),
-        section(6, "warning_note", "high"), section(8, "warning_note", "medium"),
-    ]
+    base["sections"] = [section(n, "warning_note", "high" if n == 8 else "low") for n in (2,4,6,8)]
+    with pytest.raises(ValueError, match="sections.*本篇最多 3"):
+        normalize_editorial_brief_for_article(base, parsed)
+    base["sections"].pop(0)
     result, adjustments = normalize_editorial_brief_for_article(base, parsed)
-    assert [s.source_block_ids[0] for s in result.sections if s.component_intent != "plain"] == [
-        "block-004", "block-006", "block-008"]
-    assert sum(x["code"] == "excess_component_intent_lowered_to_plain" for x in adjustments) == 1
+    assert not adjustments
+    assert [s.source_block_ids[0] for s in result.sections] == ["block-004", "block-006", "block-008"]
 
 
 def test_short_story_titles_are_not_automatic_concepts_and_three_host_cases_survive() -> None:
@@ -482,11 +405,8 @@ def test_normalizer_does_not_turn_article_h1_into_body_question_component() -> N
         }
     ]
 
-    normalized, adjustments = normalize_editorial_brief_for_article(raw, request.parsed)
-    assert normalized.sections[0].component_intent == "plain"
-    assert any(item["code"] == "component_intent_lowered_to_plain" for item in adjustments)
-    plan = compile_editorial_brief(request.parsed, normalized, 5, [])
-    assert all("block-001" not in slot["consume_block_ids"] for slot in plan["slots"])
+    with pytest.raises(ValueError, match="H1/H2"):
+        normalize_editorial_brief_for_article(raw, request.parsed)
 
 
 def test_grounded_candidates_do_not_impose_a_quota_on_the_brief() -> None:
@@ -680,11 +600,9 @@ def test_multi_option_list_is_not_consumed_by_a_two_sided_component(heading, com
         "source_block_ids": [source.id], "semantic_role": "comparison",
         "visual_priority": "high", "component_intent": component, "reasoning": "对照。",
     }], image_intents=[])
-    normalized, _ = normalize_editorial_brief_for_article(raw, parsed)
-    assert normalized.sections[0].component_intent == "plain"
-    for result in (plan, compile_editorial_brief(parsed, normalized, 5, [])):
-        preview = render_preview(parsed, result)
-        assert all(preview.count(text) == 1 for text in source.content)
+    with pytest.raises(ValueError, match="不能截取"):
+        normalize_editorial_brief_for_article(raw, parsed)
+    assert all(render_preview(parsed, plan).count(text) == 1 for text in source.content)
 
 
 def test_before_after_under_chapter_keeps_chapter_and_binds_both_items() -> None:
@@ -804,7 +722,7 @@ def test_real_article_concept_and_long_checklist_survive_normalization() -> None
             "reasoning": "短子标题与紧随解释段构成原文概念单元。",
         },
         {
-            "source_block_ids": [block.id for block in comparison_blocks],
+            "source_block_ids": [block.id for block in comparison_blocks if str(block.content).startswith(("盲目勾选", "完全不勾选"))],
             "semantic_role": "comparison",
             "visual_priority": "high",
             "component_intent": "comparison_card",
@@ -844,7 +762,7 @@ def test_real_article_concept_and_long_checklist_survive_normalization() -> None
     assert "完全不勾选的风险" in document
 
 
-def test_parallel_analysis_heading_with_internal_how_is_not_a_question_card() -> None:
+def test_a_candidate_hint_does_not_veto_an_explicit_faq() -> None:
     parsed = parse_markdown(
         """# 跨行业快闪观察
 
@@ -882,18 +800,16 @@ def test_parallel_analysis_heading_with_internal_how_is_not_a_question_card() ->
             "semantic_role": "faq",
             "visual_priority": "medium",
             "component_intent": "faq_card",
-            "reasoning": "标题包含如何。",
+            "reasoning": "本文使用该标题和其后一段作问答说明。",
         }
     ]
     raw["image_intents"] = []
 
     normalized, adjustments = normalize_editorial_brief_for_article(raw, parsed)
 
-    assert normalized.sections[0].component_intent == "plain"
-    assert any(
-        item["code"] == "component_intent_lowered_to_plain"
-        for item in adjustments
-    )
+    assert normalized.sections[0].component_intent == "faq_card"
+    plan = compile_editorial_brief(parsed, normalized, 5)
+    assert plan["slots"][0]["content_bindings"] == {"question": target_heading.id, "answer": target_body.id}
     diagnostics = component_opportunity_diagnostics(parsed)
     target_candidates = [
         item for item in diagnostics["candidate_anchors"]
@@ -1099,7 +1015,7 @@ def test_visual_system_pool_reaches_new_themes_after_four_existing_themes() -> N
     assert all(plan["visual_system_metadata"]["recent_use_count"] == 0 for plan in plans)
 
 
-def test_h2_concept_is_lowered_but_adjacent_h3_definition_is_allowed() -> None:
+def test_h2_concept_is_rejected_but_adjacent_h3_definition_is_allowed() -> None:
     request = _concept_request()
     valid = _concept_brief(request)
     normalized, adjustments = normalize_editorial_brief_for_article(valid, request.parsed)
@@ -1109,9 +1025,8 @@ def test_h2_concept_is_lowered_but_adjacent_h3_definition_is_allowed() -> None:
 
     invalid = valid.model_dump(mode="json")
     invalid["sections"][0]["source_block_ids"] = ["block-002", "block-004"]
-    normalized, adjustments = normalize_editorial_brief_for_article(invalid, request.parsed)
-    assert normalized.sections[0].component_intent == "plain"
-    assert any(item["code"] == "component_intent_lowered_to_plain" for item in adjustments)
+    with pytest.raises(ValueError, match=r"sections\[0\]"):
+        normalize_editorial_brief_for_article(invalid, request.parsed)
 
 
 @pytest.mark.parametrize("sample", _dev_samples(), ids=lambda item: item["id"])
@@ -1246,10 +1161,10 @@ article_type: tutorial_steps
 @pytest.mark.parametrize("count, proposed, expected", [
     (2, ["开放入口", "确认出口"], ["开放入口", "确认出口"]),
     (4, ["开放入口", "确认出口", "核对时间", "登记人数"], ["开放入口", "确认出口", "核对时间", "登记人数"]),
-    (2, ["确认出口", "杜撰节点"], ["请先开放入口。", "再确认出口。"]),
-    (2, ["开放入口", "杜撰节点"], ["开放入口", "再确认出口。"]),
-    (2, ["只有一项"], ["请先开放入口。", "再确认出口。"]),
-    (2, {"格式": "错误"}, ["请先开放入口。", "再确认出口。"]),
+    (2, ["确认出口", "杜撰节点"], None),
+    (2, ["开放入口", "杜撰节点"], None),
+    (2, ["只有一项"], None),
+    (2, {"格式": "错误"}, None),
     (2, None, ["请先开放入口。", "再确认出口。"]),
     (5, ["开放入口", "确认出口", "核对时间", "登记人数"], None),
     (5, ["开放入口", "确认出口", "核对时间", "登记人数", "补充地址"], ["开放入口", "确认出口", "核对时间", "登记人数", "补充地址"]),
@@ -1268,18 +1183,18 @@ def test_agent_infographic_copy_is_source_bound_and_never_truncates_a_list(count
     raw["image_intents"] = [{
         "anchor_block_id": block.id, "source_block_ids": [block.id], "purpose": "structured_infographic",
         "necessity": "optional", "aspect_ratio": "4:3", "visual_metaphor": "现场检查路径",
+        "visual_role": "explain_sequence",
         "forbidden_elements": ["qr_code", "logo"],
     }]
     if proposed is not None:
         raw["image_intents"][0]["display_labels"] = proposed
-    brief, _ = normalize_editorial_brief_for_article(raw, parsed)
-    plan = compile_editorial_brief(parsed, brief, 5)
     if expected is None:
-        assert not any(img["purpose"] == "structured_infographic" for img in plan["image_slots"])
-        if count == 5:
-            assert not plan["image_slots"]
+        with pytest.raises(ValueError, match=r"image_intents\[0\]\.(source_block_ids|display_labels)"):
+            normalize_editorial_brief_for_article(raw, parsed)
         assert list(block.content) == items
         return
+    brief, _ = normalize_editorial_brief_for_article(raw, parsed)
+    plan = compile_editorial_brief(parsed, brief, 5)
     image = plan["image_slots"][0]
     assert image["purpose"] == "structured_infographic"
     assert image["visual_intent"]["visual_grammar"]["display_labels"] == expected
@@ -1305,16 +1220,17 @@ def test_five_labels_bind_to_the_matching_list_not_the_first_list_in_the_section
     brief["image_intents"] = [{
         "anchor_block_id": steps.id, "source_block_ids": [tools.id, steps.id],
         "purpose": "structured_infographic", "necessity": "recommended", "aspect_ratio": "4:3",
-        "display_labels": list(steps.content), "visual_metaphor": "植树过程",
+        "display_labels": list(steps.content), "visual_metaphor": "植树过程", "visual_role": "explain_sequence",
         "forbidden_elements": ["qr_code", "logo", "text_in_model_image"],
     }]
     slot, = compile_editorial_brief(parsed, brief, 5)["image_slots"]
     assert slot["fact_bindings"]["item_refs"] == [f"{steps.id}:item:{i}" for i in range(5)]
     brief["image_intents"][0]["display_labels"].pop()
-    assert not compile_editorial_brief(parsed, brief, 5)["image_slots"]
+    with pytest.raises(ValueError, match="display_labels"):
+        compile_editorial_brief(parsed, brief, 5)
 
 
-def test_long_unlabelled_copy_skips_optional_image_but_accepts_label_beyond_old_anchor_limit():
+def test_long_unlabelled_copy_requests_repair_but_accepts_label_beyond_old_anchor_limit():
     items = ["先观察" * 45 + "路口的照明方向", "再核对可通行时段"]
     parsed = parse_markdown("# 现场记录\n\n## 核查\n\n1. " + items[0] + "\n2. " + items[1])
     request = TextPlannerRequest(parsed=parsed, article_type="tutorial_steps", history_window=5, recent_summaries=[], brand_config={})
@@ -1323,9 +1239,11 @@ def test_long_unlabelled_copy_skips_optional_image_but_accepts_label_beyond_old_
     brief["image_intents"] = [{
         "anchor_block_id": block.id, "source_block_ids": [block.id], "purpose": "structured_infographic",
         "necessity": "optional", "aspect_ratio": "4:3", "visual_metaphor": "沿路观察",
+        "visual_role": "explain_sequence",
         "forbidden_elements": ["qr_code", "logo", "text_in_model_image"],
     }]
-    assert not compile_editorial_brief(parsed, brief, 5)["image_slots"]
+    with pytest.raises(ValueError, match="display_labels"):
+        compile_editorial_brief(parsed, brief, 5)
     brief["image_intents"][0]["display_labels"] = ["路口的照明方向", "可通行时段"]
     intent = compile_editorial_brief(parsed, brief, 5)["image_slots"][0]["visual_intent"]
     assert intent["fact_anchors"] == items
@@ -1364,6 +1282,7 @@ def test_first_pass_night_market_labels_survive_both_generation_routes_and_edits
         "anchor_block_id": ordered.id, "source_block_ids": [ordered.id],
         "purpose": "structured_infographic", "necessity": "recommended", "aspect_ratio": "4:3",
         "visual_metaphor": "沿着夜市一路观察", "display_labels": labels,
+        "visual_role": "explain_sequence",
         "forbidden_elements": ["qr_code", "logo"],
     }]
     provider = CaptureProvider()
@@ -1409,7 +1328,7 @@ def test_first_pass_night_market_labels_survive_both_generation_routes_and_edits
             for index, label in enumerate(labels, 1):
                 assert f'{index}.“{label}”' in prompt
         edit(ordered.id, [ordered.content[0], "中段新增休息点。", *ordered.content[2:]])
-        assert host()["locked_copy"][1:] == [labels[0], "中段新增休息点", *labels[2:]]
+        assert host()["locked_copy"][1:] == [labels[0], "中段新增休息点。", *labels[2:]]
         # A later edit can leave one node with no phone-readable excerpt.
         # Both routes must stop before drawing, without blocking the text edit.
         edit(ordered.id, [ordered.content[0], "在不遮挡通行空间的前提下" * 4 + "设置休息点。", *ordered.content[2:]])

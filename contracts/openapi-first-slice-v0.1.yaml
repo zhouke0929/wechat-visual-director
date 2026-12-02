@@ -741,13 +741,41 @@ components:
 
     PlanGenerationAccepted:
       type: object
-      required: [task_id, status, version, planner, review_path]
+      required: [task_id, status, version, planner, review_path, accepted_decisions]
       properties:
         task_id: {type: string, format: uuid}
         status: {type: string, enum: [plan_selected, plans_ready]}
         planner: {type: string, const: host_agent}
         planner_call_count: {type: integer, const: 0}
         planner_metadata: {type: object}
+        accepted_decisions:
+          type: object
+          description: 本次实际保存的语义选择，供宿主核对；不需要另取日志。
+          required: [basic_roles, components, images]
+          properties:
+            basic_roles:
+              type: object
+              additionalProperties: {type: string, enum: [lead, conclusion, key_points, action_checklist, case_points]}
+            components:
+              type: array
+              items:
+                type: object
+                required: [type, bindings]
+                properties:
+                  type: {type: string}
+                  bindings: {type: object}
+            images:
+              type: array
+              items:
+                type: object
+                required: [anchor_block_id, purpose, fact_bindings, visual_role, layout_family, display_labels]
+                properties:
+                  anchor_block_id: {type: string}
+                  purpose: {type: string, enum: [atmosphere, structured_infographic]}
+                  fact_bindings: {$ref: '#/components/schemas/ImageFactBindings'}
+                  visual_role: {$ref: '#/components/schemas/ImageVisualIntent/properties/visual_role'}
+                  layout_family: {$ref: '#/components/schemas/ImageVisualIntent/properties/layout_family'}
+                  display_labels: {type: array, items: {type: string}}
         review_path: {type: string}
         version: {type: integer, minimum: 1}
 
@@ -818,7 +846,7 @@ components:
         visual_grammar: {$ref: '#/components/schemas/InfographicVisualGrammar'}
         intent_version:
           type: string
-          enum: [image_visual_intent.v2, image_visual_intent.v3]
+          enum: [image_visual_intent.v2, image_visual_intent.v3, image_visual_intent.v4]
         article_type:
           type: string
           enum: [data_policy, tutorial_steps, viewpoint_trend, lively_growth]
@@ -905,6 +933,9 @@ components:
       additionalProperties: false
       required: [item_refs, facts_locked]
       properties:
+        source_cardinality_changed:
+          type: boolean
+          description: Source list size changed after planning; original illustration bindings need review before reuse.
         title_ref: {type: [string, 'null']}
         item_refs:
           type: array

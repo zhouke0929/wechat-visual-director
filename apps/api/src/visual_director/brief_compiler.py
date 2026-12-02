@@ -6,6 +6,7 @@ import json
 from collections import Counter
 from typing import Any
 
+from .basic_roles import bind_basic_roles
 from .component_catalog import (
     AUTO_RECOMMENDABLE_VISUAL_SYSTEMS,
     BASE_AUTO_RECOMMENDABLE_VISUAL_SYSTEMS,
@@ -17,17 +18,16 @@ from .component_catalog import (
     render_visual_system,
 )
 from .editorial_brief import (
+    infographic_fact_list,
     EditorialBrief,
-    SectionBrief,
-    selected_concept_pairs,
-    adjacent_comparison_pair,
+    bound_source_ids,
+    resolve_section_bindings,
     validate_editorial_brief_for_article,
 )
 from .parser import ContentBlock, ParsedArticle
 from .official_component_recipes import capture_component_recipes
 from .reading_rules import capture_reading_overrides
-from .image_intent import build_visual_intent, readable_node_copy, source_bound_label
-from .infographic_limits import supports_node_count
+from .image_intent import build_visual_intent
 from .plan_envelope import article_strong_limit, plan_envelope
 from .plan_schema import validate_plan_for_article
 from .visual_dna import resolve_article_image_direction
@@ -180,87 +180,6 @@ def _recent_counts(
     return component_counts, variant_counts
 
 
-def _compile_bindings(
-    section: SectionBrief,
-    blocks: list[ContentBlock],
-    parsed: ParsedArticle,
-) -> dict[str, str | list[str]]:
-    component = section.component_intent
-    headings = [block for block in blocks if block.type == "heading" and (block.level or 0) >= 3]
-    lists = [block for block in blocks if block.type in {"ordered_list", "unordered_list"}]
-    evidence = [block for block in blocks if block.type in {"quote", "paragraph"}]
-
-    if component == "question_hook" and headings:
-        return {"title": headings[0].id}
-    if component in {"numbered_insight", "logic_path"} and lists:
-        return {"items": _item_refs(lists[0], 5)}
-    if component == "evidence_callout" and evidence:
-        return {"evidence": evidence[0].id}
-    if component == "before_after_timeline" and lists and len(lists[0].content) == 2:
-        refs = _item_refs(lists[0], 2)
-        return {"before": refs[0], "after": refs[1]}
-    if component == "concept_explainer":
-        pairs = selected_concept_pairs(
-            section.source_block_ids,
-            {block.id: block for block in parsed.blocks},
-        )
-        if pairs:
-            bindings: dict[str, str | list[str]] = {
-                "title": pairs[0][0].id,
-                "definition": pairs[0][1].id,
-            }
-            if len(pairs) > 1:
-                bindings["related_titles"] = [pair[0].id for pair in pairs[1:]]
-                bindings["related_definitions"] = [pair[1].id for pair in pairs[1:]]
-            return bindings
-    if component in {"case_card", "faq_card"}:
-        requested = {block.id for block in blocks}
-        for index, block in enumerate(parsed.blocks[:-1]):
-            following = parsed.blocks[index + 1]
-            if (
-                block.id in requested
-                and following.id in requested
-                and block.type == "heading"
-                and (block.level or 0) >= 3
-                and following.type == "paragraph"
-            ):
-                if component == "case_card":
-                    return {"title": block.id, "body": following.id}
-                return {"question": block.id, "answer": following.id}
-    if component == "warning_note" and evidence:
-        return {"body": evidence[0].id}
-    if component == "action_checklist" and lists:
-        # The normalizer only accepts up to ten source items. Bind every one:
-        # consuming the list while rendering only six would silently delete
-        # the remaining checklist facts from the final article.
-        return {"items": _item_refs(lists[0])}
-    if component == "section_summary" and lists:
-        return {"items": _item_refs(lists[0], 6)}
-    if component == "comparison_card" and lists and len(lists[0].content) == 2:
-        refs = _item_refs(lists[0], 2)
-        return {"left": refs[0], "right": refs[1]}
-    if component == "comparison_card":
-        pair = adjacent_comparison_pair(
-            section.source_block_ids,
-            {block.id: block for block in parsed.blocks},
-        )
-        if pair:
-            return {"left": pair[0].id, "right": pair[1].id}
-    raise EditorialBriefCompileError(f"原文块与组件意图不兼容：{component} -> {section.source_block_ids}")
-
-
-def _consumed_block_ids(
-    parsed: ParsedArticle,
-    bindings: dict[str, str | list[str]],
-) -> list[str]:
-    referenced: set[str] = set()
-    for value in bindings.values():
-        values = value if isinstance(value, list) else [value]
-        for reference in values:
-            referenced.add(reference.split(":item:", 1)[0])
-    return [block.id for block in parsed.blocks if block.id in referenced]
-
-
 def _compile_slots(
     brief: EditorialBrief,
     parsed: ParsedArticle,
@@ -269,49 +188,12 @@ def _compile_slots(
     component_counts, variant_counts = _recent_counts(recent_summaries)
     slots: list[dict[str, Any]] = []
     adjustments: list[dict[str, str]] = []
-    consumed: set[str] = set()
-    positions = {block.id: index for index, block in enumerate(parsed.blocks)}
-    consumed_positions: set[int] = set()
-    for section in brief.sections:
+    source_blocks = {b.id: b for b in parsed.blocks}
+    for index, section in enumerate(brief.sections):
         if section.component_intent == "plain":
             continue
-        blocks = _ordered_blocks(parsed, section.source_block_ids)
-        if not blocks:
-            raise EditorialBriefCompileError("组件建议出现空引用")
-        try:
-            bindings = _compile_bindings(section, blocks, parsed)
-        except EditorialBriefCompileError:
-            if section.component_intent != "concept_explainer":
-                raise
-            adjustments.append(
-                {
-                    "code": "concept_explainer_lowered_to_plain",
-                    "component": section.component_intent,
-                    "source_block_ids": ",".join(section.source_block_ids),
-                    "reason": "未找到可安全绑定的 H3+ 标题与紧随定义段落，保留原文普通排版",
-                }
-            )
-            continue
-        consume_block_ids = _consumed_block_ids(parsed, bindings)
-        if not consume_block_ids:
-            raise EditorialBriefCompileError("组件没有生成可消费的原文绑定")
-        if consumed.intersection(consume_block_ids):
-            raise EditorialBriefCompileError("多个组件的实际内容绑定发生重复")
-        candidate_positions = {positions[block_id] for block_id in consume_block_ids}
-        if any(
-            abs(candidate - existing) <= 1
-            for candidate in candidate_positions
-            for existing in consumed_positions
-        ):
-            adjustments.append(
-                {
-                    "code": "adjacent_component_lowered_to_plain",
-                    "component": section.component_intent,
-                    "source_block_ids": ",".join(section.source_block_ids),
-                    "reason": "相邻强组件之间没有普通正文缓冲，已保留为普通排版。",
-                }
-            )
-            continue
+        bindings = resolve_section_bindings(section, source_blocks, index)
+        consume_block_ids = bound_source_ids(parsed, bindings)
         definition = COMPONENT_CATALOG[section.component_intent]
         variants = automatic_variants(section.component_intent)
         # Editorial paper-cut deliberately prefers the approved magazine-like
@@ -348,39 +230,20 @@ def _compile_slots(
                 "facts_locked": True,
             }
         )
-        consumed.update(consume_block_ids)
-        consumed_positions.update(candidate_positions)
     return slots, adjustments
 
 
 def _compile_images(brief: EditorialBrief, parsed: ParsedArticle) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
-    for intent in brief.image_intents:
+    for index, intent in enumerate(brief.image_intents):
         blocks = _ordered_blocks(parsed, intent.source_block_ids)
         fact_bindings: dict[str, Any] = {"title_ref": None, "item_refs": [], "facts_locked": True}
         fact_anchors: list[str] = []
         heading_text: str | None = None
         if intent.purpose == "structured_infographic":
-            lists = [
-                b for b in blocks if b.type in {"ordered_list", "unordered_list"} and supports_node_count(len(b.content))
-            ]
-            if not lists:
-                raise EditorialBriefCompileError("结构信息图必须引用包含 2–5 项的完整原文列表")
-            if len(intent.display_labels) == 5:
-                # The anchor is the insertion point; only the labels identify the source facts.
-                matches = [b for b in lists if len(b.content) == 5 and all(
-                    source_bound_label(label, str(item)) for label, item in zip(intent.display_labels, b.content)
-                )]
-                if len(matches) != 1:
-                    continue
-                list_block = matches[0]
-            else:
-                if any(b.id == intent.anchor_block_id and len(b.content) == 5 for b in lists):
-                    continue  # Incomplete five-node copy must not bind to a different list.
-                list_block = next((b for b in lists if len(b.content) < 5), None)
-                if list_block is None:
-                    continue
-            heading = next((block for block in blocks if block.type == "heading"), None)
+            list_block = infographic_fact_list(intent, {b.id: b for b in blocks}, f"image_intents[{index}]")
+            headings = [b for b in blocks if b.type == "heading"]
+            heading = headings[0] if len(headings) == 1 else None
             heading_text = str(heading.content) if heading else intent.visual_metaphor
             fact_anchors = [str(item) for item in list_block.content]
             fact_bindings = {
@@ -396,8 +259,6 @@ def _compile_images(brief: EditorialBrief, parsed: ParsedArticle) -> list[dict[s
             requested_visual_role=intent.visual_role, requested_learning_objective=intent.learning_objective,
             requested_layout_family=intent.layout_family, suggested_labels=intent.display_labels,
         )
-        if fact_anchors and not readable_node_copy(visual_intent["visual_grammar"]["display_labels"]):
-            continue  # Optional illustration: leave the source list in the article.
         result.append(
             {
                 "image_slot_id": f"image-slot-{len(result) + 1:03d}",
@@ -430,6 +291,10 @@ def compile_editorial_brief(
     contract = validate_editorial_brief_for_article(brief, parsed)
     palette_profile, art_configuration = _art_direction_profile(contract)
     slots, compiler_adjustments = _compile_slots(contract, parsed, recent)
+    reserved = {ref for slot in slots for ref in slot["consume_block_ids"]}
+    reserved.update(ref for section in contract.sections if section.component_intent == "plain"
+                    for ref in section.source_block_ids)
+    basic_roles = bind_basic_roles(contract.basic_roles, parsed, reserved)
     selected_component_types = [slot["component_type"] for slot in slots]
     selected_type_counts = Counter(selected_component_types)
     block_positions = {block.id: index for index, block in enumerate(parsed.blocks)}
@@ -456,6 +321,7 @@ def compile_editorial_brief(
         "style_mode": palette_profile,
         "summary": contract.article.narrative,
         "configuration": art_configuration,
+        "basic_roles": basic_roles,
         "slots": slots,
         "image_slots": _compile_images(contract, parsed),
         "editorial_brief_metadata": {
@@ -514,6 +380,13 @@ def _structure_fingerprint(plan: dict[str, Any]) -> str:
             for slot in plan.get("image_slots", [])
         ],
     }
+    if "basic_roles" in plan:  # Historical fingerprints remain reproducible.
+        payload["basic_roles"] = plan["basic_roles"]
+        for item, slot in zip(payload["image_slots"], plan.get("image_slots", [])):
+            intent = slot.get("visual_intent") or {}
+            item["visual_role"] = intent.get("visual_role")
+            item["layout_family"] = intent.get("layout_family")
+            item["display_labels"] = (intent.get("visual_grammar") or {}).get("display_labels", [])
     serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 

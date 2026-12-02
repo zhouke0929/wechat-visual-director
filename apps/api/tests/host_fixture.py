@@ -1,6 +1,6 @@
 """An authored host plan for downstream integration tests, not a product planner.
 
-The same test contract requests a path on the first ordered list, an infographic
+The same test contract requests a path on a supported first ordered list, an infographic
 of that list if it fits, and one scene. IDs come from the actual parsed fixture.
 Tests of editorial judgment should supply their own brief instead.
 """
@@ -27,11 +27,13 @@ def submit_fixture(client, task_url, version):
                 "visual_metaphor": "编辑桌上的稿纸与标记", "forbidden_elements": ["text_in_model_image", "logo", "qr_code"]}
 
     if steps:
-        brief["sections"].append({"source_block_ids": [steps["block_id"]], "semantic_role": "logic_sequence",
-                                  "visual_priority": "high", "component_intent": "logic_path",
-                                  "reasoning": "在此测试稿中使用原文的操作顺序。"})
+        if 3 <= len(steps["content"]) <= 5:
+            brief["sections"].append({"source_block_ids": [steps["block_id"]], "semantic_role": "logic_sequence",
+                                      "visual_priority": "high", "component_intent": "logic_path",
+                                      "reasoning": "在此测试稿中使用原文的操作顺序。"})
         if 2 <= len(steps["content"]) <= 4:
-            brief["image_intents"].append(image(steps, "structured_infographic", "4:3"))
+            brief["image_intents"].append({**image(steps, "structured_infographic", "4:3"),
+                                           "visual_role": "explain_sequence"})
     brief["image_intents"].append(image(scene, "atmosphere", "16:9"))
     return client.post(f"{task_url}/generate-plans", json={
         "mode": "start", "expected_task_version": version, "planner": "host_agent",

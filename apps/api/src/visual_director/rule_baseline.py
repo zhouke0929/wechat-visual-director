@@ -103,6 +103,7 @@ def build_rule_based_brief(request: TextPlannerRequest) -> EditorialBrief:
             visual_role=slot["visual_intent"].get("visual_role"),
             learning_objective=slot["visual_intent"].get("learning_objective"),
             layout_family=slot["visual_intent"].get("layout_family"),
+            display_labels=slot["visual_intent"].get("visual_grammar", {}).get("display_labels", []),
             forbidden_elements=["text_in_model_image", "qr_code", "logo", "fabricated_data", "brand_cta"],
         )
         for index, slot in enumerate(plan.get("image_slots", [])[:3])
