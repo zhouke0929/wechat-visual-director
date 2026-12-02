@@ -13,7 +13,7 @@ from typing import Any
 
 from .visual_dna import build_visual_signature
 from .content_editor import empty_content_edits
-from .preflight import refresh_preflight_permissions, retire_flat_prose_blocker
+from .preflight import blocks_draft, project_legacy_preflight, refresh_preflight_permissions
 
 
 DEFAULT_PUBLICATION_DRAFT_METADATA = {
@@ -785,7 +785,7 @@ class Repository:
         )
         if finding is None:
             raise NotFoundError("预检问题不存在")
-        if finding.get("resolution_policy") != "ACKNOWLEDGE":
+        if finding.get("resolution_policy") != "ACKNOWLEDGE" or blocks_draft(finding):
             raise ValueError("该问题不能通过知情确认解决")
         if finding.get("resolved_at"):
             return task
@@ -845,6 +845,9 @@ class Repository:
                     )
             refresh_preflight_permissions(report)
             summary["preflight_report"] = report
+            if task.get("active_publication_revision_id"):
+                # Frozen source/review evidence is immutable, even for a missing legacy report.
+                return task
             self.connection.execute("UPDATE tasks SET input_summary_json = ? WHERE id = ?",
                                     (json.dumps(summary, ensure_ascii=False), task_id))
             self.connection.commit()
@@ -1020,8 +1023,8 @@ class Repository:
 
     def _task_from_row(self, row: sqlite3.Row) -> dict[str, Any]:
         summary = json.loads(row["input_summary_json"])
-        if not row["has_plan"]:
-            retire_flat_prose_blocker(summary)
+        if not row["active_publication_revision_id"]:
+            project_legacy_preflight(summary, unplanned=not row["has_plan"])
         return {
             "review_path": f"/tasks/{row['id']}" if row["has_plan"] else None,
             "id": row["id"],
@@ -1079,7 +1082,7 @@ class Repository:
                 "SELECT input_summary_json, progress_json FROM tasks WHERE id = ?", (task_id,),
             ).fetchone()
             summary = json.loads(state["input_summary_json"])
-            if retire_flat_prose_blocker(summary):
+            if project_legacy_preflight(summary, unplanned=True):
                 self.connection.execute(
                     "UPDATE tasks SET input_summary_json = ? WHERE id = ?",
                     (json.dumps(summary, ensure_ascii=False), task_id),
@@ -2196,10 +2199,12 @@ class Repository:
                             now,
                         ),
                     )
+                # A newly frozen revision hashes the effective (possibly projected)
+                # report. Preserve that exact report when the task becomes immutable.
                 updated = self.connection.execute(
                     """UPDATE tasks SET active_publication_revision_id = ?, status = 'publication_frozen',
-                    version = version + 1, updated_at = ? WHERE id = ? AND version = ?""",
-                    (revision_id, now, task_id, expected_task_version),
+                    input_summary_json = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?""",
+                    (revision_id, json.dumps(task["input_summary"], ensure_ascii=False), now, task_id, expected_task_version),
                 )
                 if updated.rowcount != 1:
                     raise VersionConflictError("任务已被更新，请刷新后重试")

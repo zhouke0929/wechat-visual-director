@@ -17,6 +17,7 @@ from visual_director.main import (
 )
 from visual_director.wechat_publisher import WechatPublishResult
 from visual_director.image_provider import ManualImageProvider, MockImageProvider
+from visual_director.publication import hash_json
 
 from visual_director.visual_dna import IMAGE_STYLE_MANIFESTS
 
@@ -913,12 +914,13 @@ cover: ./cover.jpg
         assert generated.json()["error"]["code"] == "preflight_confirmation_required"
 
 
-def test_acknowledge_preflight_warning_records_evidence_and_unlocks_clean_draft_gate(tmp_path: Path) -> None:
+def test_source_priority_and_unsectioned_prose_need_no_ack_before_delivery(tmp_path: Path) -> None:
     app = create_app(str(tmp_path / "preflight-ack.db"))
     with TestClient(app) as client:
         markdown = """---
 title: 后台长标题
 cover: ./cover.jpg
+article_type: data_policy
 ---
 # 正文视觉标题
 
@@ -926,6 +928,7 @@ cover: ./cover.jpg
 """
         created = client.post(
             "/api/v1/article-tasks",
+            data={"article_type": "lively_growth", "title_override": "交付标题"},
             files={"markdown_file": ("ack.md", markdown.encode("utf-8"), "text/markdown")},
         ).json()
         task = created["task"]
@@ -933,25 +936,21 @@ cover: ./cover.jpg
         assert report["planning_allowed"] is True
         assert report["draft_creation_allowed"] is False
 
-        first = client.post(
-            f'/api/v1/article-tasks/{task["id"]}/preflight/findings/title_source_conflict/acknowledge',
-            headers={"X-Operator-Id": "operator"},
+        assert task["title"] == "交付标题" and task["article_type"] == "lively_growth"
+        assert report["source_decisions"]["title_source_conflict"]["selected_source"] == "override"
+        assert report["source_decisions"]["article_type_conflict"] == {"requested": "lively_growth", "frontmatter": "data_policy"}
+        assert [f["code"] for f in report["findings"]] == ["cover_requires_import"]
+        assert [w["code"] for w in created["input_summary"]["warnings"]] == ["cover_requires_import"]
+        assert report["quality_dimensions"]["semantic_risk"] == "pass"
+        stale_client = client.post(
+            f'/api/v1/article-tasks/{task["id"]}/preflight/findings/no_sections/acknowledge',
             json={"expected_task_version": task["version"], "block_id": None},
         )
-        assert first.status_code == 200
-        second = client.post(
-            f'/api/v1/article-tasks/{task["id"]}/preflight/findings/no_sections/acknowledge',
-            headers={"X-Operator-Id": "operator"},
-            json={"expected_task_version": first.json()["task"]["version"], "block_id": None},
-        )
-        assert second.status_code == 200
-        resolved_report = second.json()["input_summary"]["preflight_report"]
-        assert resolved_report["draft_creation_allowed"] is False
-        assert next(item for item in resolved_report["findings"] if item["code"] == "cover_requires_import").get("resolved_at") is None
+        assert stale_client.status_code == 404
         cover = client.post(
             f'/api/v1/article-tasks/{task["id"]}/preflight/findings/cover_requires_import/replace-asset',
             headers={"X-Operator-Id": "operator"},
-            data={"expected_task_version": second.json()["task"]["version"]},
+            data={"expected_task_version": task["version"]},
             files={"image_file": ("cover.png", _png_bytes(1080, 864), "image/png")},
         )
         assert cover.status_code == 200
@@ -959,7 +958,7 @@ cover: ./cover.jpg
         assert final_report["draft_creation_allowed"] is True
         assert all(item.get("resolved_by") == "operator" for item in final_report["findings"])
         events = app.state.repository.list_audit_events(task["id"])
-        assert [item["event_type"] for item in events].count("preflight_acknowledged") == 2
+        assert "preflight_acknowledged" not in [item["event_type"] for item in events]
 
 
 def test_draft_blocking_asset_cannot_be_acknowledged(tmp_path: Path) -> None:
@@ -981,6 +980,153 @@ def test_draft_blocking_asset_cannot_be_acknowledged(tmp_path: Path) -> None:
         )
         assert response.status_code == 422
         assert response.json()["error"]["code"] == "finding_not_acknowledgeable"
+
+
+def test_editable_legacy_plan_accepts_two_original_images_without_ack_or_losing_review_path(tmp_path: Path) -> None:
+    app = create_app(str(tmp_path / "legacy-originals.db"))
+    with TestClient(app) as client:
+        markdown = "# 旧巷散记\n\n顺着长街走。\n\n![城门](gate.png)\n\n![小铺](shop.png)"
+        task = client.post("/api/v1/article-tasks",
+                           files={"markdown_file": ("散记.md", markdown.encode(), "text/markdown")}).json()["task"]
+        url = f'/api/v1/article-tasks/{task["id"]}'
+        assert submit_fixture(client, url, task["version"]).status_code == 202
+        detail = client.get(url).json()
+        initial = detail["task"]
+        plan = client.get(f"{url}/plans").json()["plans"][0]
+        summary = detail["input_summary"]
+        ack = {"code": "no_sections", "resolution_policy": "ACKNOWLEDGE", "planning_blocking": False,
+               "draft_blocking": False, "message": "旧稿无小节"}
+        acknowledged = {**ack, "code": "title_source_conflict", "resolved_at": "2025-01-01T00:00:00Z",
+                        "resolved_by": "operator", "resolution_action": "ACKNOWLEDGE"}
+        report = summary["preflight_report"]
+        report["findings"].extend([ack, acknowledged])
+        report["ruleset_version"] = "preflight_rules.v0.3-host-structure-advice"
+        summary["warnings"].append({"code": "no_sections", "message": ack["message"]})
+        raw = json.dumps(summary)
+        conn = app.state.repository.connection
+        with conn:
+            conn.execute("UPDATE tasks SET input_summary_json = ? WHERE id = ?", (raw, task["id"]))
+
+        detail = client.get(url).json()
+        assert conn.execute("SELECT input_summary_json FROM tasks WHERE id = ?", (task["id"],)).fetchone()[0] == raw
+        assert detail["task"] == initial and detail["review_path"] == f'/tasks/{task["id"]}'
+        findings = detail["input_summary"]["preflight_report"]["findings"]
+        assert ack not in findings and acknowledged in findings
+        assert "no_sections" not in {w["code"] for w in detail["input_summary"]["warnings"]}
+        original_images = [f for f in findings if f["code"] == "source_image_requires_import"]
+        assert len(original_images) == 2
+        params = {"plan_id": plan["id"], "plan_revision": plan["revision"], "content_revision": 0}
+        for index, finding in enumerate(original_images):
+            blocked = client.get(f"{url}/clipboard", params=params, headers={"X-Local-Intent": "local-operator"})
+            assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "source_image_not_controlled"
+            upload = client.post(f"{url}/preflight/findings/source_image_requires_import/replace-asset",
+                                 data={"expected_task_version": detail["task"]["version"], "block_id": finding["block_id"]},
+                                 files={"image_file": (f"{index}.png", _png_bytes(color=(100, index, 30)), "image/png")})
+            assert upload.status_code == 200, upload.text
+            detail = upload.json()
+            assert detail == client.get(url).json() and detail["review_path"] == f'/tasks/{task["id"]}'
+        assert detail["task"]["selected_plan_id"] == plan["id"]
+        assert client.get(f"{url}/clipboard", params=params, headers={"X-Local-Intent": "local-operator"}).status_code == 200
+        readiness = client.get(f"{url}/publication-readiness").json()
+        assert "cover_asset_not_controlled" in {b["code"] for b in readiness["blockers"]}
+        assert not any(b["action"] == "acknowledge_preflight" for b in readiness["blockers"])
+        assert not any(e["event_type"] == "preflight_acknowledged" for e in app.state.repository.list_audit_events(task["id"]))
+
+
+def test_frozen_legacy_report_is_not_projected_or_rewritten(tmp_path: Path) -> None:
+    app = create_app(str(tmp_path / "frozen-report.db"))
+    with TestClient(app) as client:
+        task, _ = _prepare_publication_ready_task(client)
+        url = f'/api/v1/article-tasks/{task["id"]}'
+        summary = client.get(url).json()["input_summary"]
+        summary["preflight_report"]["findings"].append({"code": "no_sections", "resolution_policy": "ACKNOWLEDGE",
+                                                        "planning_blocking": False, "draft_blocking": False})
+        summary["preflight_report"]["draft_creation_allowed"] = False
+        raw = json.dumps(summary)
+        conn = app.state.repository.connection
+        with conn:
+            conn.execute("UPDATE tasks SET input_summary_json = ? WHERE id = ?", (raw, task["id"]))
+        # A new freeze of an old working copy hashes the current background report.
+        projected = client.get(url).json()["input_summary"]
+        assert projected != summary
+        revision = _freeze_publication(client, task)["revision"]
+        assert revision["preflight_report_hash"] == hash_json(projected["preflight_report"])
+        assert client.get(url).json()["input_summary"] == projected
+        before = client.get(f'/api/v1/publication-revisions/{revision["id"]}').json()
+        # Simulate a task already frozen by a legacy installation. Reads must leave it alone.
+        with conn:
+            conn.execute("UPDATE tasks SET input_summary_json = ? WHERE id = ?", (raw, task["id"]))
+        assert client.get(url).json()["input_summary"] == summary
+        assert conn.execute("SELECT input_summary_json FROM tasks WHERE id = ?", (task["id"],)).fetchone()[0] == raw
+        assert client.get(f'/api/v1/publication-revisions/{revision["id"]}').json() == before
+
+
+def test_unknown_legacy_hint_never_becomes_a_requirement_but_explicit_blocker_survives(tmp_path: Path) -> None:
+    app = create_app(str(tmp_path / "future-hint.db"))
+    with TestClient(app) as client:
+        task = client.post("/api/v1/article-tasks",
+                           files={"markdown_file": ("note.md", b"# Note\n\nText.", "text/markdown")}).json()["task"]
+        url = f'/api/v1/article-tasks/{task["id"]}'
+        assert submit_fixture(client, url, task["version"]).status_code == 202
+        detail = client.get(url).json()
+        plan_id = detail["task"]["selected_plan_id"]
+        slots = f"{url}/plans/{plan_id}/image-slots"
+        for item in client.get(slots).json()["items"]:
+            assert client.post(f'{slots}/{item["image_slot_id"]}/skip',
+                               json={"expected_image_revision": item["state"]["image_revision"]}).status_code == 200
+        detail = client.get(url).json()
+        hint = {"code": "other_editorial_note", "resolution_policy": "ACKNOWLEDGE", "message": "后台提示",
+                "planning_blocking": False, "draft_blocking": False}
+        def seed(summary):
+            with app.state.repository.connection as conn:
+                conn.execute("UPDATE tasks SET input_summary_json = ? WHERE id = ?", (json.dumps(summary), task["id"]))
+        summary = detail["input_summary"]
+        summary["preflight_report"]["findings"].append(hint)
+        seed(summary)
+        readiness = client.get(f"{url}/publication-readiness").json()
+        assert [b["code"] for b in readiness["blockers"]] == ["cover_asset_not_controlled"]
+        cover = client.post(f"{url}/preflight/findings/missing_cover/replace-asset",
+                            data={"expected_task_version": detail["task"]["version"]},
+                            files={"image_file": ("cover.png", _png_bytes(1080, 864), "image/png")})
+        assert cover.status_code == 200
+        detail = cover.json()
+        summary = detail["input_summary"]
+        report = summary["preflight_report"]
+        assert report["draft_creation_allowed"] and hint in report["findings"]
+        # An old installation cached False solely because of the policy name.
+        report["draft_creation_allowed"] = False
+        seed(summary)
+        assert client.get(f"{url}/publication-readiness").json()["ready"]
+        report["findings"][-1]["draft_blocking"] = True
+        seed(summary)
+        blockers = client.get(f"{url}/publication-readiness").json()["blockers"]
+        assert [(b["resource_id"], b["action"]) for b in blockers] == [("other_editorial_note", "edit_source")]
+        bypass = client.post(f"{url}/preflight/findings/other_editorial_note/acknowledge",
+                             json={"expected_task_version": detail["task"]["version"]})
+        assert bypass.status_code == 422 and bypass.json()["error"]["code"] == "finding_not_acknowledgeable"
+
+
+@pytest.mark.parametrize("policy,code", [("HARD_BLOCK", "sensitive_credentials"), ("EDIT_SOURCE", "heading_level_jump")])
+def test_working_clipboard_keeps_legacy_source_blockers(tmp_path: Path, policy: str, code: str) -> None:
+    app = create_app(str(tmp_path / "legacy-body-gate.db"))
+    with TestClient(app) as client:
+        task = client.post("/api/v1/article-tasks",
+                           files={"markdown_file": ("old.md", b"# Old article\n\nText.", "text/markdown")}).json()["task"]
+        url = f'/api/v1/article-tasks/{task["id"]}'
+        assert submit_fixture(client, url, task["version"]).status_code == 202
+        plan = client.get(f"{url}/plans").json()["plans"][0]
+        summary = client.get(url).json()["input_summary"]
+        report = summary["preflight_report"]
+        report["findings"].append({"code": code, "message": "需要修改原稿", "resolution_policy": policy,
+                                   "planning_blocking": True, "draft_blocking": True})
+        report.update(status="BLOCK" if policy == "HARD_BLOCK" else "REVIEW", planning_allowed=False)
+        with app.state.repository.connection as conn:
+            conn.execute("UPDATE tasks SET input_summary_json = ? WHERE id = ?", (json.dumps(summary), task["id"]))
+        params = {"plan_id": plan["id"], "plan_revision": plan["revision"], "content_revision": 0}
+        copy = client.get(f"{url}/clipboard", params=params, headers={"X-Local-Intent": "local-operator"})
+        assert copy.status_code == 409
+        assert copy.json()["error"]["details"]["blockers"][0]["action"] == "edit_source"
+        assert copy.json()["error"]["details"]["blockers"][0]["resource_id"] == code
 
 
 def test_replace_cover_and_source_image_resolves_findings_without_mutating_markdown(tmp_path: Path) -> None:

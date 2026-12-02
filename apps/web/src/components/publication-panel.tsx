@@ -14,7 +14,7 @@ import type {
   WechatPublisherStatus,
 } from "@/lib/types";
 
-type BlockerTarget = "cover" | "images" | "preflight";
+type BlockerTarget = "cover" | "images" | "source-images";
 
 type PublicationPanelProps = {
   busy: string;
@@ -38,7 +38,7 @@ type PublicationPanelProps = {
 const blockerActions: Record<BlockerTarget, string> = {
   cover: "去选封面",
   images: "去确认配图",
-  preflight: "查看原稿检查",
+  "source-images": "去导入原图",
 };
 
 const blockerWorkflowOrder = ["source_image_not_controlled", "image_slot_pending", "cover_asset_not_controlled"];
@@ -63,9 +63,7 @@ function describeBlockers(blockers: PublicationBlocker[]) {
       case "image_slot_pending":
         return { key, title: `还有 ${group.length} 处配图待确认`, detail: "采用一张图，或跳过不需要的配图。", target: "images" as const };
       case "source_image_not_controlled":
-        return { key, title: `还有 ${group.length} 张原稿图片未导入`, detail: "补传原图，避免交付后漏图。", target: "preflight" as const, actionLabel: "去导入原图" };
-      case "preflight_finding_unresolved":
-        return { key, title: first.message, target: "preflight" as const };
+        return { key, title: `还有 ${group.length} 张原稿图片未导入`, detail: "补传原图，避免交付后漏图。", target: "source-images" as const };
       case "draft_operation_unknown":
         return { key, title: "上一次草稿结果待确认", detail: "先到公众号后台核对，不要重复创建草稿。" };
       case "draft_operation_in_progress":
@@ -337,7 +335,7 @@ export function PublicationPanel({
           </p>
           {blocked && blockers.length > 0 ? (
             <ul className="publication-blockers">
-              {blockers.map(({ key, title, detail, target, actionLabel }) => (
+              {blockers.map(({ key, title, detail, target }) => (
                 <li key={key}>
                   <div><strong>{title}</strong>{detail ? <p>{detail}</p> : null}</div>
                   {target && onReviewBlocker ? (
@@ -347,7 +345,7 @@ export function PublicationPanel({
                         if (detailsRef.current) detailsRef.current.open = false;
                         onReviewBlocker(target);
                       }}
-                    >{actionLabel ?? blockerActions[target]}</button>
+                    >{blockerActions[target]}</button>
                   ) : null}
                 </li>
               ))}

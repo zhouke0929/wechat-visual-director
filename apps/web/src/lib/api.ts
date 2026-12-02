@@ -351,31 +351,12 @@ export async function probePublicIp(): Promise<PublicIpProbe> {
   return parseResponse<PublicIpProbe>(response);
 }
 
-export async function acknowledgePreflightFinding(
-  task: Task,
-  findingCode: string,
-  blockId: string | null,
-): Promise<TaskDetail> {
-  const response = await fetch(
-    `${API_BASE}/article-tasks/${task.id}/preflight/findings/${findingCode}/acknowledge`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Operator-Id": "operator",
-      },
-      body: JSON.stringify({ expected_task_version: task.version, block_id: blockId }),
-    },
-  );
-  return parseResponse<TaskDetail>(response);
-}
-
 export async function replacePreflightAsset(
   task: Task,
   findingCode: string,
   blockId: string | null,
   file: File,
-): Promise<TaskDetail> {
+): Promise<Pick<TaskDetail, "task" | "input_summary" | "progress" | "last_error">> {
   const form = new FormData();
   form.append("expected_task_version", String(task.version));
   if (blockId) form.append("block_id", blockId);
@@ -388,7 +369,7 @@ export async function replacePreflightAsset(
       body: form,
     },
   );
-  return parseResponse<TaskDetail>(response);
+  return parseResponse<Pick<TaskDetail, "task" | "input_summary" | "progress" | "last_error">>(response);
 }
 
 export async function getTask(taskId: string): Promise<TaskDetail> {

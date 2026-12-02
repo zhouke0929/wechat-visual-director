@@ -12,7 +12,7 @@ PreflightStatus = Literal["PASS", "REVIEW", "BLOCK"]
 ResolutionPolicy = Literal["ACKNOWLEDGE", "EDIT_SOURCE", "REPLACE_ASSET", "HARD_BLOCK"]
 
 PREFLIGHT_SCHEMA_VERSION = "preflight_report.v0.1"
-PREFLIGHT_RULESET_VERSION = "preflight_rules.v0.3-host-structure-advice"
+PREFLIGHT_RULESET_VERSION = "preflight_rules.v0.4-background-structure"
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 IMAGE_LINE_RE = re.compile(r"^!\[([^\]]*)]\(([^)]+)\)\s*$")
@@ -55,6 +55,7 @@ class PreflightReport:
     normalized_hash: str
     canonical_title: str | None
     title_source: str | None
+    source_decisions: dict[str, Any]
     auto_repairs: tuple[AutoRepair, ...]
     findings: tuple[PreflightFinding, ...]
     quality_dimensions: dict[str, str]
@@ -339,34 +340,65 @@ def _quality_dimensions(findings: list[dict[str, Any]]) -> dict[str, str]:
     return dimensions
 
 
+def blocks_planning(finding: dict[str, Any]) -> bool:
+    return not finding.get("resolved_at") and (
+        finding.get("resolution_policy") == "HARD_BLOCK" or bool(finding.get("planning_blocking"))
+    )
+
+
+def blocks_draft(finding: dict[str, Any]) -> bool:
+    return blocks_planning(finding) or (not finding.get("resolved_at") and bool(finding.get("draft_blocking")))
+
+
 def refresh_preflight_permissions(report: dict[str, Any]) -> None:
-    unresolved = [item for item in report.get("findings", []) if not item.get("resolved_at")]
-    report["planning_allowed"] = report.get("status") != "BLOCK" and not any(
-        item.get("planning_blocking") for item in unresolved
-    )
-    report["draft_creation_allowed"] = report.get("status") != "BLOCK" and not any(
-        item.get("draft_blocking") or item.get("resolution_policy") == "ACKNOWLEDGE"
-        for item in unresolved
-    )
+    findings = report.get("findings", [])
+    report["planning_allowed"] = report.get("status") != "BLOCK" and not any(map(blocks_planning, findings))
+    report["draft_creation_allowed"] = report.get("status") != "BLOCK" and not any(map(blocks_draft, findings))
 
 
-def retire_flat_prose_blocker(summary: dict[str, Any]) -> bool:
-    """Project pending legacy reports forward without re-parsing or erasing real decisions."""
+def project_legacy_preflight(summary: dict[str, Any], *, unplanned: bool) -> bool:
+    """Adapt only retired, unresolved findings on editable tasks; never invent audit evidence."""
     report = summary.get("preflight_report") or {}
     findings = report.get("findings") or []
-    remaining = [f for f in findings if f.get("code") != "source_structure_too_flat"]
-    if len(remaining) == len(findings):
-        return False
+    remaining = []
+    retired_codes = set()
+    for finding in findings:
+        code = finding.get("code")
+        retired_ack = (
+            code in {"no_sections", "title_source_conflict", "article_type_conflict"}
+            and finding.get("resolution_policy") == "ACKNOWLEDGE"
+            and not finding.get("planning_blocking") and not finding.get("draft_blocking")
+        )
+        retired_flat = (unplanned and code == "source_structure_too_flat"
+                        and finding.get("resolution_policy") == "EDIT_SOURCE")
+        if finding.get("resolved_at") or not (retired_ack or retired_flat):
+            remaining.append(finding)
+            continue
+        retired_codes.add(code)
+        if code in {"title_source_conflict", "article_type_conflict"}:
+            report.setdefault("source_decisions", {})[code] = finding.get("details") or {}
+    if not retired_codes:
+        # Older gates treated ACKNOWLEDGE itself as a blocker, even when both
+        # explicit flags were false. Other legacy evidence is left untouched.
+        if not any(not f.get("resolved_at") and not blocks_draft(f) for f in findings):
+            return False
+        previous = (report.get("planning_allowed"), report.get("draft_creation_allowed"))
+        refresh_preflight_permissions(report)
+        return previous != (report["planning_allowed"], report["draft_creation_allowed"])
     report["findings"] = remaining
     report["ruleset_version"] = PREFLIGHT_RULESET_VERSION
     if not remaining and report.get("status") == "REVIEW":
         report["status"] = "PASS"
     if isinstance(report.get("quality_dimensions"), dict):
-        report["quality_dimensions"]["semantic_risk"] = _quality_dimensions(remaining)["semantic_risk"]
+        dimensions = _quality_dimensions(remaining)
+        affected = {"title_hierarchy" if code == "title_source_conflict" else "semantic_risk"
+                    for code in retired_codes}
+        for key in affected:
+            report["quality_dimensions"][key] = dimensions[key]
     refresh_preflight_permissions(report)
     if isinstance(summary.get("warnings"), list):
         summary["warnings"] = [
-            w for w in summary["warnings"] if not isinstance(w, dict) or w.get("code") != "source_structure_too_flat"
+            w for w in summary["warnings"] if not isinstance(w, dict) or w.get("code") not in retired_codes
         ]
     return True
 
@@ -381,6 +413,7 @@ def run_preflight(
     normalized, repairs = normalize_markdown(markdown, promote_images=promote_images)
     findings: list[PreflightFinding] = []
     parsed: ParsedArticle | None = None
+    source_decisions: dict[str, Any] = {}
 
     if not normalized.strip():
         findings.append(
@@ -424,44 +457,16 @@ def run_preflight(
         candidates = _title_candidates(normalized, parsed, title_override)
         distinct_titles = {title for _, title in candidates}
         if len(distinct_titles) > 1:
-            findings.append(
-                PreflightFinding(
-                    code="title_source_conflict",
-                    message="后台标题与正文 H1 不一致；系统按上传参数 > frontmatter > 首个 H1 选择标题，并采用受限规划",
-                    resolution_policy="ACKNOWLEDGE",
-                    planning_blocking=False,
-                    draft_blocking=False,
-                    details={
-                        "selected_source": parsed.title_source,
-                        "candidates": [{"source": source, "title": title} for source, title in candidates],
-                    },
-                )
-            )
+            source_decisions["title_source_conflict"] = {
+                "selected_source": parsed.title_source,
+                "candidates": [{"source": source, "title": title} for source, title in candidates],
+            }
         findings.extend(_heading_findings(parsed))
-        if parsed.section_count == 0:
-            findings.append(
-                PreflightFinding(
-                    code="no_sections",
-                    message="未识别到二级章节标题，方案将采用受限的朴素层级",
-                    resolution_policy="ACKNOWLEDGE",
-                    planning_blocking=False,
-                    draft_blocking=False,
-                )
-            )
         findings.extend(_asset_findings(parsed))
 
         frontmatter_type = str(parsed.frontmatter.get("article_type", "")).strip()
         if requested_article_type and frontmatter_type and requested_article_type != frontmatter_type:
-            findings.append(
-                PreflightFinding(
-                    code="article_type_conflict",
-                    message="运营选择的文章类型与 frontmatter 不一致，将优先采用运营选择",
-                    resolution_policy="ACKNOWLEDGE",
-                    planning_blocking=False,
-                    draft_blocking=False,
-                    details={"requested": requested_article_type, "frontmatter": frontmatter_type},
-                )
-            )
+            source_decisions["article_type_conflict"] = {"requested": requested_article_type, "frontmatter": frontmatter_type}
 
     if any(item.resolution_policy == "HARD_BLOCK" for item in findings):
         status: PreflightStatus = "BLOCK"
@@ -470,9 +475,7 @@ def run_preflight(
     else:
         status = "PASS"
 
-    planning_allowed = status != "BLOCK" and not any(item.planning_blocking for item in findings)
-    # Fresh REVIEW reports have not yet collected acknowledgement/resolution evidence.
-    draft_creation_allowed = status == "PASS" and not any(item.draft_blocking for item in findings)
+    serialized = [asdict(item) for item in findings]
     report = PreflightReport(
         schema_version=PREFLIGHT_SCHEMA_VERSION,
         ruleset_version=PREFLIGHT_RULESET_VERSION,
@@ -481,11 +484,12 @@ def run_preflight(
         normalized_hash=_sha256(normalized),
         canonical_title=canonical_title,
         title_source=title_source,
+        source_decisions=source_decisions,
         auto_repairs=repairs,
         findings=tuple(findings),
-        quality_dimensions=_quality_dimensions([asdict(item) for item in findings]),
-        planning_allowed=planning_allowed,
-        draft_creation_allowed=draft_creation_allowed,
+        quality_dimensions=_quality_dimensions(serialized),
+        planning_allowed=status != "BLOCK" and not any(map(blocks_planning, serialized)),
+        draft_creation_allowed=status != "BLOCK" and not any(map(blocks_draft, serialized)),
     )
     return PreflightResult(
         original_markdown=markdown,

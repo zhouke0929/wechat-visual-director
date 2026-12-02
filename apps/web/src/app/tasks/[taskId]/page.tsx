@@ -8,7 +8,7 @@ import { ImageReviewPanel } from "@/components/image-review-panel";
 import { CoverReviewPanel } from "@/components/cover-review-panel";
 import { HostImageEntry } from "@/components/host-image-entry";
 import { ThemeQuickPick } from "@/components/theme-quick-pick";
-import { PreflightPanel } from "@/components/preflight-panel";
+import { pendingSourceImages, SourceImageImports } from "@/components/source-image-imports";
 import { PublicationPanel } from "@/components/publication-panel";
 import {
   ResilientPreviewFrame,
@@ -20,7 +20,6 @@ import { StatusPill } from "@/components/status-pill";
 import {
   absoluteApiUrl,
   assertRuntimeCompatibility,
-  acknowledgePreflightFinding,
   acceptImageCandidate,
   continueEditingPublication,
   cropCoverCandidate,
@@ -147,8 +146,7 @@ export default function TaskReviewPage() {
   const [imageRefreshToken, setImageRefreshToken] = useState(0);
   const [sourceAssetRefreshToken, setSourceAssetRefreshToken] = useState(0);
   const [focusSlotByPlan, setFocusSlotByPlan] = useState<Record<string, string>>({});
-  const [preflightBusy, setPreflightBusy] = useState("");
-  const [sourcePreflightOpen, setSourcePreflightOpen] = useState(false);
+  const [sourceImageBusy, setSourceImageBusy] = useState<string | null>(null);
   const [publicationBusy, setPublicationBusy] = useState("");
   const [copyFallbackRevisionId, setCopyFallbackRevisionId] = useState<string | null>(null);
   const [publicationReadiness, setPublicationReadiness] = useState<PublicationReadiness | null>(null);
@@ -545,7 +543,7 @@ export default function TaskReviewPage() {
       ["missing_cover", "placeholder_cover", "cover_requires_import"].includes(item.code),
     );
     if (!finding) {
-      setError("当前任务没有可替换的封面预检项");
+      setError("当前任务暂不支持上传封面，请刷新后重试。");
       return;
     }
     setCoverBusy("upload");
@@ -561,56 +559,34 @@ export default function TaskReviewPage() {
     }
   }
 
-  async function handlePreflightAcknowledge(finding: PreflightFinding) {
-    if (!detail) return;
-    const key = `${finding.code}:${finding.block_id ?? "root"}`;
-    setPreflightBusy(key);
+  async function handleSourceImageImport(finding: PreflightFinding, file: File) {
+    if (!detail || !finding.block_id || sourceImageBusy) return;
+    setSourceImageBusy(finding.block_id);
     setError("");
     setNotice("");
     try {
-      const nextDetail = await acknowledgePreflightFinding(detail.task, finding.code, finding.block_id);
-      setDetail(nextDetail);
-      if (nextDetail.task.selected_plan_id) void loadSupplementalWorkspace(nextDetail);
-      setNotice("已记录知情确认；原始 Markdown 和归一化稿均未被改写。");
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "记录预检确认失败");
-    } finally {
-      setPreflightBusy("");
-    }
-  }
-
-  async function handlePreflightAssetReplace(finding: PreflightFinding, file: File) {
-    if (!detail) return;
-    const key = `${finding.code}:${finding.block_id ?? "root"}`;
-    setPreflightBusy(key);
-    setError("");
-    setNotice("");
-    try {
-      const nextDetail = await replacePreflightAsset(
+      await flushInlineEditsRef.current?.();
+      const update = await replacePreflightAsset(
         detail.task,
         finding.code,
         finding.block_id,
         file,
       );
-      setDetail(nextDetail);
+      // Asset mutations return updated fields, not the GET detail's review path and actions.
+      setDetail(current => current ? { ...current, ...update } : current);
       setSourceAssetRefreshToken((current) => current + 1);
-      const plan = planList?.plans.find((item) => item.id === nextDetail.task.selected_plan_id)
-        ?? planList?.plans[0];
-      if (finding.block_id && plan) {
-        setFocusSlotByPlan((current) => ({ ...current, [plan.id]: finding.block_id! }));
+      if (update.task.selected_plan_id) {
+        try {
+          await refreshImageReview(update.task.selected_plan_id);
+        } catch {
+          setWorkspaceWarning("图片已导入，但交付状态未能刷新。请刷新工作台。");
+        }
       }
-      if (sourcePreflightOpen) {
-        await loadSupplementalWorkspace(nextDetail);
-      }
-      setNotice(
-        finding.block_id
-          ? "原稿图片已替换，预览与草稿门禁状态已同步更新。"
-          : "封面图已替换，草稿门禁状态已同步更新。",
-      );
+      setNotice("原稿图片已导入。");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "上传替换图片失败");
     } finally {
-      setPreflightBusy("");
+      setSourceImageBusy(null);
     }
   }
 
@@ -756,7 +732,7 @@ export default function TaskReviewPage() {
       setNotice("图文已复制。请在公众号后台粘贴正文，标题和封面在后台填写。");
     } catch (reason) {
       if (publicationReadiness?.blockers.some(item => item.code === "source_image_not_controlled")) {
-        enterSourcePreflight();
+        enterWorkbench("source-images");
       }
       setError(workingCopyError(reason));
     } finally {
@@ -876,18 +852,6 @@ export default function TaskReviewPage() {
     }
   }
 
-  function handleFindingLocate(blockId: string) {
-    const plan = planList?.plans.find((item) => item.id === detail?.task.selected_plan_id) ?? planList?.plans[0];
-    if (!plan) return;
-    setFocusSlotByPlan((current) => ({ ...current, [plan.id]: blockId }));
-    window.requestAnimationFrame(() => {
-      document.getElementById(`preview-${plan.id}`)?.scrollIntoView({
-        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
-        block: "start",
-      });
-    });
-  }
-
   function focusedPreviewUrl(plan: VisualPlan) {
     const url = absoluteApiUrl(plan.preview_url);
     const slotId = focusSlotByPlan[plan.id];
@@ -895,20 +859,15 @@ export default function TaskReviewPage() {
     return slotId ? `${url}${refreshQuery}#${slotId}` : `${url}${refreshQuery}`;
   }
 
-  function enterWorkbench(tab: "images" | "cover") {
-    setActiveEditorTab(tab);
+  function enterWorkbench(tab: "images" | "cover" | "source-images") {
+    setActiveEditorTab(tab === "source-images" ? "images" : tab);
     window.requestAnimationFrame(() => {
-      document.getElementById("editor-workbench")?.scrollIntoView({
+      const section = (tab === "source-images" && document.getElementById("source-image-imports"))
+        || document.getElementById("editor-workbench");
+      section?.scrollIntoView({
         behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
         block: "start",
       });
-    });
-  }
-
-  function enterSourcePreflight() {
-    setSourcePreflightOpen(true);
-    window.requestAnimationFrame(() => {
-      document.getElementById("preflight-title")?.scrollIntoView({ block: "start" });
     });
   }
 
@@ -948,18 +907,10 @@ export default function TaskReviewPage() {
   ) ?? null;
   const publicationVisible = Boolean(detail.task.selected_plan_id || activeRevision);
   const workingCopyVisible = Boolean(activePlanSelected && !activeRevision);
-  const preflightReport = detail.input_summary.preflight_report;
-  const unresolvedManualPreflightCount = preflightReport?.findings.filter(
-    (finding) => !finding.resolved_at && finding.resolution_policy !== "REPLACE_ASSET",
-  ).length ?? 0;
-  const showPreflight = Boolean(
-    preflightReport
-    && !activeRevision
-    && (unresolvedManualPreflightCount > 0 || sourcePreflightOpen),
-  );
+  const missingSourceImages = pendingSourceImages(detail.input_summary.preflight_report?.findings ?? []);
 
   return (
-    <main className={`review-page${activePlan && !activeRevision && !showPreflight ? " review-page-workbench" : ""}`}>
+    <main className={`review-page${activePlan && !activeRevision ? " review-page-workbench" : ""}`}>
       <header className={`review-topbar${workingCopyVisible ? " review-topbar-with-copy" : ""}`}>
         <Link className="back-link" href="/tasks"><BackIcon />最近任务</Link>
         <div className="review-title">
@@ -972,7 +923,7 @@ export default function TaskReviewPage() {
             <button
               className={`working-copy-button${wechatPublisher?.ready ? "" : " working-copy-primary"}`}
               type="button"
-              disabled={Boolean(!contentEditor || publicationBusy || switchingTheme || selecting || restoring || preflightBusy)}
+              disabled={Boolean(!contentEditor || publicationBusy || switchingTheme || selecting || restoring || sourceImageBusy)}
               onClick={() => void handleCopyWorkingArticle(activePlan)}
               title="复制正文、已采用的图片和排版，不需要封面"
             >
@@ -996,10 +947,7 @@ export default function TaskReviewPage() {
               onContinueEditing={() => Promise.resolve()}
               onCopy={() => Promise.resolve()}
               onFreeze={handleFreezePublication}
-              onReviewBlocker={(target) => {
-                if (target === "preflight") enterSourcePreflight();
-                else enterWorkbench(target);
-              }}
+              onReviewBlocker={enterWorkbench}
               onPublish={() => Promise.resolve()}
               onRetry={() => Promise.resolve()}
               onResolveUnknown={() => Promise.resolve()}
@@ -1009,21 +957,6 @@ export default function TaskReviewPage() {
           )}
         </div>
       </header>
-
-      {showPreflight && preflightReport ? (
-        <PreflightPanel
-          busyFinding={preflightBusy}
-          forceOpenFindings={sourcePreflightOpen}
-          hasPreview={Boolean(activePlan)}
-          imageReferenceCount={detail.input_summary.image_reference_count}
-          onAcknowledge={handlePreflightAcknowledge}
-          onLocate={handleFindingLocate}
-          onReplaceAsset={handlePreflightAssetReplace}
-          report={preflightReport}
-          sectionCount={detail.input_summary.section_count}
-          titleSource={detail.input_summary.title_source}
-        />
-      ) : null}
 
       {planList && !activeRevision ? (
         <>
@@ -1052,7 +985,7 @@ export default function TaskReviewPage() {
                   >
                     <span>02</span>
                     <strong>配图审核</strong>
-                    <small>{imageReview ? `${resolvedImageCount}/${totalImageCount}` : "加载中"}</small>
+                    <small>{missingSourceImages.length ? `${missingSourceImages.length} 张原图待导入` : imageReview ? `${resolvedImageCount}/${totalImageCount}` : "加载中"}</small>
                   </button>
                   <button
                     aria-selected={activeEditorTab === "cover"}
@@ -1089,6 +1022,9 @@ export default function TaskReviewPage() {
                       </div>
                     )}
                   </div>
+                  {activePlanSelected && activeEditorTab === "images" ? (
+                    <SourceImageImports busyBlockId={sourceImageBusy} missing={missingSourceImages} onImport={handleSourceImageImport} />
+                  ) : null}
                   {activePlanSelected && activeEditorTab !== "themes" ? <HostImageEntry key={`${taskId}:${activeEditorTab}`} taskId={taskId} assetType={activeEditorTab === "cover" ? "cover" : "body"} /> : null}
                   {activeEditorTab === "themes" ? null : !activePlanSelected ? (
                     <div className="image-locked-panel">

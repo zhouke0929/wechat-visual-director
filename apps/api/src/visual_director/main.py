@@ -40,7 +40,7 @@ from .content_editor import (
 from .brand import brand_asset_path, load_brand_profile, public_brand_profile
 from .blind_review import BLIND_REVIEW_DIMENSIONS, BlindReviewDataset, load_blind_review_dataset
 from .parser import classify_article, parse_markdown
-from .preflight import PREFLIGHT_RULESET_VERSION, PREFLIGHT_SCHEMA_VERSION, run_preflight
+from .preflight import PREFLIGHT_RULESET_VERSION, PREFLIGHT_SCHEMA_VERSION, blocks_draft, blocks_planning, run_preflight
 from .image_provider import (
     DEFAULT_AGNES_ENDPOINT,
     DEFAULT_AGNES_MODEL,
@@ -753,11 +753,6 @@ def create_app(
             plan = repository.get_plan(task_id, task["selected_plan_id"])
 
         report = task["input_summary"].get("preflight_report") or {}
-        unresolved_preflight_findings = [
-            item
-            for item in report.get("findings") or []
-            if not item.get("resolved_at")
-        ]
         asset_preflight_codes = {
             "missing_cover",
             "placeholder_cover",
@@ -765,12 +760,16 @@ def create_app(
             "placeholder_image",
             "source_image_requires_import",
         }
-        if not body_only and not report.get("draft_creation_allowed"):
+        # Copy omits publication-only requirements (notably the cover); it must
+        # still honor an old manuscript's hard block or unresolved source error.
+        applies = blocks_planning if body_only else blocks_draft
+        applicable = [item for item in report.get("findings") or [] if applies(item)]
+        if applicable or report.get("status") == "BLOCK" or (not body_only and not report.get("draft_creation_allowed")):
             checks["preflight_resolved"] = "blocking"
             unresolved_non_asset_findings = [
                 item
-                for item in unresolved_preflight_findings
-                if item.get("code") not in asset_preflight_codes
+                for item in applicable
+                if item.get("code") not in asset_preflight_codes or blocks_planning(item)
             ]
             for finding in unresolved_non_asset_findings:
                 policy = str(finding.get("resolution_policy") or "")
@@ -779,9 +778,9 @@ def create_app(
                     str(finding.get("message") or "存在未处理的内容检查项"),
                     "preflight_finding",
                     str(finding.get("block_id") or finding.get("code") or "root"),
-                    "acknowledge_preflight" if policy == "ACKNOWLEDGE" else "edit_source",
+                    "replace_asset" if policy == "REPLACE_ASSET" else "edit_source",
                 )
-            if not unresolved_preflight_findings:
+            if not applicable or (report.get("status") == "BLOCK" and not unresolved_non_asset_findings):
                 block(
                     "preflight_not_ready",
                     "输入检查状态尚未就绪，请刷新任务后重试",
@@ -2020,9 +2019,7 @@ def create_app(
             "idempotency_replayed": idempotency_replayed,
         }
 
-    @app.get("/api/v1/article-tasks/{task_id}")
-    def get_task(task_id: str) -> dict[str, Any]:
-        task = ensure_preflight_report(task_id)
+    def task_detail(task: dict[str, Any]) -> dict[str, Any]:
         if not task["review_path"]:
             may_submit = task["input_summary"]["preflight_report"]["planning_allowed"]
             actions = (
@@ -2052,6 +2049,10 @@ def create_app(
             "review_path": task["review_path"],
             "last_error": task["last_error"],
         }
+
+    @app.get("/api/v1/article-tasks/{task_id}")
+    def get_task(task_id: str) -> dict[str, Any]:
+        return task_detail(ensure_preflight_report(task_id))
 
     @app.patch("/api/v1/article-tasks/{task_id}/publication-draft")
     def save_publication_draft(
@@ -2643,12 +2644,7 @@ def create_app(
             )
         except ValueError as exc:
             return _error(422, "finding_not_acknowledgeable", str(exc))
-        return {
-            "task": _public_task(task),
-            "progress": task["progress"],
-            "input_summary": task["input_summary"],
-            "last_error": task["last_error"],
-        }
+        return task_detail(task)
 
     @app.post("/api/v1/article-tasks/{task_id}/preflight/findings/{finding_code}/replace-asset")
     async def replace_preflight_asset(
@@ -2706,12 +2702,7 @@ def create_app(
             )
         except ValueError as exc:
             return _error(422, "finding_not_replaceable", str(exc))
-        return {
-            "task": _public_task(task),
-            "progress": task["progress"],
-            "input_summary": task["input_summary"],
-            "last_error": task["last_error"],
-        }
+        return task_detail(task)
 
     @app.post("/api/v1/article-tasks/{task_id}/generate-plans", status_code=202)
     def start_plan_generation(task_id: str, payload: GeneratePlansRequest) -> dict[str, Any]:
@@ -2727,7 +2718,7 @@ def create_app(
             current["normalized_markdown"] or current["markdown"], title_override=current["title"],
             requested_article_type=current["article_type"], promote_images=False,
         ).report.to_dict()
-        pending = [f for f in preflight_report.get("findings", []) if f.get("planning_blocking") and not f.get("resolved_at")]
+        pending = [f for f in preflight_report.get("findings", []) if blocks_planning(f)]
         if preflight_report.get("status") == "BLOCK" or pending:
             return _error(409, "preflight_confirmation_required", "存在必须在生成方案前解决的 Markdown 结构问题",
                           details={"findings": pending})

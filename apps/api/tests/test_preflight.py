@@ -45,7 +45,7 @@ article_type: tutorial_steps
     assert result.report.source_hash == result.parsed.source_hash
 
 
-def test_preflight_allows_constrained_planning_for_title_conflict_but_blocks_heading_jump() -> None:
+def test_preflight_records_title_choice_but_blocks_heading_jump() -> None:
     result = run_preflight(
         """---
 title: Frontmatter 标题
@@ -63,8 +63,8 @@ cover: ./cover.jpg
 
     findings = {finding.code: finding for finding in result.report.findings}
     assert result.report.status == "REVIEW"
-    assert findings["title_source_conflict"].resolution_policy == "ACKNOWLEDGE"
-    assert findings["title_source_conflict"].planning_blocking is False
+    assert "title_source_conflict" not in findings
+    assert result.report.source_decisions["title_source_conflict"]["selected_source"] == "frontmatter"
     assert findings["heading_level_jump"].planning_blocking is True
     assert result.report.planning_allowed is False
 
