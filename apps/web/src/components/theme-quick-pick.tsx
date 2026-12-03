@@ -67,8 +67,8 @@ export function ThemeQuickPick({ activeTheme, activeThemeLabel, busy, onPick, on
             <button disabled={busy} onClick={onRefresh} type="button" title="保留当前主题和内容，使用新版渲染器更新预览">更新主题渲染</button>
           )}
           {onUndo && (
-            <button aria-disabled={busy} onClick={() => { if (!busy) onUndo(); }} type="button" title="撤回上次样式修改，保留当前正文和图片">
-              {restoring ? "回退中…" : "回到上一版"}
+            <button aria-disabled={busy} onClick={() => { if (!busy) onUndo(); }} type="button">
+              {restoring ? "恢复中…" : "回到上一版"}
             </button>
           )}
           <a className={styles.previewJump} href={`#${previewId}`}>查看文章 ↓</a>

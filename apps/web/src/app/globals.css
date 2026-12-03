@@ -478,6 +478,7 @@ button:disabled { cursor: not-allowed; opacity: 0.62; }
 .cover-brief-ticket { min-height: 72px; margin: 0 22px; padding: 14px 18px; display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; justify-items: center; gap: 14px; border-left: 5px solid var(--coral); background: #fffdf7; box-shadow: 4px 4px 0 #e9d6b0; }
 .cover-brief-ticket span { color: var(--coral); font-size: 9px; font-weight: 850; text-align: center; }
 .cover-brief-ticket strong { width: 100%; font: 720 13px/1.5 "Noto Serif SC", "Songti SC", serif; text-align: center; }
+.cover-source-notice { margin: 12px 22px; color: var(--ink); font-size: 12px; line-height: 1.5; }
 .cover-actions-grid { margin: 16px 22px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .cover-actions-grid > button, .cover-actions-grid > label { min-height: 78px; padding: 13px; display: grid; grid-template-columns: 28px 1fr; align-content: center; gap: 2px 8px; border: 1px solid #9fa8a3; background: #fffdf7; color: var(--ink); cursor: pointer; text-align: left; }
 .cover-actions-grid > button:hover, .cover-actions-grid > label:hover { border-color: var(--teal); box-shadow: 3px 3px 0 #b9d9d3; }

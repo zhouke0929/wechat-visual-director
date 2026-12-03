@@ -11,7 +11,10 @@ export function HostImageEntry({ taskId, assetType }: { taskId: string; assetTyp
   const descriptionId = useId();
   const promptId = useId();
   const label = assetType === "cover" ? "封面" : "正文配图";
-  const prompt = `请用 wechat-visual-director 继续已有任务 ${taskId}。\n工作台：${window.location.origin}/tasks/${taskId}\n\n我确认使用当前主题，请先核对任务状态，再检查当前对话是否有可调用的原生生图工具；有则按 image context 返回的绑定请求生成${label}并导入为待审核候选，保留已采用的图片。\n\n没有则说明可用替代方式，不自动使用收费 API。不新建文章，不自动采用图片或创建公众号草稿。`;
+  const coverRequest = assetType === "cover"
+    ? "\n如果封面引用的原句已变，我希望按现在的正文重新构思，再取新的封面请求生成候选。"
+    : "";
+  const prompt = `请用 wechat-visual-director 继续已有任务 ${taskId}。\n工作台：${window.location.origin}/tasks/${taskId}\n\n我确认使用当前主题，请先核对任务状态，再检查当前对话是否有可调用的原生生图工具；有则按 image context 返回的绑定请求生成${label}并导入为待审核候选，保留已采用的图片。${coverRequest}\n\n没有则说明可用替代方式，不自动使用收费 API。不新建文章，不自动采用图片或创建公众号草稿。`;
 
   useEffect(() => {
     if (!open) return;

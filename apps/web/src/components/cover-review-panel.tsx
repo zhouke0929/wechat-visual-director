@@ -9,6 +9,7 @@ import type { CoverCandidate, CoverReuseSource, CoverWorkspace } from "@/lib/typ
 type Props = {
   busy: string;
   review: CoverWorkspace | null;
+  refreshFailed?: boolean;
   onGenerate: () => Promise<void>;
   onFallback: () => Promise<void>;
   onCrop: (
@@ -21,8 +22,8 @@ type Props = {
 };
 
 const sourceLabels: Record<CoverCandidate["source_type"], string> = {
-  ai_generated: "AI 全文生成",
-  host_generated: "宿主原生生图",
+  ai_generated: "AI 生成",
+  host_generated: "AI 生成",
   accepted_body_image: "正文配图复用",
   controlled_source_image: "原稿图片复用",
   theme_fallback: "主题保底封面",
@@ -64,7 +65,7 @@ function displayAreaStyle(transform: CoverDisplayTransform) {
   } as CSSProperties;
 }
 
-export function CoverReviewPanel({ busy, review, onGenerate, onFallback, onCrop, onReuse, onSelect, onUpload }: Props) {
+export function CoverReviewPanel({ busy, review, refreshFailed = false, onGenerate, onFallback, onCrop, onReuse, onSelect, onUpload }: Props) {
   const [cropCandidate, setCropCandidate] = useState<CoverCandidate | null>(null);
   const [cropScale, setCropScale] = useState(DEFAULT_CROP_SCALE);
   const [cropOffset, setCropOffset] = useState({ x: 0, y: 0 });
@@ -142,10 +143,15 @@ export function CoverReviewPanel({ busy, review, onGenerate, onFallback, onCrop,
   }
 
   if (!review) return <div className="cover-loading">正在读取封面工作台…</div>;
+  const sourceChanged = review.cover_source_status === "source_changed";
+  const notice = refreshFailed ? "封面信息未能刷新，请重新打开封面区。"
+    : sourceChanged && (review.selected_cover || review.candidates.length > 0)
+      ? "正文有改动，可以看看封面是否还合适。" : null;
   return (
     <section className="cover-desk" aria-label="封面规划与选择">
+      {notice && <p className="cover-source-notice" role="status">{notice}</p>}
       <div className="cover-brief-ticket">
-        <span>全文提炼</span>
+        <span>阅读目标</span>
         <strong>{review.cover_brief.reader_task}</strong>
       </div>
 
@@ -155,12 +161,14 @@ export function CoverReviewPanel({ busy, review, onGenerate, onFallback, onCrop,
           <strong>
             {!review.real_generation_available
               ? "工作台生图未配置"
-              : busy === "generate" ? "生成中…" : "AI 总结全文生成封面"}
+              : busy === "generate" ? "生成中…" : "生成封面"}
           </strong>
           <small>
             {!review.real_generation_available
               ? "可请 Agent 生图，或上传封面"
-              : "根据全文与当前主题生成"}
+              : sourceChanged
+                ? "根据当前标题和主题生成"
+                : "根据文章内容和当前主题生成"}
           </small>
         </button>
         <label className={busy ? "disabled" : ""}>
@@ -226,7 +234,7 @@ export function CoverReviewPanel({ busy, review, onGenerate, onFallback, onCrop,
                         ? "当前封面"
                         : busy === `select:${candidate.id}`
                           ? "采用中…"
-                          : "直接采用"}
+                          : "采用"}
                     </button>
                   </div>
                 </article>

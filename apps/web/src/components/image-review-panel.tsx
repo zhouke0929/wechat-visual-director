@@ -46,7 +46,7 @@ type Props = {
   onAccept: (slot: ImageSlotReview, candidate: ImageCandidate, textVerified: boolean) => Promise<void>;
   onSkip: (slot: ImageSlotReview) => Promise<void>;
   onReplace: (slot: ImageSlotReview, file: File) => Promise<void>;
-  onRestoreTheme: () => Promise<void>;
+  onUndoTheme?: () => Promise<void>;
 };
 
 type ReviewTarget = {
@@ -78,7 +78,7 @@ export function ImageReviewPanel({
   onAccept,
   onSkip,
   onReplace,
-  onRestoreTheme,
+  onUndoTheme,
 }: Props) {
   const [activeTargetKey, setActiveTargetKey] = useState<string | null>(null);
   const knownCandidateIds = useRef<Set<string> | null>(null);
@@ -257,11 +257,11 @@ export function ImageReviewPanel({
                         onClick={() => void onGenerate(slot)}
                         type="button"
                       >按新主题抽一张</button>
-                      {(plan.undo_stack ?? []).length ? (
-                        <button disabled={anyImageActionBusy} onClick={() => void onRestoreTheme()} type="button">
-                          回到上个主题
+                      {onUndoTheme && (
+                        <button disabled={anyImageActionBusy} onClick={() => void onUndoTheme()} type="button">
+                          撤销主题切换
                         </button>
-                      ) : null}
+                      )}
                     </div>
                   </div>
                 ) : null}

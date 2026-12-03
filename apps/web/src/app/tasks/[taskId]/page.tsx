@@ -50,7 +50,7 @@ import {
   selectCoverCandidate,
   skipImageSlot,
   switchPlanTheme,
-  undoPlanChange,
+  undoThemeSwitch,
   useThemeFallbackCover,
 } from "@/lib/api";
 import type {
@@ -130,6 +130,9 @@ export default function TaskReviewPage() {
   const [restoring, setRestoring] = useState("");
   const [imageReview, setImageReview] = useState<ImageSlotList | null>(null);
   const [coverReview, setCoverReview] = useState<CoverWorkspace | null>(null);
+  const [savedCoverRevision, setSavedCoverRevision] = useState<Pick<ContentEditorDocument, "task_id" | "plan_id" | "revision"> | null>(null);
+  const verifiedCover = useRef<{ workspace: CoverWorkspace; revision: number } | null>(null);
+  const [coverRefreshFailed, setCoverRefreshFailed] = useState(false);
   const [contentEditor, setContentEditor] = useState<ContentEditorDocument | null>(null);
   const contentEditorRef = useRef<ContentEditorDocument | null>(null);
   const flushInlineEditsRef = useRef<(() => Promise<void>) | null>(null);
@@ -235,6 +238,27 @@ export default function TaskReviewPage() {
       .finally(() => setLoading(false));
   }, [load]);
 
+  useEffect(() => {
+    setCoverRefreshFailed(false);
+    if (activeEditorTab !== "cover" || !savedCoverRevision || !coverReview?.cover_source_status
+        || savedCoverRevision.task_id !== taskId || coverReview.task_id !== taskId
+        || savedCoverRevision.plan_id !== coverReview.plan_id
+        || coverReview.plan_id !== detail?.task.selected_plan_id) return;
+    if (verifiedCover.current?.workspace === coverReview && verifiedCover.current.revision === savedCoverRevision.revision) return;
+
+    // Recheck only saved edits in a source-bound cover desk. Do not reload the editor/iframe.
+    // A later edit, tab change or candidate action supersedes this exact workspace snapshot.
+    let superseded = false;
+    getCoverWorkspace(taskId, coverReview.plan_id).then((next) => {
+      if (superseded) return;
+      verifiedCover.current = { workspace: next, revision: savedCoverRevision.revision };
+      setCoverReview((current) => current === coverReview ? next : current);
+    }).catch(() => {
+      if (!superseded) setCoverRefreshFailed(true);
+    });
+    return () => { superseded = true; };
+  }, [activeEditorTab, coverReview, detail?.task.selected_plan_id, savedCoverRevision, taskId]);
+
   async function handleSelection(plan: VisualPlan) {
     if (!detail) return;
     setSelecting(plan.id);
@@ -291,8 +315,8 @@ export default function TaskReviewPage() {
     }
   }
 
-  async function handleRestore(plan: VisualPlan) {
-    if (themeChangeBusyRef.current || !(plan.undo_stack ?? []).length) return;
+  async function handleUndoTheme(plan: VisualPlan) {
+    if (themeChangeBusyRef.current || plan.can_undo_theme !== true) return;
     themeChangeBusyRef.current = true;
     setRestoring(plan.id);
     setError("");
@@ -301,10 +325,10 @@ export default function TaskReviewPage() {
       try {
         await flushInlineEditsRef.current?.();
       } catch (reason) {
-        setError(`正文未保存，未撤回。${reason instanceof Error ? reason.message : "请检查正文后重试。"}`);
+        setError(`正文未保存，未撤销主题切换。${reason instanceof Error ? reason.message : "请检查正文后重试。"}`);
         return;
       }
-      const result = await undoPlanChange(taskId, plan.id, plan.revision);
+      const result = await undoThemeSwitch(taskId, plan.id, plan.revision);
       recordThemePreview(result.plan);
       setPlanList((current) => current ? {
         ...current,
@@ -314,9 +338,9 @@ export default function TaskReviewPage() {
         setPublicationReadiness(null);
         await refreshImageReview(plan.id);
       }
-      setNotice("已撤回上次主题或方案修改，保留当前正文和图片。请检查预览，再确认最终版本；如有更早记录，可继续回退。");
+      setNotice(`已切回「${result.plan.visual_system_metadata?.label ?? result.plan.visual_system ?? result.plan.style_mode}」。正文、配图和封面构思已保留。`);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "恢复修订失败");
+      setError(reason instanceof Error ? reason.message : "撤销主题切换失败");
     } finally {
       themeChangeBusyRef.current = false;
       setRestoring("");
@@ -463,8 +487,20 @@ export default function TaskReviewPage() {
     if (!detail) return;
     setCoverBusy("generate");
     setError("");
+    setNotice("");
     try {
-      setCoverReview(await generateCoverCandidate(detail.task, plan.id));
+      try {
+        await flushInlineEditsRef.current?.();
+      } catch (reason) {
+        setError(`正文未保存，未生成封面。${reason instanceof Error ? reason.message : "请检查正文后重试。"}`);
+        return;
+      }
+      const { task } = await getTask(taskId);
+      if (task.selected_plan_id !== plan.id) {
+        setError("当前方案已变更，未生成封面。请刷新工作台后重试。");
+        return;
+      }
+      setCoverReview(await generateCoverCandidate(task, plan.id));
       setNotice("已生成 1080×864 封面原图，可在候选卡片中调整 2.35:1 头图显示区。");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "生成封面候选失败");
@@ -606,6 +642,7 @@ export default function TaskReviewPage() {
     });
     contentEditorRef.current = next;
     setContentEditor(next);
+    setSavedCoverRevision({ task_id: next.task_id, plan_id: next.plan_id, revision: next.revision });
     if (!previewInlineEditingRef.current && !themeChangeBusyRef.current) applyContentPreview(next);
     if (target.kind === "title" && typeof content === "string") {
       setDetail((currentDetail) => currentDetail ? {
@@ -888,6 +925,8 @@ export default function TaskReviewPage() {
     ?? planList?.plans[0]
     ?? null;
   const activePlanSelected = Boolean(activePlan && detail.task.selected_plan_id === activePlan.id);
+  // A generic revision (e.g. editing a cover concept) is not a theme switch.
+  const undoTheme = activePlan?.can_undo_theme === true ? () => handleUndoTheme(activePlan) : undefined;
   const themeOptions: NonNullable<VisualPlan["visual_system_metadata"]>["available_visual_systems"] = activePlan?.visual_system_metadata?.available_visual_systems?.length
     ? activePlan.visual_system_metadata.available_visual_systems
     : Object.entries(styleLabels).slice(3).map(([value, label]) => ({ value, label, description: "", recent_use_count: 0 }));
@@ -1008,7 +1047,7 @@ export default function TaskReviewPage() {
                       busy={Boolean(switchingTheme || restoring)}
                       onPick={(theme) => void handleThemeSwitch(activePlan, theme)}
                       onRefresh={activePlan.render_refresh_available ? () => void handleThemeSwitch(activePlan, currentTheme, true) : undefined}
-                      onUndo={(activePlan.undo_stack ?? []).length ? () => void handleRestore(activePlan) : undefined}
+                      onUndo={undoTheme}
                       options={themeOptions}
                       pendingTheme={switchingTheme}
                       previewId={`preview-${activePlan.id}`}
@@ -1043,22 +1082,25 @@ export default function TaskReviewPage() {
                       }
                       onGenerate={(slot) => handleImageGenerate(activePlan, slot)}
                       onReplace={(slot, file) => handleImageReplace(activePlan, slot, file)}
-                      onRestoreTheme={() => handleRestore(activePlan)}
+                      onUndoTheme={undoTheme}
                       onSkip={(slot) => handleImageSkip(activePlan, slot)}
                       plan={activePlan}
                       review={imageReview}
                     />
                   ) : (
-                    <CoverReviewPanel
-                      busy={coverBusy}
-                      onGenerate={() => handleCoverGenerate(activePlan)}
-                      onFallback={() => handleCoverFallback(activePlan)}
-                      onCrop={(candidate, transform) => handleCoverCrop(activePlan, candidate, transform)}
-                      onReuse={(source) => handleCoverReuse(activePlan, source)}
-                      onSelect={(candidate) => handleCoverSelect(activePlan, candidate)}
-                      onUpload={handleCoverUpload}
-                      review={coverReview}
-                    />
+                    <>
+                      <CoverReviewPanel
+                        busy={coverBusy}
+                        refreshFailed={coverRefreshFailed}
+                        onGenerate={() => handleCoverGenerate(activePlan)}
+                        onFallback={() => handleCoverFallback(activePlan)}
+                        onCrop={(candidate, transform) => handleCoverCrop(activePlan, candidate, transform)}
+                        onReuse={(source) => handleCoverReuse(activePlan, source)}
+                        onSelect={(candidate) => handleCoverSelect(activePlan, candidate)}
+                        onUpload={handleCoverUpload}
+                        review={coverReview}
+                      />
+                    </>
                   )}
                 </div>
               </aside>

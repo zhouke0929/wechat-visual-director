@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "start": "vite preview --host 127.0.0.1 --port 3000",
+    "test": "node --test",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

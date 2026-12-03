@@ -134,6 +134,7 @@ def main():
             page.get_by_role("button", name="复制正文配图指令").click()
             body_prompt = page.get_by_label("给 Agent 的正文配图指令").input_value()
             assert page.evaluate("window.copied") == body_prompt and task["id"] in body_prompt
+            assert "按现在的正文重新构思" not in body_prompt
             expect(dialog.get_by_role("status")).to_contain_text("已复制")
             page.screenshot(path=str(out / "host-image-dialog-desktop.png"))
             page.keyboard.press("Escape")
@@ -145,6 +146,7 @@ def main():
             page.get_by_role("button", name="复制封面指令").click()
             assert page.evaluate("window.copied") == page.get_by_label("给 Agent 的封面指令").input_value()
             assert "生成封面" in page.evaluate("window.copied")
+            assert "按现在的正文重新构思" in page.evaluate("window.copied")
             page.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw Error('denied')}}})")
             page.get_by_role("button", name="复制封面指令").click()
             expect(page.locator(".host-image-dialog [role=status]")).to_contain_text("手动复制")
@@ -194,16 +196,17 @@ def main():
             assert group.locator('button[data-theme="future_tech"]').count() == 1
             assert picker.get_by_role("link", name="主题样本册").get_attribute("href") == "/theme-gallery"
             group.locator('button[data-theme="retro_window"]').click()
-            expect(page.get_by_role("button", name="回到上一版", exact=True)).to_be_enabled()
+            undo_theme = picker.get_by_role("button", name="回到上一版", exact=True)
+            expect(undo_theme).to_be_enabled()
             expect(current).to_have_attribute("data-current-theme", "retro_window")
             picker.screenshot(path=str(out / "official-theme-picker.png"))
-            page.get_by_role("button", name="回到上一版", exact=True).click()
+            undo_theme.click()
             expect(current).to_have_attribute("data-current-theme", before)
             group.locator('button[data-theme="future_tech"]').click()
-            expect(page.get_by_role("button", name="回到上一版", exact=True)).to_be_enabled()
-            page.get_by_role("button", name="回到上一版", exact=True).click()
+            expect(undo_theme).to_be_enabled()
+            undo_theme.click()
             expect(current).to_have_attribute("data-current-theme", before)
-            expect(page.get_by_role("button", name="回到上一版", exact=True)).to_have_count(0)
+            expect(undo_theme).to_have_count(0)
             checks.append("26 official options grouped by visual family; window theme switches and undo restores selection without regeneration")
             page.get_by_role("tab", name="手机预览", exact=True).click()
             for theme, prefix in (

@@ -475,6 +475,19 @@ export async function undoPlanChange(
   return parseResponse<{ plan: VisualPlan }>(response);
 }
 
+export async function undoThemeSwitch(
+  taskId: string,
+  planId: string,
+  expectedPlanRevision: number,
+): Promise<{ plan: VisualPlan }> {
+  const response = await fetch(`${API_BASE}/article-tasks/${taskId}/plans/${planId}/theme/undo`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expected_plan_revision: expectedPlanRevision }),
+  });
+  return parseResponse<{ plan: VisualPlan }>(response);
+}
+
 export async function getImageSlots(taskId: string, planId: string): Promise<ImageSlotList> {
   const response = await fetchWithTimeout(
     `${API_BASE}/article-tasks/${taskId}/plans/${planId}/image-slots`,

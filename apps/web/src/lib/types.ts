@@ -338,6 +338,7 @@ export type VisualPlan = {
   preview_url: string;
   revision: number;
   undo_stack: number[];
+  can_undo_theme?: boolean;
   component_library_version: string;
   slots: ComponentSlot[];
   image_slots: ImageSlotPlan[];
@@ -496,6 +497,8 @@ export type CoverCandidate = {
   id: string;
   candidate_index: number;
   source_type: "ai_generated" | "host_generated" | "accepted_body_image" | "controlled_source_image" | "theme_fallback" | "custom_crop";
+  cover_concept_status?: "current" | "previous" | "source_changed" | "unknown" | null;
+  cover_theme_mismatch?: boolean;
   source_resource_id: string | null;
   provider: string;
   model: string;
@@ -532,6 +535,7 @@ export type CoverWorkspace = {
   plan_id: string;
   provider_mode: ImageProviderMode;
   real_generation_available: boolean;
+  cover_source_status?: "current" | "source_changed";
   cover_brief: {
     title: string;
     article_type: string;

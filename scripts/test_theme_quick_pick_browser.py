@@ -93,7 +93,11 @@ def run(out: Path, repo: Path) -> None:
                 expect(page.locator("iframe.preview-frame")).not_to_have_attribute("src", original_src)
                 expect(frame.get_by_role("textbox").filter(has_text="换主题之前刚编辑的正文必须保留。")).to_be_visible()
                 undo = page.get_by_role("button", name="回到上一版", exact=True)
-                undo.click()
+                undo.hover()
+                assert undo.get_attribute("title") is None
+                with page.expect_response(lambda r: r.url.endswith("/theme/undo") and r.request.method == "POST") as undone:
+                    undo.click()
+                assert undone.value.ok, undone.value.text()
                 expect(picker).to_have_attribute("data-current-theme", original)
                 current_body = frame.get_by_role("textbox").filter(has_text="换主题之前刚编辑的正文必须保留。")
                 expect(current_body).to_be_visible()
