@@ -136,6 +136,56 @@
       "title": "BasicRoleAssignment",
       "type": "object"
     },
+    "CoverConcept": {
+      "additionalProperties": false,
+      "properties": {
+        "scene": {
+          "description": "一幅无字也能画出来的具体场景，不复述标题，不指定主题画风。",
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Scene",
+          "type": "string"
+        },
+        "source_refs": {
+          "items": {
+            "$ref": "#/$defs/CoverSourceRef"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "title": "Source Refs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "scene",
+        "source_refs"
+      ],
+      "title": "CoverConcept",
+      "type": "object"
+    },
+    "CoverSourceRef": {
+      "additionalProperties": false,
+      "properties": {
+        "block_id": {
+          "pattern": "^block-\\d{3,}$",
+          "title": "Block Id",
+          "type": "string"
+        },
+        "quote": {
+          "description": "该块中一段连续原文，仅供本地核对。",
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "block_id",
+        "quote"
+      ],
+      "title": "CoverSourceRef",
+      "type": "object"
+    },
     "ImageIntent": {
       "additionalProperties": false,
       "properties": {
@@ -387,6 +437,17 @@
       "maxItems": 3,
       "title": "Image Intents",
       "type": "array"
+    },
+    "cover_concept": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CoverConcept"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "art_direction": {
       "$ref": "#/$defs/ArtDirection"

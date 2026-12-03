@@ -336,6 +336,79 @@ def test_empty_host_image_context_is_an_explicit_hard_stop(monkeypatch) -> None:
     assert payload["blocked_targets"][0]["reason"] == "no_image_slots"
 
 
+@pytest.mark.parametrize(("asset_type", "target", "reason", "revision", "has_body_request", "has_recovery"), [
+    ("all", "cover", "cover_source_changed", 4, True, True),
+    ("cover", "cover", "prompt_too_long", 4, False, False),
+    ("all", "body_image", "infographic_source_changed", 4, False, False),
+    ("body_image", "cover", "cover_source_changed", 4, False, False),
+    ("cover", "cover", "cover_source_changed", None, False, False),
+])
+def test_cover_recovery_does_not_reclassify_other_handoffs(
+    monkeypatch, capsys, asset_type, target, reason, revision, has_body_request, has_recovery,
+):
+    body_requests = [{"asset_type": "body_image", "request_id": "body-1234"}] if has_body_request else []
+    blocked = [{"asset_type": target, "reason": reason}]
+    def get(method, url, **kwargs):
+        assert method == "GET"
+        if url.endswith("/article-tasks/example"):
+            return {"task": {"selected_plan_id": "plan-1"}}
+        return {"plan_revision": revision, "requests": body_requests, "blocked_targets": blocked}
+    monkeypatch.setattr(cli, "_request_json", get)
+    assert cli.run(["image", "context", "example", "--asset-type", asset_type, "--no-start", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["blocked_targets"] == blocked and result["requests"] == body_requests
+    assert result["next_action"] == ("generate_images_with_host" if has_body_request else "host_image_handoff_blocked")
+    assert ("cover_recovery" in result) == has_recovery
+    if has_recovery:
+        assert result["cover_recovery"]["next_action"] == "revise_cover_from_saved_article"
+
+
+def test_cli_stale_cover_receipt_guides_a_revision_bound_recovery(tmp_path, monkeypatch, capsys, current_task_service):
+    from fastapi.testclient import TestClient
+    from test_cover_concept_workflow import CASES, setup_article
+    from visual_director.image_provider import ManualImageProvider
+    from visual_director.main import create_app
+
+    with TestClient(create_app(str(tmp_path / "isolated.db"), image_provider=ManualImageProvider())) as c:
+        url, plan_url, _ = setup_article(c, CASES[0], with_concept=True)
+        task_id = url.rsplit("/", 1)[1]
+        def transport(method, endpoint, **kwargs):
+            r = c.request(method, endpoint, content=kwargs.get("body"), headers=kwargs.get("headers"))
+            assert r.status_code == 200, r.text
+            return r.json()
+        monkeypatch.setattr(cli, "_request_json", transport)
+        def run(args):
+            assert cli.run(args) == 0
+            return json.loads(capsys.readouterr().out)
+        image_context = ["image", "context", task_id, "--asset-type", "cover", "--api-base", "/api/v1",
+                         "--web-base", "http://isolated.test", "--no-start", "--json"]
+        original = run(image_context)["requests"][0]
+        editor = c.get(url + "/content-editor").json()
+        quote, scene = CASES[1]
+        assert c.patch(url + "/content-editor", json={
+            "target": "block", "block_id": "block-003", "expected_revision": editor["revision"], "content": quote,
+        }).status_code == 200
+        blocked = run(image_context)
+        assert blocked["requests"] == [] and blocked["next_action"] == "revise_cover_from_saved_article"
+        recovery = blocked["cover_recovery"]
+        revision = c.get(plan_url).json()["plan"]["revision"]
+        assert revision == blocked["plan_revision"]  # no write just from requesting the context
+        article = run(recovery["read_article_args"])["context"]["planner_input"]["article"]
+        source = next(b for b in article["blocks"] if b["block_id"] == "block-003")
+        assert source["content"] == quote
+        concept_file = tmp_path / "revised-cover.json"
+        concept_file.write_text(json.dumps({"source_refs": [{"block_id": source["block_id"], "quote": quote}],
+                                            "scene": scene}, ensure_ascii=False), encoding="utf-8")
+        receipt = run([str(concept_file) if arg == "<concept.json>" else arg for arg in recovery["revise_cover_args"]])
+        assert receipt["images_generated"] is False and receipt["plan_revision"] == revision + 1
+        refreshed = run(recovery["refresh_cover_args"])
+        fresh, = refreshed["requests"]
+        assert refreshed["next_action"] == "generate_images_with_host" and "cover_recovery" not in refreshed
+        assert fresh["request_id"] != original["request_id"] and scene in fresh["prompt"]
+        assert fresh["expected_plan_revision"] == receipt["plan_revision"] and fresh["expected_cover_candidate_count"] == 0
+        assert c.get(plan_url + "/cover-candidates").json()["candidates"] == []
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX virtualenv symlink behavior")
 def test_service_python_keeps_virtualenv_symlink_on_posix(tmp_path: Path) -> None:
     system_python = tmp_path / "system" / "python3"

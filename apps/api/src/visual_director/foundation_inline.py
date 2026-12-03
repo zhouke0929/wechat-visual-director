@@ -1,16 +1,16 @@
 from __future__ import annotations
 
 import html
-import re
 from typing import Any
 
 from .generated_theme import generated_inline_emphasis_style
+from .source_inline import STRONG_RE
 from .theme_extensions import extended_inline_emphasis_style
 
 
 def _inline(value: str) -> str:
     escaped = html.escape(value)
-    escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
+    escaped = STRONG_RE.sub(r"<strong>\1</strong>", escaped)
     return escaped.replace("\n", "<br>")
 
 
@@ -57,8 +57,7 @@ def _body_inline(value: str, config: dict[str, Any]) -> str:
         )
     else:
         style = f"color:{accent};font-weight:800;"
-    escaped = re.sub(
-        r"\*\*(.+?)\*\*",
+    escaped = STRONG_RE.sub(
         lambda match: f'<strong data-content-role="inline-emphasis" style="{style}">{match.group(1)}</strong>',
         escaped,
     )

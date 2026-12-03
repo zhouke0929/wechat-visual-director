@@ -191,6 +191,7 @@ class ImageStyleRecipe:
     surface_zh: str
     surface_en: str
     structured_note_zh: str = ""
+    # Historical prompt bytes only: new covers use the shared cover geometry.
     cover_framing_zh: str = ""
     cover_framing_en: str = ""
 

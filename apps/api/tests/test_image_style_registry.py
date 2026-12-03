@@ -30,7 +30,7 @@ TITLE = "开放日路线"
 ITEMS = ["先确认入口", "再找体验区", "最后抵达休息点"]
 
 
-def _fixture_prompts(direction: dict, profile: str, candidate_index: int) -> dict[str, str]:
+def _fixture_prompts(direction: dict, profile: str, candidate_index: int, *, legacy_cover: bool = False) -> dict[str, str]:
     article_type = direction["article_type"]
     subject = "社区开放日的小路连接入口、体验桌和休息区"
     prompts = {}
@@ -61,6 +61,7 @@ def _fixture_prompts(direction: dict, profile: str, candidate_index: int) -> dic
         {"title": TITLE, "scene_anchor": subject, "article_type": article_type, "image_art_direction": direction},
         prompt_profile=profile,
         candidate_index=candidate_index,
+        legacy_framing=legacy_cover,
     )
     return prompts
 
@@ -85,7 +86,7 @@ def _prompt_digest(style_id: str) -> str:
             for candidate_index, composition in enumerate(style["composition_families"], start=1):
                 direction["composition_family"] = composition
                 for profile in PROMPT_PROFILES:
-                    prompts.extend(_fixture_prompts(direction, profile, candidate_index).values())
+                    prompts.extend(_fixture_prompts(direction, profile, candidate_index, legacy_cover=True).values())
     return hashlib.sha256(json.dumps(prompts, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 

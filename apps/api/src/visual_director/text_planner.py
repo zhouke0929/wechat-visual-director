@@ -9,8 +9,8 @@ from .parser import ParsedArticle
 from .component_opportunities import component_opportunity_diagnostics
 
 
-TEXT_PLANNER_PROMPT_VERSION = "text_planner.v0.13-structure-advice"
-HOST_AGENT_PROMPT_VERSION = "host_agent_editorial_brief.v0.11-explicit-decisions"
+TEXT_PLANNER_PROMPT_VERSION = "text_planner.v0.14-cover-concept"
+HOST_AGENT_PROMPT_VERSION = "host_agent_editorial_brief.v0.12-cover-concept"
 
 EDITORIAL_BRIEF_OUTPUT_RULES = [
     "输出必须是合法 JSON 对象，不要使用 Markdown 代码块。",
@@ -34,6 +34,7 @@ EDITORIAL_BRIEF_OUTPUT_RULES = [
     "quote 块不自动等于 key_evidence。感受、原话和修辞摘句保持 plain，由渲染器使用普通引用样式；无需为它们增加强组件。只有内容确实为论点提供事实、数据或来源依据时才选择 evidence_callout，不能仅因使用了引用格式而升级为证据。",
     "任意两个强组件之间至少保留一个未被组件消费的正文块。",
     "图片意图只能为 optional 或 recommended；不得把品牌 CTA 送入图片生成。",
+    "读完全稿后，若能从正文找到这篇独有的发现、动作或反差，用可选 cover_concept 单独保存封面构思：source_refs 摘取对应块中的连续原句，scene 描述一幅不用文字、数字或 Logo 也能表达它的具体画面。主题另管画风。即使正文全用原图也可提供；没有合适依据可省略，不要求作者确认，也不代表立即生图。",
     "structured_infographic 只在图能帮助读者理解顺序或关系时推荐；绑定完整的 2–5 项原文列表，不截取子集，不得从普通段落编造列表。",
     "为结构信息图在 display_labels 中按列表顺序逐项选连续原文短语。看图能读懂动作、对象及必要条件，不增删否定或数字；已有完整短句可原样用。优先简短，单项最多32字，无法忠实表达则不推荐该图。氛围图不用此字段。",
     "每个图片意图先说明 visual_role 与 learning_objective，再选择 layout_family；信息结构必须来自原文关系，不能为了好看虚构时间、对比或层级。",

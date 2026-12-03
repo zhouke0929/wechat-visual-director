@@ -166,6 +166,95 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
 
+  /article-tasks/{task_id}/plans/{plan_id}/theme/undo:
+    post:
+      tags: [Plans]
+      operationId: undoThemeSwitch
+      summary: 只撤销上次主题切换，保留当前正文、封面构思、选图和裁切
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+        - $ref: '#/components/parameters/PlanId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_plan_revision]
+              properties:
+                expected_plan_revision: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: 已切回上个主题；plan.can_undo_theme 指示能否继续撤销
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [task_id, plan_id, revision, plan]
+                properties:
+                  task_id: {type: string}
+                  plan_id: {type: string}
+                  revision: {type: integer, minimum: 1}
+                  plan:
+                    type: object
+                    required: [visual_system, can_undo_theme]
+                    properties:
+                      visual_system: {type: string, description: 切回的内置或本机已注册主题标识}
+                      can_undo_theme: {type: boolean}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: 没有可撤销的主题切换（nothing_to_undo_theme）、版本过期或任务不可编辑}
+
+  /article-tasks/{task_id}/plans/{plan_id}/cover-concept:
+    patch:
+      tags: [Images]
+      operationId: reviseCoverConcept
+      summary: 仅在作者想换构思时更新封面场景，不生图或更换已采用封面
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+        - $ref: '#/components/parameters/PlanId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_plan_revision, cover_concept]
+              properties:
+                expected_plan_revision: {type: integer, minimum: 1}
+                cover_concept: {$ref: '#/components/schemas/CoverConcept'}
+      responses:
+        '200':
+          description: 构思已保存；相同构思保持原 revision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [task_id, plan_id, plan_revision, changed]
+                properties:
+                  task_id: {type: string}
+                  plan_id: {type: string}
+                  plan_revision: {type: integer, minimum: 1}
+                  changed: {type: boolean}
+        '409': {description: 方案或正文已改变，或任务已冻结}
+        '422': {description: 构思格式或原句引用无效}
+
+  /article-tasks/{task_id}/plans/{plan_id}/cover-candidates:
+    get:
+      tags: [Images]
+      operationId: listCoverCandidates
+      summary: 查看封面候选及其与当前原文和主题的关系，不更改采用结果
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+        - $ref: '#/components/parameters/PlanId'
+      responses:
+        '200':
+          description: 当前封面工作区；采用接口也会在 workspace 返回相同的状态
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CoverWorkspace'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+
   /article-tasks/{task_id}/plans/{plan_id}/image-slots:
     get:
       tags: [Images]
@@ -756,6 +845,7 @@ components:
             basic_roles:
               type: object
               additionalProperties: {type: string, enum: [lead, conclusion, key_points, action_checklist, case_points]}
+            cover_concept: {$ref: '#/components/schemas/CoverConcept'}
             components:
               type: array
               items:
@@ -778,6 +868,56 @@ components:
                   display_labels: {type: array, items: {type: string}}
         review_path: {type: string}
         version: {type: integer, minimum: 1}
+
+    CoverConcept:
+      type: object
+      additionalProperties: false
+      required: [scene, source_refs]
+      description: 可选的无字封面场景及本地原文依据，不创建正文配图槽或封面候选。
+      properties:
+        scene: {type: string, minLength: 1, maxLength: 120}
+        source_refs:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items:
+            type: object
+            additionalProperties: false
+            required: [block_id, quote]
+            properties:
+              block_id: {type: string, pattern: '^block-\d{3,}$'}
+              quote: {type: string, minLength: 1, maxLength: 160}
+
+    CoverWorkspace:
+      type: object
+      required: [task_id, plan_id, cover_brief, selected_cover, candidates, reuse_sources]
+      properties:
+        task_id: {type: string}
+        plan_id: {type: string}
+        cover_brief: {type: object}
+        cover_source_status:
+          type: string
+          enum: [current, source_changed]
+          description: 仅当当前方案有引用原文的封面构思时返回。原句不再匹配时，工作台图片 API 按当前已保存的标题与主题生成；宿主需先按新正文修订构思。已有候选仍可采用。
+        selected_cover: {type: [object, 'null']}
+        candidates:
+          type: array
+          items:
+            type: object
+            required: [id, source_type, selected]
+            properties:
+              id: {type: string}
+              source_type: {type: string}
+              selected: {type: boolean}
+              cover_concept_status:
+                type: string
+                enum: [current, previous, source_changed]
+                description: 仅用于有构思版本可比较的生成候选；版本不符优先标 previous，匹配当前构思但引用原文无效时标 source_changed。
+              cover_theme_mismatch:
+                type: boolean
+                const: true
+                description: 仅生成时记录的主题与已知当前主题不同时返回，不推断历史图片的画风。
+        reuse_sources: {type: array, items: {type: object}}
 
     RecommendationType:
       type: string
@@ -1173,6 +1313,7 @@ components:
         id: {type: string, format: uuid}
         plan_index: {type: integer, minimum: 1, maximum: 2}
         plan_name: {type: string}
+        can_undo_theme: {type: boolean, description: 当前分支是否还有可撤销的真实主题切换；不根据通用方案历史推断}
         recommendation: {$ref: '#/components/schemas/RecommendationType'}
         style_mode: {$ref: '#/components/schemas/StyleMode'}
         summary: {type: string}

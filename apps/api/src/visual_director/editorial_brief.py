@@ -8,13 +8,14 @@ from .basic_roles import BasicRoleAssignment
 
 from .brief_errors import BriefDecisionError
 from .component_list_bindings import full_list_bindings, LIST_SIZE_LIMITS
+from .cover_concept import CoverConcept, validate_cover_concept
 from .infographic_limits import MAX_INFOGRAPHIC_NODES, supports_node_count
 from .image_intent import normalize_source_copy, readable_node_copy, source_bound_label, structured_relationship
 from .parser import ContentBlock, ParsedArticle
 
 
 EDITORIAL_BRIEF_SCHEMA_VERSION = "editorial_brief.v0.1"
-EDITORIAL_BRIEF_NORMALIZER_VERSION = "editorial_brief_normalizer.v0.11-host-decisions"
+EDITORIAL_BRIEF_NORMALIZER_VERSION = "editorial_brief_normalizer.v0.12-cover-concept"
 MAX_BRIEF_SECTIONS = 12
 
 ArticleType = Literal["data_policy", "tutorial_steps", "viewpoint_trend", "lively_growth"]
@@ -158,6 +159,7 @@ class _BriefFields(BaseModel):
     basic_roles: list[BasicRoleAssignment] = Field(default_factory=list)
     sections: list[SectionBrief] = Field(max_length=MAX_BRIEF_SECTIONS)
     image_intents: list[ImageIntent] = Field(max_length=3)
+    cover_concept: CoverConcept | None = None
     art_direction: ArtDirection
     facts_locked: Literal[True]
 
@@ -407,6 +409,8 @@ def validate_editorial_brief_for_article(
     blocks = {block.id: block for block in parsed.blocks}
     block_ids = set(blocks)
     _validate_section_decisions(contract.sections, parsed)
+    if contract.cover_concept is not None:
+        validate_cover_concept(contract.cover_concept, parsed)
 
     for index, intent in enumerate(contract.image_intents):
         missing = set(intent.source_block_ids) - block_ids

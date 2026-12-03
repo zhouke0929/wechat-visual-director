@@ -6,12 +6,14 @@ import shutil
 import sqlite3
 import threading
 import uuid
+from collections.abc import Callable
 from functools import wraps
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .visual_dna import build_visual_signature
+from .theme_history import legacy_theme_stack
 from .content_editor import empty_content_edits
 from .preflight import blocks_draft, project_legacy_preflight, refresh_preflight_permissions
 
@@ -1094,6 +1096,7 @@ class Repository:
                 "task_id": task_id,
                 "revision": 1,
                 "undo_stack": [],
+                "theme_undo_stack": [],
                 "preview_artifact_id": artifact_id,
                 "preview_content_hash": hashlib.sha256(document.encode("utf-8")).hexdigest(),
             }
@@ -1172,6 +1175,36 @@ class Repository:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    @_serialized_read
+    def theme_undo_stacks(self, task_id: str, plans: list[dict]) -> dict[str, list[int]]:
+        stacks = {p["id"]: p.get("theme_undo_stack", []) for p in plans}
+        legacy = {p["id"]: p for p in plans if "theme_undo_stack" not in p and p.get("undo_stack")}
+        if not legacy:
+            return stacks
+        # One batched, read-only projection for legacy plans; no startup migration,
+        # history writes, or per-revision queries when the workbench opens.
+        actions: dict[str, dict[int, dict]] = {plan_id: {} for plan_id in legacy}
+        for row in self.connection.execute(
+            "SELECT event_type, payload_json FROM audit_events WHERE task_id = ?"
+            " AND event_type IN ('visual_theme_switched','plan_revision_restored')", (task_id,),
+        ):
+            event = json.loads(row["payload_json"])
+            if event.get("plan_id") in legacy and "revision" in event:
+                actions[event["plan_id"]][event["revision"]] = {**event, "event_type": row["event_type"]}
+        stacks.update({key: legacy_theme_stack(p, actions[key]) for key, p in legacy.items()})
+        return stacks
+
+    @_serialized_read
+    def variant_edits_after_switch(self, task_id: str, plan: dict, before: int) -> set[str]:
+        active_edits = {r + 1 for r in plan.get("undo_stack", []) if r > before}
+        if not active_edits:
+            return set()
+        events = (json.loads(row[0]) for row in self.connection.execute(
+            "SELECT payload_json FROM audit_events WHERE task_id = ? AND event_type = 'component_variant_switched'",
+            (task_id,),
+        ))
+        return {e["slot_id"] for e in events if e.get("plan_id") == plan["id"] and e.get("revision") in active_edits}
+
     def save_plan_revision(
         self,
         *,
@@ -1182,8 +1215,8 @@ class Repository:
         change_reason: str,
         event_type: str,
         event_payload: dict[str, Any],
+        expected_preview_artifact_id: str | None = None,
     ) -> dict[str, Any]:
-        self.get_plan(task_id, plan_id)
         now = utc_now()
         artifact_id = str(uuid.uuid4())
         payload = {
@@ -1193,7 +1226,20 @@ class Repository:
             "preview_artifact_id": artifact_id,
             "preview_content_hash": hashlib.sha256(html_document.encode("utf-8")).hexdigest(),
         }
-        with self.lock:
+        with self.lock, self.connection:
+            self.connection.execute("BEGIN IMMEDIATE")
+            self.assert_task_editable(task_id)
+            current = self.get_plan(task_id, plan_id)
+            if current["revision"] + 1 != payload["revision"]:
+                raise VersionConflictError("方案已在其他位置更新，请刷新后重试")
+            if expected_preview_artifact_id is not None and current["preview_artifact_id"] != expected_preview_artifact_id:
+                raise VersionConflictError("正文已在其他位置更新，请刷新后重试")
+            if payload.get("cover_concept") != current.get("cover_concept"):
+                # Undo/restore is also a new direction, even if it looks like
+                # an old one. Do not revive an old host request with that scene.
+                payload["cover_concept_revision"] = payload["revision"]
+            elif "cover_concept_revision" in current:
+                payload["cover_concept_revision"] = current["cover_concept_revision"]
             self.connection.execute(
                 "INSERT INTO artifacts VALUES (?, ?, ?, ?, ?)",
                 (artifact_id, task_id, plan_id, html_document, now),
@@ -1221,8 +1267,43 @@ class Repository:
                 {**event_payload, "plan_id": plan_id, "revision": payload["revision"]},
                 now,
             )
-            self.connection.commit()
         return payload
+
+    def save_cover_concept(
+        self, task_id: str, plan_id: str, *,
+        expected_plan_revision: int, expected_content_revision: int, concept: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Change only the cover direction; the body artifact and accepted assets stay intact."""
+        with self.lock, self.connection:
+            self.connection.execute("BEGIN IMMEDIATE")
+            task = self._editable_cover_task(task_id, plan_id)
+            current = self.get_plan(task_id, plan_id)
+            if current["revision"] != expected_plan_revision:
+                raise VersionConflictError("方案已在其他位置更新，请读取最新方案")
+            if int(task["content_edits"].get("revision") or 0) != expected_content_revision:
+                raise VersionConflictError("正文已在其他位置更新，请按最新正文核对封面构思")
+            if current.get("cover_concept") == concept:
+                return current
+            revision = current["revision"] + 1
+            updated = {
+                **current,
+                "revision": revision,
+                "undo_stack": [*current.get("undo_stack", []), current["revision"]],
+                "cover_concept": concept,
+                "cover_concept_revision": revision,
+            }
+            now = utc_now()
+            plan_json = json.dumps(updated, ensure_ascii=False)
+            self.connection.execute(
+                "UPDATE plans SET plan_json = ? WHERE task_id = ? AND id = ?", (plan_json, task_id, plan_id)
+            )
+            self.connection.execute(
+                "INSERT INTO plan_revisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (str(uuid.uuid4()), task_id, plan_id, revision, plan_json, updated["preview_artifact_id"],
+                 "cover_concept_updated", now),
+            )
+            self._record_event_locked(task_id, "cover_concept_updated", {"plan_id": plan_id, "revision": revision}, now)
+            return updated
 
     def _record_event_locked(self, task_id: str, event_type: str, payload: dict[str, Any], now: str) -> None:
         self.connection.execute(
@@ -1420,16 +1501,28 @@ class Repository:
         height: int,
         latency_ms: int,
         machine_checks: dict[str, Any],
+        before_insert: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
-        self.get_plan(task_id, plan_id)
-        existing = self.list_cover_candidates(task_id, plan_id)
+        """Run the optional read-only request check under the same SQLite write lock as insertion."""
         candidate_id = str(uuid.uuid4())
         filename = f"cover-{candidate_id}{extension}"
         target = self.image_asset_dir / filename
-        target.write_bytes(content)
-        now = utc_now()
+        prompt_hash = hashlib.sha256(provider_prompt.encode("utf-8")).hexdigest()
+        output_hash = hashlib.sha256(content).hexdigest()
         try:
-            with self.lock:
+            target.write_bytes(content)
+            with self.lock, self.connection:
+                # The RLock is process-local; a second service can import a
+                # candidate or freeze the task while the image is generated.
+                self.connection.execute("BEGIN IMMEDIATE")
+                self._editable_cover_task(task_id, plan_id)
+                if before_insert is not None:
+                    before_insert()
+                next_index = self.connection.execute(
+                    "SELECT COALESCE(MAX(candidate_index), 0) + 1 FROM cover_candidates WHERE task_id = ? AND plan_id = ?",
+                    (task_id, plan_id),
+                ).fetchone()[0]
+                now = utc_now()
                 self.connection.execute(
                     """INSERT INTO cover_candidates
                     (id, task_id, plan_id, candidate_index, source_type, source_resource_id,
@@ -1440,16 +1533,16 @@ class Repository:
                         candidate_id,
                         task_id,
                         plan_id,
-                        len(existing) + 1,
+                        next_index,
                         source_type,
                         source_resource_id,
                         provider,
                         model,
                         provider_prompt,
-                        hashlib.sha256(provider_prompt.encode("utf-8")).hexdigest(),
+                        prompt_hash,
                         filename,
                         content_type,
-                        hashlib.sha256(content).hexdigest(),
+                        output_hash,
                         width,
                         height,
                         latency_ms,
@@ -1466,11 +1559,12 @@ class Repository:
                         "source_type": source_type,
                         "source_resource_id": source_resource_id,
                         "provider": provider,
+                        **{key: machine_checks[key] for key in ("cover_generation_basis", "generated_title_sha256")
+                           if key in machine_checks},
                     },
                     now,
                 )
-                self.connection.commit()
-        except Exception:
+        except BaseException:
             target.unlink(missing_ok=True)
             raise
         return self.get_cover_candidate(candidate_id)
@@ -1884,9 +1978,21 @@ class Repository:
 
     @_serialized_read
     def assert_task_editable(self, task_id: str) -> None:
+        self._editable_task(task_id)
+
+    def _editable_task(self, task_id: str) -> dict[str, Any]:
         task = self.get_task(task_id)
         if task.get("active_publication_revision_id"):
             raise PublicationLockedError("当前版本已冻结，请先选择继续修改")
+        return task
+
+    def _editable_cover_task(self, task_id: str, plan_id: str) -> dict[str, Any]:
+        task = self._editable_task(task_id)
+        if task["selected_plan_id"] != plan_id:
+            raise VersionConflictError("只有当前选中的方案可以修改封面")
+        if self.has_blocking_draft_operation(task_id):
+            raise VersionConflictError("存在未完成的草稿操作，请先确认操作结果")
+        return task
 
     def save_content_edit_and_refresh_previews(
         self,
@@ -1899,11 +2005,12 @@ class Repository:
         rendered_plans: list[tuple[str, dict[str, Any], str]],
         operator_id: str,
     ) -> dict[str, Any]:
-        self.assert_task_editable(task_id)
         now = utc_now()
-        with self.lock:
+        with self.lock, self.connection:
+            self.connection.execute("BEGIN IMMEDIATE")
+            self.assert_task_editable(task_id)
             row = self.connection.execute(
-                "SELECT content_edits_json FROM tasks WHERE id = ?",
+                "SELECT title, content_edits_json FROM tasks WHERE id = ?",
                 (task_id,),
             ).fetchone()
             if row is None:
@@ -1911,12 +2018,31 @@ class Repository:
             edits = json.loads(row["content_edits_json"]) if row["content_edits_json"] else empty_content_edits()
             if int(edits.get("revision") or 0) != expected_revision:
                 raise VersionConflictError("正文已在其他位置更新，请刷新后继续编辑")
-            if block_id is not None:
-                edits.setdefault("blocks", {})[block_id] = content
             edits["revision"] = expected_revision + 1
+            # Optional stamps keep in-flight work scoped to its inputs, including
+            # edit-then-restore. Older task JSON needs no backfill.
+            if title != row["title"]:
+                edits.setdefault("target_revisions", {})["title"] = edits["revision"]
+            if block_id is not None:
+                blocks = edits.setdefault("blocks", {})
+                if blocks.get(block_id) != content:
+                    edits.setdefault("target_revisions", {})[block_id] = edits["revision"]
+                blocks[block_id] = content
 
             refreshed: list[dict[str, Any]] = []
             for plan_id, plan, document in rendered_plans:
+                current = self.get_plan(task_id, plan_id)
+                if plan["revision"] != current["revision"]:
+                    if plan.get("preview_artifact_id") != current.get("preview_artifact_id"):
+                        raise VersionConflictError("排版已在其他位置更新，请读取最新预览后重试")
+                    # A cover-only edit reuses the body artifact. Preserve its
+                    # latest direction/history alongside the caller's rebound body.
+                    plan = dict(plan)
+                    for key in ("revision", "undo_stack", "cover_concept", "cover_concept_revision"):
+                        if key in current:
+                            plan[key] = current[key]
+                        else:
+                            plan.pop(key, None)
                 artifact_id = str(uuid.uuid4())
                 payload = {
                     **plan,
@@ -1947,7 +2073,6 @@ class Repository:
                 },
                 now,
             )
-            self.connection.commit()
         return {"content_edits": edits, "plans": refreshed, "saved_at": now}
 
     def _idempotent_resource(
@@ -2127,10 +2252,16 @@ class Repository:
                 (temp_dir / filename).write_bytes(asset["content"])
 
             now = utc_now()
-            with self.lock:
+            with self.lock, self.connection:
+                self.connection.execute("BEGIN IMMEDIATE")
                 task = self.get_task(task_id)
                 if task["version"] != expected_task_version:
                     raise VersionConflictError("任务已被更新，请刷新后重试")
+                if (
+                    task["selected_plan_id"] != revision["plan_id"]
+                    or self.get_plan(task_id, revision["plan_id"])["revision"] != revision["plan_revision"]
+                ):
+                    raise VersionConflictError("方案已在其他位置更新，请读取最新方案后再冻结")
                 if (
                     expected_content_revision is not None
                     and int(task["content_edits"].get("revision") or 0) != expected_content_revision
@@ -2233,10 +2364,7 @@ class Repository:
                 if final_dir.exists():
                     raise VersionConflictError("冻结资产目录冲突")
                 temp_dir.replace(final_dir)
-                self.connection.commit()
         except Exception:
-            with self.lock:
-                self.connection.rollback()
             shutil.rmtree(temp_dir, ignore_errors=True)
             shutil.rmtree(final_dir, ignore_errors=True)
             raise

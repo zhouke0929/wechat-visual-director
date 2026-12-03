@@ -37,6 +37,13 @@ from .content_editor import (
     content_editor_document,
     validate_content_for_block,
 )
+from .cover_generation import (
+    build_cover_brief, build_host_cover_request, concept_receipt, match_host_cover_request,
+    same_cover_semantics, title_theme_cover_brief,
+)
+from .cover_geometry import (
+    COVER_FIT_LABEL, HEADLINE_RATIO, HEADLINE_SIZE_LABEL, MASTER_SIZE_LABEL, WECHAT_COVER_MASTER_SIZE, WECHAT_HEADLINE_COVER_SIZE,
+)
 from .brand import brand_asset_path, load_brand_profile, public_brand_profile
 from .blind_review import BLIND_REVIEW_DIMENSIONS, BlindReviewDataset, load_blind_review_dataset
 from .parser import classify_article, parse_markdown
@@ -53,6 +60,7 @@ from .image_provider import (
     build_cover_prompt,
     build_provider_prompt,
     build_theme_fallback_cover,
+    generate_cover_image,
     create_image_provider_from_env,
     ManualImageProvider,
     image_prompt_profile,
@@ -66,6 +74,7 @@ from .brief_compiler import (
 )
 from .editorial_brief import EDITORIAL_BRIEF_NORMALIZER_VERSION, EDITORIAL_BRIEF_SCHEMA_VERSION
 from .brief_errors import BriefDecisionError
+from .cover_concept import TITLE_THEME_FALLBACK, CoverConcept, validate_cover_concept
 from .text_planner import (
     HOST_AGENT_PROMPT_VERSION,
     TextPlannerRequest,
@@ -90,6 +99,7 @@ from .plan_schema import rebind_component_lists, validate_plan_for_article
 from .renderer import render_preview
 from .delivery_markup import preserve_wechat_decorative_nodes
 from .theme_gallery import THEME_GALLERY_SCHEMA_VERSION, build_theme_gallery
+from .theme_history import undo_theme_appearance
 from .theme_specimens import build_theme_card_specimens
 from .theme_packs import (
     THEME_PACK_SCHEMA_VERSION,
@@ -209,6 +219,11 @@ class GenerateImageRequest(BaseModel):
 
 class GenerateCoverRequest(BaseModel):
     expected_task_version: int = Field(ge=1)
+
+
+class ReviseCoverConceptRequest(BaseModel):
+    expected_plan_revision: int = Field(ge=1)
+    cover_concept: CoverConcept
 
 
 class ReuseCoverRequest(BaseModel):
@@ -331,7 +346,7 @@ def _fit_cover(content: bytes) -> bytes:
     try:
         with Image.open(BytesIO(content)) as source:
             converted = source.convert("RGB")
-            target_size = (1080, 864)
+            target_size = WECHAT_COVER_MASTER_SIZE
             # Reused article images are commonly 16:9 while WeChat cover assets
             # use a 5:4 canvas. Keep the full source visible instead of silently
             # deleting the left/right information with a center crop. A softened
@@ -363,10 +378,6 @@ def _fit_cover(content: bytes) -> bytes:
             return output.getvalue()
     except (UnidentifiedImageError, OSError) as error:
         raise ValueError("封面来源不是有效图片") from error
-
-
-WECHAT_COVER_MASTER_SIZE = (1080, 864)
-WECHAT_HEADLINE_COVER_SIZE = (900, 383)
 
 
 def _crop_cover(content: bytes, *, scale: float, offset_x: float, offset_y: float) -> bytes:
@@ -426,8 +437,8 @@ def _cover_display_checks(
         "presentation_adjustment": "operator_cover_display_area",
         "crop_revision": previous_revision + (1 if increment_revision else 0),
         "crop_transform": transform,
-        "cover_display_aspect_ratio": "2.35:1",
-        "cover_display_size": "900x383",
+        "cover_display_aspect_ratio": HEADLINE_RATIO,
+        "cover_display_size": HEADLINE_SIZE_LABEL,
         "cover_display_output_sha256": hashlib.sha256(content).hexdigest(),
     }
 
@@ -2806,6 +2817,7 @@ def create_app(
             "task_id": task_id, "status": saved["status"], "planner": "host_agent", "planner_call_count": 0,
             "planner_metadata": metadata, "version": saved["version"], "review_path": saved["review_path"],
             "accepted_decisions": {
+                **({"cover_concept": plan["cover_concept"]} if plan.get("cover_concept") else {}),
                 "basic_roles": plan["basic_roles"],
                 "components": [{"type": slot["component_type"], "bindings": slot["content_bindings"]}
                                for slot in plan["slots"]],
@@ -2840,7 +2852,7 @@ def create_app(
         }
 
 
-    def plan_for_workbench(plan: dict[str, Any]) -> dict[str, Any]:
+    def plan_for_workbench(plan: dict[str, Any], *, can_undo_theme: bool | None = None) -> dict[str, Any]:
         slots = []
         for slot in plan.get("slots", []):
             definition = COMPONENT_CATALOG[slot["component_type"]]
@@ -2854,9 +2866,11 @@ def create_app(
         public_plan = {
             key: value
             for key, value in plan.items()
-            if key not in {"configuration", "slots"}
+            if key not in {"configuration", "slots", "theme_undo_stack"}
         } | {
             "slots": slots,
+            "can_undo_theme": (can_undo_theme if can_undo_theme is not None else
+                               bool(repository.theme_undo_stacks(plan["task_id"], [plan])[plan["id"]])),
             "render_refresh_available": plan.get("renderer_version") != RENDERER_VERSION,
             "preview_url": f'/api/v1/render-artifacts/{plan["preview_artifact_id"]}/content',
         }
@@ -2897,7 +2911,8 @@ def create_app(
     def list_plans(task_id: str) -> dict[str, Any]:
         task = repository.get_task(task_id)
         plans = repository.list_plans(task_id)
-        summaries = [plan_for_workbench(plan) for plan in plans]
+        theme_stacks = repository.theme_undo_stacks(task_id, plans)
+        summaries = [plan_for_workbench(plan, can_undo_theme=bool(theme_stacks[plan["id"]])) for plan in plans]
         structure_fingerprints = {
             plan.get("structure_fingerprint")
             for plan in plans
@@ -2920,7 +2935,8 @@ def create_app(
     def get_plan(task_id: str, plan_id: str) -> dict[str, Any]:
         plan = repository.get_plan(task_id, plan_id)
         return {
-            "plan": plan,
+            "plan": {**{k: v for k, v in plan.items() if k != "theme_undo_stack"},
+                     "can_undo_theme": bool(repository.theme_undo_stacks(task_id, [plan])[plan_id])},
             "preview_url": f'/api/v1/render-artifacts/{plan["preview_artifact_id"]}/content',
         }
 
@@ -3004,6 +3020,8 @@ def create_app(
         revised["revision"] = current["revision"] + 1
         revised["renderer_version"] = RENDERER_VERSION
         revised["undo_stack"] = [*current.get("undo_stack", []), current["revision"]]
+        theme_stack = repository.theme_undo_stacks(task_id, [current])[plan_id]
+        revised["theme_undo_stack"] = theme_stack if same_theme else [*theme_stack, current["revision"]]
         parsed = parsed_task_article(task)
         revised = validate_plan_for_article(revised, parsed)
         document = render_preview(parsed, revised, brand_profile=app.state.brand_profile)
@@ -3014,6 +3032,7 @@ def create_app(
             html_document=document,
             change_reason="operator_render_refresh" if payload.refresh_current else payload.reason,
             event_type="visual_theme_render_refreshed" if payload.refresh_current else "visual_theme_switched",
+            expected_preview_artifact_id=current["preview_artifact_id"],
             event_payload={
                 "from_visual_system": previous_visual_system,
                 "to_visual_system": payload.visual_system,
@@ -3033,6 +3052,61 @@ def create_app(
             "images_regenerated": False,
             "plan": plan_for_workbench(saved),
         }
+
+    @app.post("/api/v1/article-tasks/{task_id}/plans/{plan_id}/theme/undo")
+    def undo_theme_change(task_id: str, plan_id: str, payload: UndoPlanRequest) -> Any:
+        repository.assert_task_editable(task_id)
+        current = repository.get_plan(task_id, plan_id)
+        if current["revision"] != payload.expected_plan_revision:
+            raise VersionConflictError("方案已被更新，请刷新后重试")
+        stack = repository.theme_undo_stacks(task_id, [current])[plan_id]
+        if not stack:
+            return _error(409, "nothing_to_undo_theme", "没有可撤销的主题切换")
+
+        before_revision = stack[-1]
+        before = repository.get_plan_revision(task_id, plan_id, before_revision)
+        applied = repository.get_plan_revision(task_id, plan_id, before_revision + 1)
+        restored = undo_theme_appearance(
+            current, before, applied, repository.variant_edits_after_switch(task_id, current, before_revision),
+        )
+        restored["theme_undo_stack"] = stack[:-1]
+        restored["revision"] = current["revision"] + 1
+        restored["renderer_version"] = RENDERER_VERSION
+        restored["undo_stack"] = [*current.get("undo_stack", []), current["revision"]]
+        parsed = parsed_task_article(repository.get_task(task_id))
+        restored = validate_plan_for_article(restored, parsed)
+        saved = repository.save_plan_revision(
+            task_id=task_id, plan_id=plan_id, plan=restored,
+            html_document=render_preview(parsed, restored, brand_profile=app.state.brand_profile),
+            change_reason="undo_theme_switch", event_type="visual_theme_switch_undone",
+            event_payload={"undone_switch_revision": before_revision + 1,
+                           "from_visual_system": current.get("visual_system") or current.get("style_mode"),
+                           "to_visual_system": restored.get("visual_system") or restored.get("style_mode")},
+            expected_preview_artifact_id=current["preview_artifact_id"],
+        )
+        return {
+            "task_id": task_id, "plan_id": plan_id, "revision": saved["revision"],
+            "preview_url": f'/api/v1/render-artifacts/{saved["preview_artifact_id"]}/content',
+            "preview_content_hash": saved["preview_content_hash"],
+            "planner_called": False, "images_regenerated": False, "plan": plan_for_workbench(saved),
+        }
+
+    @app.patch("/api/v1/article-tasks/{task_id}/plans/{plan_id}/cover-concept")
+    def revise_cover_concept(task_id: str, plan_id: str, payload: ReviseCoverConceptRequest) -> Any:
+        # Host-only workflow: change the idea, not the article, artwork or selected cover.
+        repository.assert_task_editable(task_id)
+        task = repository.get_task(task_id)
+        try:
+            validate_cover_concept(payload.cover_concept, parsed_task_article(task))
+        except BriefDecisionError as exc:
+            return _error(422, "cover_concept_invalid", exc.message, details={"path": exc.path})
+        saved = repository.save_cover_concept(
+            task_id, plan_id, expected_plan_revision=payload.expected_plan_revision,
+            expected_content_revision=int(task["content_edits"].get("revision") or 0),
+            concept=payload.cover_concept.model_dump(mode="json"),
+        )
+        return {"task_id": task_id, "plan_id": plan_id, "plan_revision": saved["revision"],
+                "changed": saved["revision"] != payload.expected_plan_revision}
 
     @app.get("/api/v1/article-tasks/{task_id}/plans/{plan_id}/revisions")
     def list_plan_revisions(task_id: str, plan_id: str) -> dict[str, Any]:
@@ -3094,6 +3168,9 @@ def create_app(
         restored = copy.deepcopy(target)
         restored["revision"] = current["revision"] + 1
         restored["undo_stack"] = [*current.get("undo_stack", []), current["revision"]]
+        # Explicitly restoring a complete snapshot is not a theme-picker switch.
+        # Do not offer already-consumed switches on that old branch as theme undo.
+        restored["theme_undo_stack"] = []
         task = repository.get_task(task_id)
         parsed = parsed_task_article(task)
         try:
@@ -3283,42 +3360,18 @@ def create_app(
                 )
 
         if asset_type in {"cover", "all"}:
-            cover_candidates = repository.list_cover_candidates(task_id, plan_id)
-            cover_candidate_count = len(cover_candidates)
-            cover_brief = build_cover_brief(task, plan, reuse_sources=[])
-            prompt = build_cover_prompt(
-                cover_brief,
-                prompt_profile="generic",
-                candidate_index=cover_candidate_count + 1,
-            )
-            prompt_sha256 = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-            request_seed = "|".join(
-                [
-                    task_id,
-                    plan_id,
-                    "cover",
-                    str(plan.get("revision") or 1),
-                    str(cover_candidate_count),
-                    prompt_sha256,
-                ]
-            )
-            request_id = hashlib.sha256(request_seed.encode("utf-8")).hexdigest()[:24]
-            requests.append(
-                {
-                    "asset_type": "cover",
-                    "request_id": request_id,
-                    "purpose": "article_cover",
-                    "aspect_ratio": "5:4",
-                    "reason": "根据全文语义与当前主题生成一张无字封面候选",
-                    "prompt": prompt,
-                    "prompt_sha256": prompt_sha256,
-                    "locked_copy": [],
-                    "expected_plan_revision": int(plan.get("revision") or 1),
-                    "expected_cover_candidate_count": cover_candidate_count,
-                    "existing_candidate_count": cover_candidate_count,
-                    "suggested_output_filename": f"host-cover-{request_id}.png",
-                }
-            )
+            brief = build_cover_brief(task, plan, reuse_sources=[])
+            issue = cover_source_issue(task, plan)
+            if issue:
+                blocked_targets.append({"asset_type": "cover", "reason": "cover_source_changed", "message": issue})
+            else:
+                try:
+                    requests.append(build_host_cover_request(
+                        task_id, plan_id, int(plan.get("revision") or 1), brief,
+                        len(repository.list_cover_candidates(task_id, plan_id)),
+                    ))
+                except ImageProviderError as exc:
+                    blocked_targets.append({"asset_type": "cover", "reason": exc.code, "message": exc.public_message})
         return {
             "schema_version": "host_image_generation_context.v0.2",
             "task_id": task_id,
@@ -3333,53 +3386,42 @@ def create_app(
                 "只在当前宿主明确具备图片生成工具时执行；不得静默调用收费 API。",
                 "逐条原样使用 prompt，不补写文章事实、Logo、二维码或水印。",
                 "每张图片生成后使用 request_id 导入；不得替用户自动采用候选。",
-                "requests 为空时必须停止，禁止自行编写 prompt、生图或改走普通人工上传。",
+                "只有 requests 中的绑定请求可以生图。请求为空时不调用生图工具，不自行编写 prompt 或改走普通上传。",
                 "宿主不具备生图能力时明确返回 host_image_generation_unavailable。",
             ],
         }
 
-    def build_cover_brief(
-        task: dict[str, Any],
-        plan: dict[str, Any],
-        *,
-        reuse_sources: list[dict[str, Any]],
-    ) -> dict[str, Any]:
-        metadata = plan.get("editorial_brief_metadata") or {}
-        image_slots = list(plan.get("image_slots") or [])
-        scene_anchor = next(
-            (
-                str((slot.get("visual_intent") or {}).get("subject") or "").strip()
-                for slot in image_slots
-                if slot.get("purpose") == "atmosphere"
-                and str((slot.get("visual_intent") or {}).get("subject") or "").strip()
-            ),
-            "",
-        ) or next(
-            (
-                str((slot.get("visual_intent") or {}).get("subject") or "").strip()
-                for slot in image_slots
-                if slot.get("purpose") != "structured_infographic"
-                and str((slot.get("visual_intent") or {}).get("subject") or "").strip()
-            ),
-            "",
-        )
-        return {
-            "title": task["title"],
-            "article_type": task["article_type"],
-            "audience": metadata.get("audience") or [],
-            "reader_task": metadata.get("reader_task") or "帮助读者快速理解文章核心价值",
-            "narrative": (
-                plan.get("editorial_narrative")
-                or plan.get("summary")
-                or "提炼文章核心判断与行动方向"
-            ),
-            "scene_anchor": scene_anchor or task["title"],
-            "visual_system": plan.get("visual_system") or plan.get("style_mode"),
-            "image_art_direction": plan.get("image_art_direction"),
-            "output_size": "1080x864 master / 900x383 headline",
-            "text_policy": "image_only",
-            "recommended_source": "reuse_body_image" if reuse_sources else "ai_generated",
-        }
+    def cover_source_issue(task: dict, plan: dict) -> str | None:
+        concept = plan.get("cover_concept")
+        if concept is not None:
+            try:
+                validate_cover_concept(CoverConcept.model_validate(concept), parsed_task_article(task))
+            except (BriefDecisionError, ValidationError):
+                return "封面构思引用的原文已变化。可请 Agent 更新构思，或上传、复用现有图片。"
+        return None
+
+    def fallback_revisions(task: dict, plan: dict) -> tuple[int, ...]:
+        # Unrelated body edits are harmless; edit-then-restore on an input is not.
+        stamps = task["content_edits"].get("target_revisions") or {}
+        refs = plan["cover_concept"]["source_refs"]
+        return (int(plan.get("cover_concept_revision") or 1), stamps.get("title", 0),
+                *(stamps.get(ref["block_id"], 0) for ref in refs))
+
+    def check_cover_snapshot(task_id: str, plan_id: str, original: dict, count: int, *,
+                             fallback_stamp: tuple[int, ...] | None = None) -> dict:
+        """Read-only: also runs inside the atomic candidate insert, after slow generation/OCR."""
+        task = repository.get_task(task_id)
+        current_plan = repository.get_plan(task_id, plan_id)
+        issue = cover_source_issue(task, current_plan)
+        if fallback_stamp is not None:
+            if (not issue or fallback_revisions(task, current_plan) != fallback_stamp
+                    or title_theme_cover_brief(task, current_plan) != original):
+                raise VersionConflictError("生成期间标题、原文、封面构思或主题已变化，请刷新后重试。")
+        elif issue or not same_cover_semantics(original, build_cover_brief(task, current_plan, reuse_sources=[])):
+            raise VersionConflictError(issue or "封面构思已变化，请按当前构思重新生成。")
+        if len(repository.list_cover_candidates(task_id, plan_id)) != count:
+            raise VersionConflictError("封面候选已变化，请刷新后再试。")
+        return current_plan
 
     def cover_workspace(task_id: str, plan_id: str) -> dict[str, Any]:
         task = ensure_preflight_report(task_id)
@@ -3418,27 +3460,38 @@ def create_app(
                     }
                 )
         brief = build_cover_brief(task, plan, reuse_sources=reuse_sources)
+        source_status = None
+        if plan.get("cover_concept") is not None:
+            source_status = "source_changed" if cover_source_issue(task, plan) else "current"
+        current_receipt = concept_receipt(brief)
+
+        def review_candidate(candidate: dict) -> dict:
+            checks = candidate.get("machine_checks") or {}
+            selected = selected_sha is not None and selected_sha in (
+                candidate["output_sha256"], checks.get("cover_display_output_sha256"),
+            )
+            result = {**candidate, "selected": selected}
+            if candidate["source_type"] not in {"ai_generated", "host_generated"}:
+                return result
+            receipt = concept_receipt(checks)
+            if checks.get("cover_generation_basis") != TITLE_THEME_FALLBACK and (receipt or current_receipt):
+                result["cover_concept_status"] = (
+                    "previous" if receipt != current_receipt else source_status or "current"
+                )
+            generated_theme = checks.get("generated_visual_system")
+            if generated_theme and brief["visual_system"] and generated_theme != brief["visual_system"]:
+                result["cover_theme_mismatch"] = True
+            return result
+
         return {
             "task_id": task_id,
             "plan_id": plan_id,
             "provider_mode": app.state.image_provider.provider,
             "real_generation_available": real_image_generation_available(),
             "cover_brief": brief,
+            **({"cover_source_status": source_status} if source_status is not None else {}),
             "selected_cover": selected_cover,
-            "candidates": [
-                {
-                    **candidate,
-                    "selected": (
-                        selected_sha is not None
-                        and (
-                            candidate["output_sha256"] == selected_sha
-                            or (candidate.get("machine_checks") or {}).get("cover_display_output_sha256")
-                            == selected_sha
-                        )
-                    ),
-                }
-                for candidate in candidates
-            ],
+            "candidates": [review_candidate(candidate) for candidate in candidates],
             "reuse_sources": reuse_sources,
         }
 
@@ -3449,25 +3502,34 @@ def create_app(
     @app.post("/api/v1/article-tasks/{task_id}/plans/{plan_id}/cover-candidates/generate")
     def generate_cover_candidate(task_id: str, plan_id: str, payload: GenerateCoverRequest) -> Any:
         repository.assert_task_editable(task_id)
-        workspace = cover_workspace(task_id, plan_id)
+        task = ensure_preflight_report(task_id)
+        if task["selected_plan_id"] != plan_id:
+            raise VersionConflictError("只有当前选中的方案可以规划封面")
         unavailable = image_generation_unavailable()
         if unavailable is not None:
             return unavailable
-        task = repository.get_task(task_id)
         if task["version"] != payload.expected_task_version:
             raise VersionConflictError("任务已被更新，请刷新后重试")
-        candidate_index = len(workspace["candidates"]) + 1
-        prompt = build_cover_prompt(
-            workspace["cover_brief"],
-            prompt_profile=image_prompt_profile(app.state.image_provider),
-            candidate_index=candidate_index,
-        )
+        candidate_index = len(repository.list_cover_candidates(task_id, plan_id)) + 1
+        plan = repository.get_plan(task_id, plan_id)
+        fallback_stamp = None
+        if cover_source_issue(task, plan):
+            brief = title_theme_cover_brief(task, plan)
+            fallback_stamp = fallback_revisions(task, plan)
+            receipt = {"cover_generation_basis": TITLE_THEME_FALLBACK, "generated_title_sha256": sha256_text(task["title"])}
+        else:
+            brief = build_cover_brief(task, plan, reuse_sources=[])
+            receipt = concept_receipt(brief)
+
+        def recheck_generation() -> None:
+            check_cover_snapshot(task_id, plan_id, brief, candidate_index - 1, fallback_stamp=fallback_stamp)
+
+        recheck_generation()
         try:
-            generated = app.state.image_provider.generate(
-                prompt=prompt,
-                aspect_ratio="4:3",
-                candidate_index=candidate_index,
+            prompt = build_cover_prompt(
+                brief, prompt_profile=image_prompt_profile(app.state.image_provider), candidate_index=candidate_index,
             )
+            generated = generate_cover_image(app.state.image_provider, prompt=prompt, candidate_index=candidate_index)
             fitted = _fit_cover(generated.content)
         except ImageProviderError as error:
             return _error(
@@ -3489,12 +3551,15 @@ def create_app(
             content=fitted,
             content_type="image/png",
             extension=".png",
-            width=1080,
-            height=864,
+            width=WECHAT_COVER_MASTER_SIZE[0],
+            height=WECHAT_COVER_MASTER_SIZE[1],
             latency_ms=generated.latency_ms,
+            before_insert=recheck_generation,
             machine_checks={
                 **generated.machine_checks,
-                "cover_fit": "1080x864_contain_over_soft_backdrop",
+                **receipt,
+                "generated_visual_system": brief["visual_system"],
+                "cover_fit": COVER_FIT_LABEL,
                 "ratio_valid": True,
                 "text_risk": (
                     "none"
@@ -3537,17 +3602,17 @@ def create_app(
             source_resource_id=payload.source_id,
             provider="reuse",
             model="deterministic_cover_fit_v2",
-            provider_prompt="reuse accepted article image; deterministic 1080x864 contain fit",
+            provider_prompt=f"reuse accepted article image; deterministic {MASTER_SIZE_LABEL} contain fit",
             content=fitted,
             content_type="image/png",
             extension=".png",
-            width=1080,
-            height=864,
+            width=WECHAT_COVER_MASTER_SIZE[0],
+            height=WECHAT_COVER_MASTER_SIZE[1],
             latency_ms=0,
             machine_checks={
                 "file_valid": True,
                 "ratio_valid": True,
-                "cover_fit": "1080x864_contain_over_soft_backdrop",
+                "cover_fit": COVER_FIT_LABEL,
             },
         )
         return {"candidate": candidate, "workspace": cover_workspace(task_id, plan_id)}
@@ -3639,8 +3704,8 @@ def create_app(
             content=content,
             content_type="image/png",
             extension=".png",
-            width=1080,
-            height=864,
+            width=WECHAT_COVER_MASTER_SIZE[0],
+            height=WECHAT_COVER_MASTER_SIZE[1],
             latency_ms=0,
             machine_checks={
                 "file_valid": True,
@@ -3838,8 +3903,7 @@ def create_app(
 
         generation_brief = build_cover_brief(task, generation_plan, reuse_sources=[])
         current_brief = build_cover_brief(task, current_plan, reuse_sources=[])
-        semantic_fields = ("title", "article_type", "reader_task", "narrative", "scene_anchor")
-        if any(generation_brief.get(field) != current_brief.get(field) for field in semantic_fields):
+        if not same_cover_semantics(generation_brief, current_brief) or cover_source_issue(task, current_plan):
             return _error(
                 409,
                 "host_cover_semantic_context_changed",
@@ -3863,19 +3927,8 @@ def create_app(
                     "current_cover_candidate_count": current_cover_candidate_count,
                 },
             )
-        context = host_image_generation_context(
-            task_id,
-            plan_id,
-            plan_snapshot=generation_plan,
-            asset_type="cover",
-        )
-        host_request = next(
-            (
-                item
-                for item in context["requests"]
-                if item["request_id"] == request_id and item.get("asset_type") == "cover"
-            ),
-            None,
+        host_request = match_host_cover_request(
+            task_id, plan_id, expected_plan_revision, generation_brief, expected_cover_candidate_count, request_id,
         )
         if host_request is None:
             return _error(
@@ -3899,7 +3952,16 @@ def create_app(
         safe_host_name = re.sub(r"[^A-Za-z0-9._-]+", "_", host_name.strip())[:80] or "host_agent"
         safe_host_model = re.sub(r"[\r\n\t]+", " ", host_model.strip())[:160] or "host_managed"
         generated_visual_system = generation_plan.get("visual_system") or generation_plan.get("style_mode")
-        current_visual_system = current_plan.get("visual_system") or current_plan.get("style_mode")
+        receipt = {
+            "schema_version": "host_cover_generation_receipt.v0.1",
+            "request_id": request_id, "host_name": safe_host_name, "host_model": safe_host_model,
+            "prompt_sha256": host_request["prompt_sha256"], "generated_plan_revision": expected_plan_revision,
+        }
+        def recheck_on_import() -> None:
+            nonlocal current_plan
+            current_plan = check_cover_snapshot(task_id, plan_id, generation_brief, expected_cover_candidate_count)
+            receipt["imported_plan_revision"] = int(current_plan.get("revision") or 1)
+
         candidate = repository.add_cover_candidate(
             task_id=task_id,
             plan_id=plan_id,
@@ -3911,13 +3973,14 @@ def create_app(
             content=fitted,
             content_type="image/png",
             extension=".png",
-            width=1080,
-            height=864,
+            width=WECHAT_COVER_MASTER_SIZE[0],
+            height=WECHAT_COVER_MASTER_SIZE[1],
             latency_ms=0,
+            before_insert=recheck_on_import,
             machine_checks={
                 "file_valid": True,
                 "ratio_valid": True,
-                "cover_fit": "1080x864_contain_over_soft_backdrop",
+                "cover_fit": COVER_FIT_LABEL,
                 "text_risk": (
                     "none"
                     if text_absence.status == "passed"
@@ -3927,17 +3990,11 @@ def create_app(
                 ),
                 "text_absence": text_absence.as_dict(),
                 "generated_visual_system": generated_visual_system,
-                "host_generation": {
-                    "schema_version": "host_cover_generation_receipt.v0.1",
-                    "request_id": request_id,
-                    "host_name": safe_host_name,
-                    "host_model": safe_host_model,
-                    "prompt_sha256": host_request["prompt_sha256"],
-                    "generated_plan_revision": expected_plan_revision,
-                    "imported_plan_revision": current_plan_revision,
-                },
+                **concept_receipt(generation_brief),
+                "host_generation": receipt,
             },
         )
+        current_visual_system = current_plan.get("visual_system") or current_plan.get("style_mode")
         return {
             "candidate": candidate,
             "workspace": cover_workspace(task_id, plan_id),

@@ -1168,30 +1168,30 @@ def _task_context(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def _load_editorial_brief(path_value: str) -> tuple[Path, dict[str, Any]]:
+def _load_editorial_brief(path_value: str, *, label: str = "EditorialBrief") -> tuple[Path, dict[str, Any]]:
     path = Path(path_value).expanduser().resolve()
     if not path.is_file():
         raise CliError(
             "brief_file_not_found",
-            "找不到 EditorialBrief JSON 文件",
+            f"找不到 {label} JSON 文件",
             exit_code=2,
             details={"path": str(path)},
         )
     if path.stat().st_size > 256 * 1024:
-        raise CliError("brief_file_too_large", "EditorialBrief JSON 不能超过 256KB", exit_code=2)
+        raise CliError("brief_file_too_large", f"{label} JSON 不能超过 256KB", exit_code=2)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except UnicodeDecodeError as exc:
-        raise CliError("invalid_brief_encoding", "EditorialBrief 必须使用 UTF-8 编码", exit_code=2) from exc
+        raise CliError("invalid_brief_encoding", f"{label} 必须使用 UTF-8 编码", exit_code=2) from exc
     except json.JSONDecodeError as exc:
         raise CliError(
             "invalid_brief_json",
-            "EditorialBrief 文件不是合法 JSON",
+            f"{label} 文件不是合法 JSON",
             exit_code=2,
             details={"line": exc.lineno, "column": exc.colno},
         ) from exc
     if not isinstance(raw, dict):
-        raise CliError("invalid_brief_json", "EditorialBrief 顶层必须是 JSON 对象", exit_code=2)
+        raise CliError("invalid_brief_json", f"{label} 顶层必须是 JSON 对象", exit_code=2)
     return path, raw
 
 
@@ -1280,6 +1280,29 @@ def _image_context(args: argparse.Namespace) -> dict[str, Any]:
         timeout=30,
     )
     requests = context.get("requests") if isinstance(context.get("requests"), list) else []
+    blocked = context.get("blocked_targets") or []
+    revision = context.get("plan_revision")
+    next_action = "generate_images_with_host" if requests else "host_image_handoff_blocked"
+    recovery = None
+    if (
+        args.asset_type in {"cover", "all"} and type(revision) is int and revision >= 1
+        and any(isinstance(t, dict) and t.get("asset_type") == "cover"
+                and t.get("reason") == "cover_source_changed" for t in blocked)
+    ):
+        # A stale citation can be repaired, but it is never a generation request.
+        # Keep every follow-up pinned to this service (important for parallel installations).
+        connection = ["--api-base", args.api_base, "--web-base", args.web_base, "--json"]
+        recovery = {
+            "next_action": "revise_cover_from_saved_article",
+            "instruction": "只读取已保存的正文，不重新排稿。用连续原句及所在 block_id 写入 source_refs，用 scene 描述无字画面。"
+                           "将构思存为 UTF-8 JSON，替换 <concept.json>；提交成功后重新取封面请求，只用新请求生图。",
+            "read_article_args": ["task", "context", args.task_id, *connection],
+            "revise_cover_args": ["image", "revise-cover", args.task_id, "--plan-id", plan_id,
+                                  "--expected-plan-revision", str(revision), "--file", "<concept.json>", "--no-start", *connection],
+            "refresh_cover_args": ["image", "context", args.task_id, "--asset-type", "cover", "--no-start", *connection],
+        }
+        if not requests:
+            next_action = recovery["next_action"]
     return {
         "ok": True,
         "schema_version": "host_image_context_result.v0.2",
@@ -1287,15 +1310,28 @@ def _image_context(args: argparse.Namespace) -> dict[str, Any]:
         "plan_id": plan_id,
         "requested_asset_type": context.get("requested_asset_type") or args.asset_type,
         "visual_system": context.get("visual_system"),
-        "plan_revision": context.get("plan_revision"),
+        "plan_revision": revision,
         "prompt_version": context.get("prompt_version"),
         "requests": requests,
-        "blocked_targets": context.get("blocked_targets") or [],
+        "blocked_targets": blocked,
         "output_rules": context.get("output_rules") or [],
         "request_count": len(requests),
-        "next_action": "generate_images_with_host" if requests else "host_image_handoff_blocked",
+        "next_action": next_action,
+        **({"cover_recovery": recovery} if recovery else {}),
         "review_url": f"{args.web_base.rstrip('/')}/tasks/{args.task_id}",
     }
+
+
+def _revise_cover_concept(args: argparse.Namespace) -> dict[str, Any]:
+    _, concept = _load_editorial_brief(args.file, label="封面构思")
+    if not args.no_start:
+        _ensure_services(args.api_base, args.web_base, timeout=args.start_timeout)
+    result = _request_json(
+        "PATCH", f"{args.api_base.rstrip('/')}/article-tasks/{args.task_id}/plans/{args.plan_id}/cover-concept",
+        body=json.dumps({"expected_plan_revision": args.expected_plan_revision, "cover_concept": concept},
+                        ensure_ascii=False).encode("utf-8"), headers={"Content-Type": "application/json"},
+    )
+    return {"ok": True, **result, "images_generated": False}
 
 
 def _image_import(args: argparse.Namespace) -> dict[str, Any]:
@@ -1527,6 +1563,16 @@ def build_parser() -> argparse.ArgumentParser:
     image_context.add_argument("--start-timeout", type=float, default=45)
     image_context.add_argument("--json", action="store_true", dest="json_output")
 
+    revise_cover = image_subparsers.add_parser("revise-cover", help="只调整封面构思，不生图或替换当前封面")
+    _add_connection_args(revise_cover)
+    revise_cover.add_argument("task_id")
+    revise_cover.add_argument("--plan-id", required=True)
+    revise_cover.add_argument("--expected-plan-revision", type=int, required=True)
+    revise_cover.add_argument("--file", required=True, help="UTF-8 JSON：scene 和 source_refs")
+    revise_cover.add_argument("--no-start", action="store_true")
+    revise_cover.add_argument("--start-timeout", type=float, default=45)
+    revise_cover.add_argument("--json", action="store_true", dest="json_output")
+
     image_import = image_subparsers.add_parser("import", help="导入宿主 Agent 生成的图片候选")
     _add_connection_args(image_import)
     image_import.add_argument("task_id")
@@ -1662,6 +1708,8 @@ def run(argv: Sequence[str] | None = None) -> int:
             payload, exit_code = _data_recover(args), 0
         elif args.command == "image" and args.image_command == "context":
             payload, exit_code = _image_context(args), 0
+        elif args.command == "image" and args.image_command == "revise-cover":
+            payload, exit_code = _revise_cover_concept(args), 0
         elif args.command == "image" and args.image_command == "import":
             payload, exit_code = _image_import(args), 0
         elif args.command == "theme" and args.theme_command == "validate":

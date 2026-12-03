@@ -324,6 +324,7 @@ def compile_editorial_brief(
         "basic_roles": basic_roles,
         "slots": slots,
         "image_slots": _compile_images(contract, parsed),
+        **({"cover_concept": contract.cover_concept.model_dump(mode="json")} if contract.cover_concept is not None else {}),
         "editorial_brief_metadata": {
             "schema_version": contract.schema_version,
             "article_type": contract.article.article_type,

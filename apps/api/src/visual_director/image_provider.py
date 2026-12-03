@@ -18,6 +18,8 @@ from urllib.parse import urlparse
 
 from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 
+from .cover_concept import TITLE_THEME_FALLBACK
+from .cover_geometry import COVER_FRAMING_EN, COVER_FRAMING_ZH, COVER_MASTER_RATIO, SAFE_HEIGHT_PERCENT, WECHAT_COVER_MASTER_SIZE
 from .image_intent import build_visual_grammar, readable_node_copy, resolve_display_copy
 from .infographic_limits import supports_node_count
 from .preview_profiles import REVIEW_PROFILES
@@ -41,6 +43,7 @@ DEFAULT_AGNES_MODEL = "agnes-image-2.1-flash"
 IMAGE_PROVIDER_SETTINGS_SCHEMA_VERSION = "image_provider_settings.v0.3"
 IMAGE_PROMPT_VERSION = "v10-visual-dna-article-direction"
 ALLOWED_RATIOS = {"4:3", "16:9"}
+GENERATION_RATIOS = ALLOWED_RATIOS | {COVER_MASTER_RATIO}
 # OpenAI and Gemini can return the generated image inline as Base64. A 4K
 # image can make the JSON envelope much larger than a normal API response.
 MAX_JSON_BYTES = 18 * 1024 * 1024
@@ -87,6 +90,13 @@ class ImageProvider(Protocol):
     configured: bool
 
     def generate(self, *, prompt: str, aspect_ratio: str, candidate_index: int) -> GeneratedImage: ...
+
+
+def generate_cover_image(provider: ImageProvider, *, prompt: str, candidate_index: int) -> GeneratedImage:
+    # An injected older provider may only accept its existing body ratios.
+    # Our adapters accept the logical master ratio and choose a legal wire size.
+    return provider.generate(prompt=prompt, aspect_ratio=getattr(provider, "cover_generation_ratio", "4:3"),
+                             candidate_index=candidate_index)
 
 
 class ImageProviderError(RuntimeError):
@@ -724,6 +734,7 @@ def build_cover_prompt(
     *,
     prompt_profile: str = "generic",
     candidate_index: int = 1,
+    legacy_framing: bool = False,
 ) -> str:
     """Build a provider-safe, image-only prompt from the full-article editorial brief."""
     article_type = str(cover_brief.get("article_type") or "viewpoint_trend")
@@ -748,6 +759,10 @@ def build_cover_prompt(
         or str(cover_brief.get("title") or "")
         or str(cover_brief.get("reader_task") or "")
     ) or subject
+    # A signed article-specific scene is already the complete concept. Never
+    # append unrelated editorial text (or its quoted source) to this request.
+    explicit_scene = (bool(cover_brief.get("cover_concept_sha256"))
+                      or cover_brief.get("cover_generation_basis") == TITLE_THEME_FALLBACK)
     direction = cover_brief.get("image_art_direction") or {}
     palette, article_surface, _, tone = _resolved_art_labels(
         {"article_art_direction": direction}
@@ -769,12 +784,13 @@ def build_cover_prompt(
         style_direction = recipe.artwork_zh if recipe is not None else _cover_style_direction(style_family, candidate_index)
         prompt = " ".join(
             [
-                "微信公众号5:4封面底图，只生成图片，不排标题。",
-                f"核心概念是{concept}，具体场景为{scene}。",
+                f"微信公众号{COVER_MASTER_RATIO}封面底图，只生成图片，不排标题。",
+                f"具体场景为{scene}。" if explicit_scene else f"核心概念是{concept}，具体场景为{scene}。",
                 f"{composition}；整篇构图为{cover_composition}；{style_direction}，表面语言为{cover_surface}，配色只用{palette}，气质{tone}。",
                 "只保留一个鲜明视觉隐喻，不做信息图、多面板或并排步骤卡。",
                 "文章主题的抽象特征只通过色彩、材质、留白以及人物与物体的空间关系表达，不生成任何承载信息的版面元素。",
-                (recipe.cover_framing_zh if recipe and recipe.cover_framing_zh else
+                (COVER_FRAMING_ZH if not legacy_framing else
+                 recipe.cover_framing_zh if recipe and recipe.cover_framing_zh else
                  "重要主体完整位于中央70%，左上与中央保留平静的标题安全区，不贴边、不截断。"),
                 "不出现文字、字母、数字、表格、图表、文档界面、Logo、水印、二维码、条形码、印章或招牌。",
             ]
@@ -818,11 +834,14 @@ def build_cover_prompt(
     direction_palette = ", ".join(_palette_prompt_label(value) for value in direction.get("palette_roles") or [])
     prompt = " ".join(
         [
-            "Create a premium 5:4 image-only cover background for a WeChat article.",
-            f"Scene: {scene_anchor[:90]}.",
-            f"Mood, never copy: {concept[:40]}.",
+            f"Create a premium {COVER_MASTER_RATIO} image-only cover background for a WeChat article.",
+            *([f"Scene: {scene_anchor}."] if explicit_scene else
+              [f"Scene: {scene_anchor[:90]}.", f"Mood, never copy: {concept[:40]}."]),
             f"Visual style: {style}. Materials: {cover_surface}. Layout: {cover_composition}. Palette: {direction_palette or fallback_palette}.",
-            (recipe.cover_framing_en if recipe and recipe.cover_framing_en else
+            *(["Abstract ideas: use only color, material, light and spatial relationships."]
+              if not legacy_framing and not (recipe and recipe.cover_framing_en) else []),
+            (COVER_FRAMING_EN if not legacy_framing else
+             recipe.cover_framing_en if recipe and recipe.cover_framing_en else
              "One coherent scene, one focus, generous breathing room. Express abstract ideas only with color, material, light, and real spatial relationships. "
              "Keep the upper-left and center calm; keep important subjects inside the middle 70 percent."),
             "STRICT IMAGE-ONLY RULE: no text, letters, Chinese characters, numbers, tables, charts, documents, interfaces, logos, watermarks, QR codes, barcodes, seals, or signs.",
@@ -836,7 +855,7 @@ def build_theme_fallback_cover(cover_brief: dict[str, Any]) -> bytes:
     """Create an image-only local cover so delivery never depends on a model or upload."""
     from .theme_packs import theme_pack, resolve_theme_base
 
-    width, height = 1080, 864
+    width, height = WECHAT_COVER_MASTER_SIZE
     visual_system = str(cover_brief.get("visual_system") or "light_reading")
     palettes = {
         "light_reading": ("#FFFDF8", "#BDE3DD", "#2F7E78", "#E78672"),
@@ -914,10 +933,12 @@ class MockImageProvider:
     provider = "mock"
     model = "deterministic-shapes-v1"
     configured = True
+    cover_generation_ratio = COVER_MASTER_RATIO
 
     def generate(self, *, prompt: str, aspect_ratio: str, candidate_index: int) -> GeneratedImage:
         started = time.perf_counter()
-        width, height = (1152, 864) if aspect_ratio == "4:3" else (1312, 736)
+        width, height = (WECHAT_COVER_MASTER_SIZE if aspect_ratio == COVER_MASTER_RATIO
+                         else (1152, 864) if aspect_ratio == "4:3" else (1312, 736))
         digest = hashlib.sha256(f"{prompt}:{candidate_index}".encode("utf-8")).digest()
         palettes = [
             ("#FFFCF4", "#0D988E", "#F16E59", "#F2C84B"),
@@ -935,6 +956,10 @@ class MockImageProvider:
         for index, (offset, color) in enumerate(zip(offsets, colors, strict=True)):
             wobble = digest[index] % max(20, height // 12)
             end_y = max(margin, min(height - margin, center_y + offset + wobble - 20))
+            radius = 38 + digest[index + 4] % 34
+            if aspect_ratio == COVER_MASTER_RATIO:
+                half_span = height * SAFE_HEIGHT_PERCENT // 200 - radius
+                end_y = max(center_y - half_span, min(center_y + half_span, end_y))
             points = [
                 (margin, center_y),
                 (center_x - width // 6, center_y),
@@ -943,7 +968,6 @@ class MockImageProvider:
                 (width - margin, end_y),
             ]
             draw.line(points, fill=color, width=path_width, joint="curve")
-            radius = 38 + digest[index + 4] % 34
             draw.ellipse(
                 (width - margin - radius, end_y - radius, width - margin + radius, end_y + radius),
                 fill=color,
@@ -1013,6 +1037,7 @@ class ImagesApiProvider:
     """
 
     provider = "images_api"
+    cover_generation_ratio = COVER_MASTER_RATIO
 
     def __init__(
         self,
@@ -1081,9 +1106,21 @@ class ImagesApiProvider:
             raise ValueError("Images API 固定首次失败后最多自动重试 1 次")
 
     def _request_size(self, aspect_ratio: str) -> str:
+        # Don't infer a relay's capabilities from an OpenAI-compatible URL path.
+        # Unknown models keep their existing, provider-supported transport size.
+        if aspect_ratio == COVER_MASTER_RATIO:
+            model = self.model.lower()
+            host = urlparse(self.endpoint).hostname
+            if self.protocol == "openai" and host == "api.openai.com" and model == "gpt-image-2":
+                return "1280x1024"
+            if (self.protocol == resolve_images_api_adapter(self.endpoint) == "dashscope"
+                    and model in {"wan2.6-t2i", "wan2.7-image", "wan2.7-image-pro", "qwen-image-2.0", "qwen-image-2.0-pro"}):
+                return "1600*1280" if self.size == "2K" else "1280*1024"
         if self.protocol == "openai":
             return "1536x1024"
         if self.protocol in {"ark", "ark_plan"}:
+            # Seedream can infer the 5:4 shape from the cover prompt while
+            # retaining the configured resolution tier and plan endpoint.
             return "2K" if self.size == "2K" else "1K"
         if self.protocol == "dashscope":
             if aspect_ratio == "16:9":
@@ -1092,10 +1129,10 @@ class ImagesApiProvider:
         return "2K" if self.size == "2K" else "1K"
 
     def _payload(self, *, prompt: str, aspect_ratio: str) -> dict[str, Any]:
-        if aspect_ratio not in ALLOWED_RATIOS:
+        if aspect_ratio not in GENERATION_RATIOS:
             raise ImageProviderError(
                 "unsupported_image_ratio",
-                "当前真实生图只支持 4:3 和 16:9。",
+                "正文生图使用 4:3 或 16:9，封面母图使用 5:4。",
                 retryable=False,
                 http_status=422,
             )
@@ -1134,7 +1171,7 @@ class ImagesApiProvider:
             }
         return {
             **base_payload,
-            "ratio": aspect_ratio,
+            "ratio": "4:3" if aspect_ratio == COVER_MASTER_RATIO else aspect_ratio,
             "extra_body": {"response_format": "url"},
         }
 
@@ -1335,7 +1372,8 @@ class ImagesApiProvider:
                 retryable=False,
                 http_status=502,
             )
-        expected = 4 / 3 if expected_ratio == "4:3" else 16 / 9
+        left, right = map(int, expected_ratio.split(":"))
+        expected = left / right
         ratio_valid = abs(width / height - expected) / expected <= 0.08
         content_type, extension = format_map[image_format]
         return content_type, extension, width, height, ratio_valid
@@ -1381,7 +1419,8 @@ class ImagesApiProvider:
 
     @staticmethod
     def _crop_to_ratio(content: bytes, expected_ratio: str) -> bytes:
-        target_ratio = 4 / 3 if expected_ratio == "4:3" else 16 / 9
+        left, right = map(int, expected_ratio.split(":"))
+        target_ratio = left / right
         with Image.open(BytesIO(content)) as source:
             width, height = source.size
             if width / height > target_ratio:
@@ -1479,7 +1518,9 @@ class ImagesApiProvider:
                 aspect_ratio,
                 upstream_content_type=upstream_content_type,
             )
-        if not ratio_valid:
+        # Covers, including non-native sizes, are contained exactly once by
+        # the shared master fitter. Do not cut off the sides here first.
+        if not ratio_valid and aspect_ratio != COVER_MASTER_RATIO:
             content = self._crop_to_ratio(content, aspect_ratio)
             content_type, _, width, height, ratio_valid = self._inspect_image(content, aspect_ratio)
         latency_ms = max(1, round((time.perf_counter() - started) * 1000))
@@ -1531,20 +1572,27 @@ class GeminiImageProvider(ImagesApiProvider):
             raise ValueError("Gemini image size 只允许 0.5K、1K、2K 或 4K")
 
     def _payload(self, *, prompt: str, aspect_ratio: str) -> dict[str, Any]:
-        if aspect_ratio not in ALLOWED_RATIOS:
+        if aspect_ratio not in GENERATION_RATIOS:
             raise ImageProviderError(
                 "unsupported_image_ratio",
-                "当前真实生图只支持 4:3 和 16:9。",
+                "正文生图使用 4:3 或 16:9，封面母图使用 5:4。",
                 retryable=False,
                 http_status=422,
             )
+        wire_ratio = aspect_ratio
+        if aspect_ratio == COVER_MASTER_RATIO and (
+            urlparse(self.endpoint).hostname != "generativelanguage.googleapis.com"
+            or self.model not in {"gemini-3.1-flash-image", "gemini-3.1-flash-image-preview",
+                                  "gemini-3-pro-image-preview", "gemini-2.5-flash-image"}
+        ):
+            wire_ratio = "4:3"
         return {
             "model": self.model,
             "input": [{"type": "text", "text": prompt}],
             "response_format": {
                 "type": "image",
                 "mime_type": "image/png",
-                "aspect_ratio": aspect_ratio,
+                "aspect_ratio": wire_ratio,
                 "image_size": self.size,
             },
         }
@@ -1607,7 +1655,7 @@ class GeminiImageProvider(ImagesApiProvider):
                 http_status=502,
             ) from error
         content_type, _, width, height, ratio_valid = self._inspect_image(content, aspect_ratio)
-        if not ratio_valid:
+        if not ratio_valid and aspect_ratio != COVER_MASTER_RATIO:
             content = self._crop_to_ratio(content, aspect_ratio)
             content_type, _, width, height, ratio_valid = self._inspect_image(content, aspect_ratio)
         latency_ms = max(1, round((time.perf_counter() - started) * 1000))
