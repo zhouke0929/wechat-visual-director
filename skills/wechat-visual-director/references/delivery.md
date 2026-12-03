@@ -41,7 +41,7 @@ powershell -ExecutionPolicy Bypass -File "{launcher}" task status <task-id> --js
 powershell -ExecutionPolicy Bypass -File "{launcher}" task open <task-id> --json
 ```
 
-工作台“回到上一版”撤回上次主题或方案修改，可沿已有记录连续回退；当前正文和已有图片保留，不代表整篇文章历史回滚，也不改变已创建的微信草稿。回退后重新预览并确认最终版本，不重新生成主题包。
+工作台主题选择区的“回到上一版”只退回上一个主题，可连续撤销换主题操作。它不撤回正文、封面构思、已采用的图片或裁切，也不改变已创建的微信草稿。只改正文或封面构思不会让这个按钮出现。
 
 服务异常时先执行 `doctor --json`；仅停止由本 CLI 启动且身份校验通过的进程：
 

@@ -68,6 +68,7 @@
 - `next_action=generate_editorial_brief`：读取 `task context`，由当前宿主 Agent 或可选子智能体生成 Brief。
 - `next_action=human_review`：把 `review_url` 交给用户，暂停 Agent 自主操作。
 - `next_action=generate_images_with_host`：仅当当前宿主暴露原生生图工具时，逐条执行 `requests[]` 并用 `image import` 回传；否则返回 `host_image_generation_unavailable`。
+- `next_action=revise_cover_from_saved_article`：本次没有可画的封面请求。用户已要求生成封面时，按[宿主生图桥接](host-images.md)读取已保存正文、修订构思，再取封面请求。组合请求中正文图仍可执行时，顶层动作仍为 `generate_images_with_host`，封面的恢复动作单独返回。
 - `next_action=host_image_handoff_blocked`：当前没有可执行请求；读取 `blocked_targets` 后停止，禁止自行补写 Prompt、生图或改走普通上传。
 - 已采用、已替换或已有多个候选的正文图片槽仍可继续获得请求；新图只追加为候选，不覆盖当前采用结果。正文和封面候选都不设置抽卡数量上限。
 - 生成期间只切换主题不会使请求失效；旧图仍导入为候选，并按当前主题返回 `theme_compatibility`，由用户人工决定是否采用。

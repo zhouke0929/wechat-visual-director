@@ -20,7 +20,7 @@ description: 将主题、资料或 Markdown 整理为公众号推文，在本地
 | 写新文章或整理原稿 | [文章协议与任务流程](references/article-protocol.md)：事实锁定的 Markdown → 预检 → 宿主 Brief → 核心校验 → 成稿后进入工作台；未通过则在原任务修订。 |
 | 按组件图创作或按描述探索新主题 | [主题创作流程](references/theme-design-review.md)：具体视觉参考与联想 → 正文构图 → 全篇扩展 → 校验、看图与重点修订。 |
 | 导入主题包、品牌换色或查字段 | [主题包契约](references/theme-packs.md)：现有包不重走创作；新风格编写时再查字段。 |
-| 为已确认的文章生成图片或封面 | [宿主生图桥接](references/host-images.md)：先取绑定请求，再生成、导入为候选；没有原生工具可上传、沿用或跳过。 |
+| 为已确认的文章生成图片、封面，或单独换封面构思 | [宿主生图桥接](references/host-images.md)：说“生成封面”就按当前已保存的正文出候选。原句仍在就沿用构思，原句已变先更新构思；只改稿不生图。 |
 | 配置图片 API、了解配图方向 | [图片 Provider](references/image-providers.md)：用户在本地设置填写凭据，不代填或静默改用付费服务。 |
 | 继续、冻结、复制、下载或交付草稿 | [任务继续与交付](references/delivery.md)：状态查询、人工确认、独立复制与未知草稿处理。 |
 
