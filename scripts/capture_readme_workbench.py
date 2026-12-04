@@ -6,6 +6,7 @@ No model calls, real credentials, publishing, or existing tasks are used.
 from __future__ import annotations
 
 import json
+import functools
 import os
 import socket
 import sys
@@ -13,8 +14,49 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def capture_showcase(browser):
+    """Photograph the published site's source, with its real chapters and data."""
+    class Handler(SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+    with ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(ROOT / "site"))) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_port}/"
+        context = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=2, reduced_motion="reduce")
+        try:
+            context.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base) else r.abort())
+            page = context.new_page()
+            for fragment, selector, ready, name in [
+                ("#cases", ".layout-demo", "#cases .edition-preview", "articles"),
+                ("?theme=pixel_live#themes", "#themes .sheet-section", '#themeLive[aria-busy="false"]', "themes"),
+            ]:
+                page.goto(base + fragment, wait_until="networkidle")
+                page.locator(ready).last.wait_for(state="visible")
+                page.evaluate("document.fonts.ready")
+                if name == "articles":
+                    page.wait_for_function("""() => {
+                        const cards = [...document.querySelectorAll('#cases .edition')];
+                        return cards.length === 3 && cards.every(card =>
+                            card.querySelector('.edition-preview')?.shadowRoot &&
+                            getComputedStyle(card).visibility === 'visible' &&
+                            getComputedStyle(card).opacity === '1' &&
+                            !card.getAnimations().some(a => a.animationName === 'edition-arrive'));
+                    }""")
+                    page.locator("#cases .edition-preview img").evaluate_all(
+                        "images => Promise.all(images.map(img => img.decode()))")
+                else:
+                    panel = page.locator(selector).bounding_box()
+                    content = page.locator(".theme-live").bounding_box()
+                    assert content["x"] - panel["x"] >= 32, "Include the chapter's left margin"
+                page.locator(selector).screenshot(path=str(ROOT / f"docs/assets/readme/product-showcase-{name}.png"))
+        finally:
+            context.close()
+            server.shutdown()
 
 
 def main() -> None:
@@ -76,7 +118,7 @@ def main() -> None:
         assert server.started
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, channel="msedge")
-            context = browser.new_context(viewport={"width": 1600, "height": 1000}, device_scale_factor=2, reduced_motion="reduce")
+            context = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=2, reduced_motion="reduce")
             # The screenshot may access only this isolated loopback service.
             context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(base + "/") else route.abort())
             page = context.new_page()
@@ -84,16 +126,17 @@ def main() -> None:
             preview = page.frame_locator("iframe.preview-frame")
             editable = preview.locator("[data-workbench-inline-editor]").first
             editable.wait_for(state="visible")
-            editable.click()
-            page.get_by_text("正在原文修改 · 停顿后保存", exact=True).wait_for()
+            page.get_by_role("tab", name="主题选择", exact=False).click()
+            page.locator("#workbench-theme-picker").wait_for(state="visible")
             page.screenshot(path=str(ROOT / "docs/assets/readme/article-review.png"))
+            page.get_by_role("tab", name="配图审核", exact=False).click()
             page.get_by_role("tab", name="手机预览", exact=True).click()
             page.locator(".preview-mode-mobile").wait_for(state="visible")
             preview.locator("main").wait_for(state="visible")
             page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
-            page.screenshot(path=str(runtime / "mobile-review.png"))
             page.screenshot(path=str(ROOT / "docs/assets/readme/article-mobile-review.png"))
             context.close()
+            capture_showcase(browser)
             browser.close()
         print(f"Captured real workbench: {runtime.name}")
     finally:

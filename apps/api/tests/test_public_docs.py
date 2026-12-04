@@ -280,8 +280,12 @@ def test_readme_article_presentation_has_clear_images_and_current_product_copy()
     assert "### 原文编辑与双端预览" in text
     for obsolete_copy in ("不用退回一个小窗口", "不需要在首页手动上传 Markdown", "不只是一个 `SKILL.md` 文件"):
         assert obsolete_copy not in text
-    for image in ("campus-portfolio-steps.webp", "coffee-repeat-scene.webp", "pop-collaboration-memory.webp"):
-        assert f'src="site/assets/generated/{image}"' in text
+    # The linked examples and their theme names must match the actual site cards.
+    site = (ROOT / "site/index.html").read_text(encoding="utf-8")
+    cards = re.findall(r'<a class="edition"[^>]*href="\./([^"]+)"[^>]*>.*?<div class="edition-caption"><strong>([^<]+)</strong>', site, re.S)
+    assert len(cards) == 3
+    for href, theme in cards:
+        assert re.search(r'\[[^\]]*' + re.escape(theme) + r'\]\(' + re.escape(SITE_URL + href) + r'\)', text)
     with Image.open(ROOT / "docs/assets/readme/product-showcase-articles.png") as gallery:
         assert gallery.width >= 2400, "Render the gallery at high density for README display"
     assert "workbench-dual-preview.png" not in text

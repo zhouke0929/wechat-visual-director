@@ -31,20 +31,11 @@ https://github.com/user-attachments/assets/ed6c0f8a-3f1a-4396-892d-10387bf63380
 
 教程、商业分析和品牌观点，同一套排版能力，不同的阅读气质。点击下方示例即可阅读完整推文，无需安装。
 
-[![三篇公众号成稿：青春校园、温暖人文与波普海报的真实排版及 AI 配图](docs/assets/readme/product-showcase-articles.png)](https://zhouke0929.github.io/wechat-visual-director/#cases)
+[![官网的三篇成稿并排预览：教程展示步骤，社区观察穿插场景图，品牌评论突出引文](docs/assets/readme/product-showcase-articles.png)](https://zhouke0929.github.io/wechat-visual-director/#cases)
 
-<table>
-  <tr>
-    <td width="33%"><a href="https://zhouke0929.github.io/wechat-visual-director/articles/campus.html"><img src="site/assets/generated/campus-portfolio-steps.webp" alt="青春校园：课程作业改造为作品集的四步信息图"></a></td>
-    <td width="33%"><a href="https://zhouke0929.github.io/wechat-visual-director/articles/coffee.html"><img src="site/assets/generated/coffee-repeat-scene.webp" alt="温暖人文：社区咖啡店的暖色场景配图"></a></td>
-    <td width="33%"><a href="https://zhouke0929.github.io/wechat-visual-director/articles/pop-collaboration.html"><img src="site/assets/generated/pop-collaboration-memory.webp" alt="波普海报：品牌联名与视觉记忆的拼贴配图"></a></td>
-  </tr>
-  <tr>
-    <td width="33%"><b>把课程作业变成作品集</b><br>教程步骤 · 青春校园<br><a href="https://zhouke0929.github.io/wechat-visual-director/articles/campus.html">阅读完整推文 →</a></td>
-    <td width="33%"><b>社区咖啡店，如何让客人再来</b><br>本地商业 · 温暖人文<br><a href="https://zhouke0929.github.io/wechat-visual-director/articles/coffee.html">阅读完整推文 →</a></td>
-    <td width="33%"><b>联名越做越多，为何反而记不住</b><br>品牌观点 · 波普海报<br><a href="https://zhouke0929.github.io/wechat-visual-director/articles/pop-collaboration.html">阅读完整推文 →</a></td>
-  </tr>
-</table>
+- [把课程作业变成作品集 · 自然图鉴](https://zhouke0929.github.io/wechat-visual-director/articles/campus.html)
+- [社区咖啡店，如何让客人再来 · 温暖人文](https://zhouke0929.github.io/wechat-visual-director/articles/coffee.html)
+- [联名越做越多，为何反而记不住 · 编辑对比](https://zhouke0929.github.io/wechat-visual-director/articles/pop-collaboration.html)
 
 示例为公开演示内容，不含公司内部稿件或运营数据；配图为 AI 生成并经人工选用。在线展示是静态样例，实际编辑在安装后的本地工作台进行。
 
@@ -67,11 +58,13 @@ Skill 目录只放轻量技能包，完整程序使用独立的安装目录。
 
 **给安装 Agent：** 完整执行 [INSTALL_FOR_AGENT.md](INSTALL_FOR_AGENT.md)，不要只复制 Skill 文件；须返回实际安装版本、已就绪的工作台链接与简短上手说明。
 
-可以从能操作本机的 **Codex 桌面端 / CLI 或 OpenCode** 开始。宿主需要能读取 Skill、执行本机命令，并已完成自身的模型配置、登录与额度准备；只有网页聊天的环境不能直接完成安装。
+可以从能操作本机的 **Codex 桌面端 / CLI、WorkBuddy 或 OpenCode** 开始。宿主需要能读取 Skill、执行本机命令，并已完成自身的模型配置、登录与额度准备；只有网页聊天的环境不能直接完成安装。
 
 安装器会读取 [main/VERSION](https://raw.githubusercontent.com/zhouke0929/wechat-visual-director/main/VERSION)，下载对应的已发布 Release 包并校验 SHA-256；Windows 与 macOS 共用这一版本选择规则。若对应包尚未发布或下载失败，安装会停止并报告原因。日常“打开工作台”复用已有安装，升级时再获取新版本。
 
 完整安装包含 **轻量 Skill、本地工作台及运行环境**，无需预装 Git、Python、Node.js、pnpm 或 Homebrew。需要自己执行命令时，见[安装与维护指南](docs/usage-guide.md#手动安装与升级)。
+
+**WorkBuddy 用户：** 如果之前单独导入过 Skill，升级时会同步可确认未修改的官方副本。自定义过或无法确认来源的副本会保留，Agent 会提示你检查；没有独立副本就不会额外创建。更新 Skill 不需要搬动文章或重新配置 API。
 
 <details>
 <summary>安装后，试着发出第一条需求</summary>
@@ -102,11 +95,11 @@ Skill 目录只放轻量技能包，完整程序使用独立的安装目录。
 
 Agent 先回答这些问题，再选择适合的呈现方式：让对比有边界、步骤有顺序、摘录有出处、重点容易被看见。现有 **12 类语义组件**，配合标题、正文、引用、列表与图文等基础样式，根据内容关系与信息密度组合，兼顾重点呈现和阅读节奏。
 
-选题、资料、纯文本或 Markdown 都可以作为起点。Agent 整理内容并输出结构化规划，本地程序通过受控组件完成 Markdown 到微信兼容 HTML 的转换，形成统一、可编辑的文章版式。
+选题、资料、纯文本或 Markdown 都可以交给 Agent。它读完原稿后决定哪些地方值得用组件；短文或连续叙事也可以保留普通段落。本地工作台按这份规划和选定的主题渲染成微信兼容 HTML，不需要你提前给文章加排版标记。
 
 ### 26 套内置主题，同一篇文章有不同表达
 
-官网无需安装就能试排版：点选任意一套内置主题，同一篇文章会在手机预览中换版，往下滚动就能读到结尾。可以从[像素现场](https://zhouke0929.github.io/wechat-visual-director/?theme=pixel_live#themes)、[折扇与局部特写](https://zhouke0929.github.io/wechat-visual-director/?theme=folded_fan_detail#themes)或[黑白墨迹](https://zhouke0929.github.io/wechat-visual-director/?theme=ink_traces#themes)开始，对比标题、图文和重点段落。
+在官网可以翻看精选主题，也可以从「全部主题」直接选一套。右边的手机里始终是同一篇样稿，方便比较标题、图文和重点段落的变化；在手机预览内滚动即可阅读全文。试试[像素现场](https://zhouke0929.github.io/wechat-visual-director/?theme=pixel_live#themes)、[折扇与局部特写](https://zhouke0929.github.io/wechat-visual-director/?theme=folded_fan_detail#themes)或[黑白墨迹](https://zhouke0929.github.io/wechat-visual-director/?theme=ink_traces#themes)。
 
 本地工作台的主题样本册支持按风格浏览。在工作台给自己的稿子换主题，正文与已有图片会保留。**切换主题本身不会重新调用图片模型**；如果希望图片也适配新风格，再主动生成新候选。
 
@@ -134,15 +127,13 @@ Agent 会保留参考里值得辨认的构图，再寻找相关组件、联想�
 
 ### 原文编辑与双端预览
 
-内容校对页支持在正文位置编辑，自动保存；切到手机预览，就能检查修改后的阅读效果。主题、图片、封面与最近任务也都在同一个工作台里。
+打开已排好的稿子，左栏依次是「主题选择」「配图审核」「文章封面」。点一张主题卡，右边就用你自己的文章展示效果，不需要让 Agent 再排一次。
 
-[![本地工作台真实截图：左侧审核正文配图，右侧直接编辑文章标题并查看排版效果](docs/assets/readme/article-review.png)](#快速开始)
+![内容校对：左栏选择「青春校园」，右栏展示作品集教程，可以就地编辑标题和正文](docs/assets/readme/article-review.png)
 
-[![手机预览模式的完整工作台：左侧审核正文配图，右侧在手机外观中查看同一篇文章的阅读效果](docs/assets/readme/article-mobile-review.png)](#快速开始)
+在「内容校对」中直接修改原文，停顿后自动保存。切到「手机预览」可以检查窄屏下的换行和阅读节奏，也可以同时在左栏核对配图。
 
-*公开示例在当前工作台中的真实界面：桌面校对可直接编辑原文，手机预览用于检查阅读效果。图中配图为已导入素材。*
-
-桌面校对与手机预览呈现同一篇文章在不同阅读场景下的效果。编辑标题和正文时，主题装饰与组件结构保持完整；图片和封面在对应的审核区选择、替换与调整。
+![配图审核与手机预览：左栏显示已导入的正文图片，右栏显示同一篇教程的手机排版](docs/assets/readme/article-mobile-review.png)
 
 微信版本、设备宽度和字体仍可能带来差异；最终发送前，建议再用公众号后台和手机预览核对。
 
@@ -152,7 +143,7 @@ Agent 会保留参考里值得辨认的构图，再寻找相关组件、联想�
 
 如果 Agent 本身支持可调用的原生生图工具，确认主题后可以直接让它生成正文与封面候选；也可以连接图片模型 API，或上传自己的图片。候选需要你审核后采用，封面显示区可以调整。
 
-不知道怎么接着对话？正文配图和封面区域提供“也可以让 Agent 生成”的指令入口，自动带上当前任务链接，复制回对话即可。入口不会自己调用模型，也不会替你采用图片。
+改正文不会自动重画或替换已选封面。如果原来的封面构思已经不符合正文，可以点「让 Agent 生成」，把带有任务链接的指令发回对话。Agent 会核对已保存的正文，必要时重新构思。若原依据已变，使用工作台图片 API 直接生成时，会改用当前标题和主题，不再使用旧场景。
 
 **生图不是必选项。** 没有生图工具或图片 Key，也能完成排版、编辑、预览和导出。AI 图中的文字、事实和细节仍需人工检查。
 
@@ -171,7 +162,7 @@ Agent 会保留参考里值得辨认的构图，再寻找相关组件、联想�
 | 整理内容、排版、编辑、预览、复制或导出 | 一个能使用本 Skill、执行本机命令的 Agent；项目无需额外文本模型 Key |
 | 让宿主 Agent 生成正文图片与封面 | 宿主有可调用的生图工具及可用额度；不必另填项目图片 Key |
 | 让工作台直连图片模型 | 在“本地设置”填写图片 Endpoint、模型和 API Key |
-| 保存到微信公众号草稿箱 | 账号具有相应接口权限；在本地设置配置 AppID、AppSecret 和公网 IP 白名单，并通过连接检测 |
+| 保存到微信公众号草稿箱 | 账号具有草稿接口权限；在工作台「本地设置」填写 AppID 和 AppSecret，把检测到的公网出口 IP 加入微信开发者后台的白名单，再回工作台检测连接 |
 
 “无需额外 Key”不代表模型使用免费；Agent 订阅、模型与图片服务费用由对应服务商计收。上传自己的图片不需要图片 API。
 
