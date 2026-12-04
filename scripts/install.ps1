@@ -498,6 +498,19 @@ Copy-Item -LiteralPath (Join-Path $VersionRoot "scripts\persistent-launcher.ps1"
 Copy-Item -LiteralPath (Join-Path $VersionRoot "scripts\persistent-launcher.cmd") -Destination $StableCmdLauncher -Force
 Copy-Item -LiteralPath (Join-Path $VersionRoot "scripts\uninstall.ps1") -Destination $StableUninstaller -Force
 $HostRegistration = Register-HostSkill -ApplicationRoot $VersionRoot -UserHomeOverride $HostHome
+$SkillHome = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $HostRegistration.generic_skill_root))
+$WorkBuddyStatus = 'absent'
+if (Get-Item -Force -LiteralPath (Join-Path $SkillHome '.workbuddy') -ErrorAction SilentlyContinue) {
+    $WorkBuddyStatus = 'not_synced'
+    $SyncPython = if ($HasBundledRuntime) { $BundledPython } else { (Get-Command python -ErrorAction SilentlyContinue).Source }
+    if ($SyncPython) {
+        $Status = & $SyncPython (Join-Path $VersionRoot 'scripts\sync-workbuddy-skill.py') $SkillHome $InstallRoot $Version
+        if ($LASTEXITCODE -eq 0 -and $Status -in @('absent','current','updated','preserved','not_synced')) {
+            $WorkBuddyStatus = $Status
+        }
+    }
+}
+$HostRegistration.workbuddy_status = $WorkBuddyStatus
 $InstalledAt = [DateTimeOffset]::UtcNow.ToString("o")
 $Manifest = [ordered]@{
     schema_version = "persistent_install.v0.2"
@@ -538,6 +551,7 @@ $VersionCleanup = Remove-OldVersionDirectories `
     -KeepVersions @($Version, $PreviousVersion) `
     -ProtectedSourceRoot $SourceRoot
 $InstallWarnings = @()
+if ($WorkBuddyStatus -in @('preserved','not_synced')) { $InstallWarnings += "workbuddy_skill_$WorkBuddyStatus" }
 if ($VersionCleanup.failed.Count -gt 0) {
     $InstallWarnings += "old_versions_cleanup_failed"
 }

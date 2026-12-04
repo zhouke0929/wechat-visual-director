@@ -152,8 +152,13 @@ mkdir -p "$HOST_HOME/.config/opencode/commands"
 printf '%s\n' '---' 'description: 创建、排版或继续处理微信公众号视觉主编任务' '---' '' '加载并使用 `wechat-visual-director` Skill 处理下面的请求。严格遵守 Skill 的人工确认与密钥安全门禁。' '' '$ARGUMENTS' > "$HOST_HOME/.config/opencode/commands/wechat-visual-director.md"
 
 INSTALLED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+WORKBUDDY_STATUS=absent
+if [[ -e "$HOST_HOME/.workbuddy" || -L "$HOST_HOME/.workbuddy" ]]; then
+  WORKBUDDY_STATUS="$("$ACTIVE_PYTHON" "$VERSION_ROOT/scripts/sync-workbuddy-skill.py" "$HOST_HOME" "$INSTALL_ROOT" "$VERSION")" || WORKBUDDY_STATUS=not_synced
+fi
+export WORKBUDDY_STATUS
 "$ACTIVE_PYTHON" - "$MANIFEST" "$HISTORY" "$VERSION" "$PREVIOUS_VERSION" "$INSTALL_ROOT" "$VERSION_ROOT" "$DATA_ROOT" "$CONFIG_FILE" "$RUNTIME_ROOT" "$INSTALLED_AT" "$HOST_HOME" "$RUNTIME_MODE" <<'PY'
-import json, sys
+import json, os, sys
 (
     manifest_path, history_path, version, previous_version, install_root,
     version_root, data_root, config_file, runtime_root, installed_at,
@@ -173,6 +178,7 @@ manifest = {
     "runtime_mode": runtime_mode,
     "host_registration": {
         "codex_skill_root": f"{host_home}/.codex/skills/wechat-visual-director",
+        "workbuddy_status": os.environ["WORKBUDDY_STATUS"],
         "generic_skill_root": f"{host_home}/.agents/skills/wechat-visual-director",
         "opencode_skill_root": f"{host_home}/.config/opencode/skills/wechat-visual-director",
         "opencode_command": f"{host_home}/.config/opencode/commands/wechat-visual-director.md",
@@ -194,7 +200,7 @@ PY
 
 PYTHON_VERSION="$("$ACTIVE_PYTHON" -c 'import platform; print(platform.python_version())')"
 "$ACTIVE_PYTHON" - "$VERSION" "$PREVIOUS_VERSION" "$INSTALL_ROOT" "$VERSION_ROOT" "$DATA_ROOT" "$CONFIG_FILE" "$RUNTIME_ROOT" "$HOST_HOME" "$RUNTIME_MODE" "$PYTHON_VERSION" "$DEPENDENCIES_INSTALLED" "$MIGRATED_DB" "$MIGRATED_IMAGES" "$MIGRATED_PUBLICATION" "$MIGRATED_CONFIG" "$MIGRATE_LEGACY_DATA" <<'PY'
-import json, sys
+import json, os, sys
 (
     version, previous_version, install_root, version_root, data_root,
     config_file, runtime_root, host_home, runtime_mode, python_version,
@@ -202,6 +208,7 @@ import json, sys
     migrated_publication, migrated_config, migration_requested,
 ) = sys.argv[1:]
 as_bool = lambda value: value.lower() in {"1", "true", "yes"}
+workbuddy = os.environ["WORKBUDDY_STATUS"]
 payload = {
     "ok": True,
     "schema_version": "skill_install_result.v0.2",
@@ -219,6 +226,7 @@ payload = {
     "skill_root": f"{host_home}/.agents/skills/wechat-visual-director",
     "host_registration": {
         "codex_skill_root": f"{host_home}/.codex/skills/wechat-visual-director",
+        "workbuddy_status": workbuddy,
         "generic_skill_root": f"{host_home}/.agents/skills/wechat-visual-director",
         "opencode_skill_root": f"{host_home}/.config/opencode/skills/wechat-visual-director",
         "opencode_command": f"{host_home}/.config/opencode/commands/wechat-visual-director.md",
@@ -228,7 +236,7 @@ payload = {
     "python_version": python_version,
     "bundled_runtime": runtime_mode == "bundled_python",
     "production_workbench_built": True,
-    "warnings": [],
+    "warnings": [f"workbuddy_skill_{workbuddy}"] if workbuddy in ("preserved", "not_synced") else [],
     "migrated": {
         "database": as_bool(migrated_db),
         "image_assets": as_bool(migrated_images),

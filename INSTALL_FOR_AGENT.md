@@ -135,7 +135,11 @@ bash scripts/bootstrap.sh
    - `capabilities.host_skill_registered=true`.
    The installer registers the same lightweight package under Codex, the generic
    Agent Skill directory, and OpenCode. It must not copy `apps/`, `docs/` or
-   `.github/` into any Skill directory.
+   `.github/` into any Skill directory. An existing private WorkBuddy copy
+   may also be refreshed. If `warnings` includes `workbuddy_skill_preserved`,
+   tell the user the private copy was left alone because its origin or contents
+   could not be verified. For `workbuddy_skill_not_synced`, report that the
+   private copy needs checking. Do not overwrite either copy on their behalf.
 7. Follow `next_action`:
    - `create_article`: accept the user's topic, sources, or Markdown and use the
      registered `wechat-visual-director` Skill;
