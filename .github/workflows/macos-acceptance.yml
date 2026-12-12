@@ -1,0 +1,51 @@
+name: Mac candidate acceptance
+
+on:
+  push:
+    branches: ["codex/a-macos-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            baseline_sha: e5580958b4cabb947ca325bfbb38295cfcf9d7c8af778b2b45b20eb51b478783
+          - runner: macos-15-intel
+            arch: x64
+            baseline_sha: 1ec77cdd461b37c7234a3612aca4b70280382dba9c2c9d1e0b33e94e5cc915a1
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      ASSET: wechat-visual-director-macos-${{ matrix.arch }}-v1.2.0.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Build candidate using its checked-in workbench
+        run: bash scripts/build-macos-package.sh --skip-workbench-build
+      - name: Check installation, failed replacements and recovery
+        run: bash scripts/test-macos-package.sh --archive-path "artifacts/release/$ASSET"
+      - name: Upgrade a frozen article from the verified public v1.2.0
+        run: |
+          base="https://github.com/zhouke0929/wechat-visual-director/releases/download/v1.2.0"
+          for file in "$ASSET" "$ASSET.sha256"; do
+            curl -fsSL --retry 3 --max-time 180 "$base/$file" -o "$RUNNER_TEMP/$file"
+          done
+          test "$(shasum -a 256 "$RUNNER_TEMP/$ASSET" | cut -d ' ' -f 1)" = "${{ matrix.baseline_sha }}"
+          python3 scripts/test-macos-upgrade.py --old-archive "$RUNNER_TEMP/$ASSET" --new-archive "artifacts/release/$ASSET"
+      - name: Run installer fault cases and POSIX launcher regression
+        run: |
+          python3 -m pip install -q -e "apps/api[dev]"
+          python3 -m pytest -q -o addopts= apps/api/tests/test_macos_reinstall.py apps/api/tests/test_cli.py::test_service_python_keeps_virtualenv_symlink_on_posix
