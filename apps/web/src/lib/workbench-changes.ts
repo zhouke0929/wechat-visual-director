@@ -9,8 +9,8 @@ import type {
 type Reviewed = {
   detail: TaskDetail;
   editor: ContentEditorDocument;
-  images: ImageSlotList;
-  cover: CoverWorkspace;
+  images: ImageSlotList | null;
+  cover: CoverWorkspace | null;
   metadata: PublicationMetadata;
 };
 
@@ -32,25 +32,33 @@ export async function readWorkbenchChanges(before: Reviewed) {
     .some(key => metadata[key] !== before.metadata[key]);
   // The hidden desks can still carry the previous content revision and title
   // after *our own* save. Compare asset writes, not derived briefs or prompts.
-  const imagesChanged = images.items.length !== before.images.items.length || images.items.some((item, i) => {
-    const previous = before.images.items[i];
+  // After an initial failure, the first successful read is the baseline.
+  const oldSlots = before.images?.items ?? images.items;
+  const oldCovers = before.cover?.candidates ?? cover.candidates;
+  const imagesChanged = images.items.length !== oldSlots.length || images.items.some((item, i) => {
+    const previous = oldSlots[i];
     return item.image_slot_id !== previous.image_slot_id
       || item.state.image_revision !== previous.state.image_revision;
   });
   const coverChanged = detail.delivery_guard.cover_hash !== before.detail.delivery_guard?.cover_hash
-    || cover.candidates.length !== before.cover.candidates.length
+    || cover.candidates.length !== oldCovers.length
     || cover.candidates.some((candidate, i) => {
-      const previous = before.cover.candidates[i];
+      const previous = oldCovers[i];
       return candidate.id !== previous.id || candidate.machine_checks.crop_revision !== previous.machine_checks.crop_revision;
     });
-  if (!bodyChanged && !publicationChanged && !metadataChanged && !imagesChanged && !coverChanged) return null;
+  if (!bodyChanged && !publicationChanged && !metadataChanged && !imagesChanged && !coverChanged) {
+    // A missing baseline is not an empty gallery. Recover silently, including
+    // when the first successful response really does contain zero candidates.
+    if (!before.images || !before.cover) return { recoveryOnly: true as const, images, cover };
+    return null;
+  }
 
-  const existing = new Set(before.images.items.flatMap(item => item.state.candidates.map(c => c.id)));
+  const existing = new Set(oldSlots.flatMap(item => item.state.candidates.map(c => c.id)));
   const newImage = images.items.flatMap(item => item.state.candidates).find(c => !existing.has(c.id));
-  const newCover = cover.candidates.find(c => !before.cover.candidates.some(old => old.id === c.id));
+  const newCover = cover.candidates.find(c => !oldCovers.some(old => old.id === c.id));
   const [proof, publication, readiness] = await Promise.all([
     bodyChanged ? Promise.all([getPlans(id), getContentEditor(id)]) : null,
-    publicationChanged || detail.task.active_publication_revision_id
+    detail.task.active_publication_revision_id
       ? Promise.all([getPublicationRevisions(id), getDraftOperations(id)]) : null,
     getPublicationReadiness(id),
   ]);
@@ -59,5 +67,5 @@ export async function readWorkbenchChanges(before: Reviewed) {
     || !proof[0].plans.some(p => p.id === plan && p.revision === proof[1].delivery_guard.plan_revision))) return null;
   if (publication && detail.task.active_publication_revision_id
     && !publication[0].some(r => r.id === detail.task.active_publication_revision_id)) return null;
-  return { detail, images, cover, proof, publication, readiness, imageId: newImage?.id, coverId: newCover?.id };
+  return { recoveryOnly: false as const, detail, images, cover, proof, publication, readiness, imageId: newImage?.id, coverId: newCover?.id };
 }

@@ -28,7 +28,10 @@ type PublicationPanelProps = {
   copyFallbackAvailable?: boolean;
   bundleUrl: string | null;
   operation: DraftOperation | null;
+  operationsReady?: boolean;
   publisher: WechatPublisherStatus | null;
+  publisherPending?: boolean;
+  checkFailed?: boolean;
   readiness: PublicationReadiness | null;
   revision: PublicationRevision | null;
   syncRef?: RefObject<PublicationSync | null>;
@@ -67,7 +70,7 @@ function describeBlockers(blockers: PublicationBlocker[]) {
     const first = group[0];
     switch (first.code) {
       case "cover_asset_not_controlled":
-        return { key, title: "还没选封面", detail: "选一张封面，也可以直接使用主题保底封面。", target: "cover" as const };
+        return { key, title: "还没选封面", detail: "选一张封面，也可以直接使用主题封面。", target: "cover" as const };
       case "image_slot_pending":
         return { key, title: `还有 ${group.length} 处配图待确认`, detail: "采用一张图，或跳过不需要的配图。", target: "images" as const };
       case "source_image_not_controlled":
@@ -116,7 +119,10 @@ export function PublicationPanel({
   copyFallbackAvailable = false,
   bundleUrl,
   operation,
+  operationsReady = true,
   publisher,
+  publisherPending = false,
+  checkFailed = false,
   readiness,
   revision,
   syncRef,
@@ -281,7 +287,7 @@ export function PublicationPanel({
           <section className="publication-proof-sheet publication-result-card">
             <div className="proof-eyebrow">
               <span>FINAL REVISION / R{String(revision.revision_number).padStart(2, "0")}</span>
-              <b>{realSucceeded ? "已送达" : succeeded ? "仅本地模拟" : failed ? "需要处理" : unknown ? "待人工核对" : "待选择出口"}</b>
+              <b>{!operationsReady ? "草稿状态待确认" : realSucceeded ? "已送达" : succeeded ? "仅本地模拟" : failed ? "需要处理" : unknown ? "待人工核对" : "待选择出口"}</b>
             </div>
             <h2>{realSucceeded ? "公众号草稿已经创建" : succeeded ? "旧版模拟记录，不代表真实草稿" : "选择这份文章的交付方式"}</h2>
             <p className="proof-intro">
@@ -289,7 +295,9 @@ export function PublicationPanel({
                 ? "系统已保存本地冻结版本和真实 Media ID。请到公众号后台完成最终检查与发布。"
                 : succeeded
                   ? "这是早期测试流程留下的模拟结果，没有调用微信接口；返回工作台后可使用真实交付出口。"
-                : "可以直接保存到公众号草稿箱，也可以复制图文后到公众号后台粘贴。"}
+                : publisher?.ready && operationsReady
+                  ? "可以直接保存到公众号草稿箱，也可以复制图文后到公众号后台粘贴。"
+                  : "最终版本已保存在本地，可以复制图文到公众号后台粘贴，也可以下载交付包。"}
             </p>
 
             <dl className="publication-metadata-ledger">
@@ -358,25 +366,25 @@ export function PublicationPanel({
               </>
             ) : (
               <div className="delivery-action-stack">
-                <button
+                {publisher?.ready && operationsReady && <button
                   className="delivery-action-primary"
-                  disabled={!publisher?.ready || Boolean(busy)}
+                  disabled={Boolean(busy)}
                   onClick={onPublish}
                   type="button"
                 >
                   {busy === "publish" ? "正在写入公众号草稿箱…" : "保存到微信公众号草稿箱"}
-                </button>
+                </button>}
                 <div className="delivery-action-row">
                   <button disabled={Boolean(busy)} onClick={() => onCopy(false)} type="button">
                     {busy === "copy" ? "正在准备剪贴板…" : "复制图文"}
                   </button>
                   {bundleUrl ? <a download href={bundleUrl}>下载交付包</a> : null}
                 </div>
-                <p className="publisher-readiness-note">
+                {publisher && operationsReady && <p className="publisher-readiness-note">
                   {publisher?.ready
                     ? "内置微信官方 API · 本机凭据已配置 · 微信接口会再次校验当前出口 IP"
-                    : publisher?.warnings[0] ?? "正在检查微信官方 API 配置…"}
-                </p>
+                    : publisher.warnings[0] ?? "如需直接创建草稿，请先在本地设置中配置微信。"}
+                </p>}
                 <small>正文与图片一起复制。粘贴后请保存、重新打开并检查手机预览。</small>
               </div>
             )}
@@ -396,7 +404,7 @@ export function PublicationPanel({
               </div>
             ) : null}
 
-            <button className="continue-editing-button" disabled={Boolean(busy) || unknown} onClick={onContinueEditing} type="button">
+            <button className="continue-editing-button" disabled={Boolean(busy) || unknown || !operationsReady} onClick={onContinueEditing} type="button">
               {unknown ? "先核对后台并处置结果" : busy === "continue" ? "正在恢复工作稿…" : "返回工作台继续修改"}
             </button>
           </section>
@@ -422,7 +430,7 @@ export function PublicationPanel({
   const blocked = readiness !== null && !readiness.ready;
   const blockedHint = blockers.length ? blockers.map((item) => item.title).join("；") : "还有交付条件未完成";
   const statusText = readiness === null
-    ? "正在检查交付条件…"
+    ? checkFailed ? "交付信息暂时无法读取，请重新加载。" : "正在检查交付条件…"
     : blocked
       ? `待处理：${blockedHint}`
       : "交付检查已通过";
@@ -437,7 +445,7 @@ export function PublicationPanel({
           aria-controls={blocked ? "publication-toolbar-popover" : undefined}
           aria-expanded={blocked ? detailsOpen : undefined}
           className={blocked ? "publication-action-blocked" : undefined}
-          disabled={readiness === null || Boolean(busy) || conflict}
+          disabled={readiness === null || Boolean(busy) || conflict || (publisherPending && !blocked)}
           onClick={() => {
             if (readiness?.ready) {
               void onFreeze(flushMetadata);

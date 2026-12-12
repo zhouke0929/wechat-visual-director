@@ -19,14 +19,16 @@ def change_author(peer, url):
     return saved.value.json()["metadata"]
 
 
-def test_old_initial_revision_response_cannot_reopen_finalized_article(publication_page):
+def test_old_initial_delivery_response_cannot_reopen_finalized_article(publication_page):
     page, pw, url = publication_page
     held = []
 
     def delay_first_read(route):
         held.append((route, route.fetch()))
 
-    page.route(url + "/publication-revisions", delay_first_read, times=1)
+    # The editor reads readiness, not the frozen revision list. Delay that
+    # initial response until another tab has already frozen the article.
+    page.route(url + "/publication-readiness", delay_first_read, times=1)
     page.reload(wait_until="domcontentloaded")
     pw.expect(page.locator(".working-copy-button")).to_be_enabled()
     peer = other_editor(page)

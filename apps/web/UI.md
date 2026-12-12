@@ -14,6 +14,7 @@
 | 图标 | [icons.tsx](src/components/icons.tsx)，线框、跟随文字颜色，配文字时隐藏图标的读屏语义 |
 | 图片候选、审核和裁切 | [MediaCandidate、MediaDialog](src/components/media-review.tsx) 和 [media-review.css](src/app/media-review.css) |
 | 给 Agent 发送配图或封面指令 | [HostImageEntry](src/components/host-image-entry.tsx)，保留任务绑定、复制和手动选择 |
+| 局部读取失败 | [PanelRetry](src/components/panel-retry.tsx)，在出错处提供「重新加载…」，只重读该项，不重复生成、采用或创建草稿 |
 
 ## 同一种操作，给同一种信号
 

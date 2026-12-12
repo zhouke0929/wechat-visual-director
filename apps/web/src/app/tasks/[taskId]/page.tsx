@@ -3,6 +3,8 @@
 import Link, { useRouteParam } from "@/lib/router";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useWorkbenchReturn } from "@/lib/use-workbench-return";
+import { usePanelReads } from "@/lib/use-panel-reads";
+import { PanelRetry } from "@/components/panel-retry";
 import { readWorkbenchChanges } from "@/lib/workbench-changes";
 import { BackIcon } from "@/components/icons";
 import { LocalSettingsLink } from "@/components/software-update";
@@ -154,7 +156,6 @@ export default function TaskReviewPage() {
   const [coverReview, setCoverReview] = useState<CoverWorkspace | null>(null);
   const [savedContentRevision, setSavedContentRevision] = useState<Pick<ContentEditorDocument, "task_id" | "plan_id" | "revision"> | null>(null);
   const verifiedCover = useRef<{ workspace: CoverWorkspace; revision: number } | null>(null);
-  const [coverRefreshFailed, setCoverRefreshFailed] = useState(false);
   const [contentEditor, setContentEditor] = useState<ContentEditorDocument | null>(null);
   const contentEditorRef = useRef<ContentEditorDocument | null>(null);
   const recovery = useInlineRecovery(contentEditor);
@@ -183,8 +184,7 @@ export default function TaskReviewPage() {
   const [wechatPublisher, setWechatPublisher] = useState<WechatPublisherStatus | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [workspaceWarning, setWorkspaceWarning] = useState("");
-  const imageWorkspaceRequestRef = useRef(0);
+  const { states, read, accept } = usePanelReads(taskId);
   const publicationSync = useRef<PublicationSync | null>(null);
   const returnRequest = useRef(0);
   const [returnNotice, setReturnNotice] = useState<{
@@ -192,81 +192,69 @@ export default function TaskReviewPage() {
   } | null>(null);
   const returnedImages = useRef<ImageSlotList | null>(null);
 
-  const showEditor = useCallback((editor: ContentEditorDocument) => {
-    setDeliveryConflict("");
+  const showEditor = useCallback((editor: ContentEditorDocument, preserveConflict = false) => {
+    if (!preserveConflict) setDeliveryConflict("");
     contentEditorRef.current = editor;
     appliedContentRevisionRef.current = editor.revision;
     setPlanList(plans => withEditorPreview(plans, editor));
     setContentEditor(editor);
   }, []);
 
-  const loadSupplementalWorkspace = useCallback(async (nextDetail: TaskDetail) => {
-    const requestId = ++imageWorkspaceRequestRef.current;
-    const warnings: string[] = [];
-    try {
-      setWechatPublisher(await getWechatPublisherStatus());
-    } catch {
-      setWechatPublisher(null);
-      warnings.push("公众号草稿发布状态暂时不可用");
-    }
+  const readImages = useCallback((planId: string) =>
+    read("images", () => getImageSlots(taskId, planId), setImageReview), [read, taskId]);
 
-    const selectedPlanId = nextDetail.task.selected_plan_id;
-    if (requestId !== imageWorkspaceRequestRef.current) return;
-    if (selectedPlanId) {
-      try {
-        const nextImageReview = await getImageSlots(taskId, selectedPlanId);
-        const nextCoverReview = await getCoverWorkspace(taskId, selectedPlanId);
-        const nextContentEditor = await getContentEditor(taskId);
-        if (requestId === imageWorkspaceRequestRef.current) {
-          setImageReview(nextImageReview);
-          setCoverReview(nextCoverReview);
-          // A supplementary workspace refresh must not advance the revision
-          // under an unsaved DOM or retry an old value against a newer base.
-          if (!pendingContent.current.size && !previewInlineEditingRef.current) {
-            // GET /plans and GET /content-editor are not a single snapshot.
-            // Only the editor's artifact belongs to its expected_revision.
-            showEditor(nextContentEditor);
-          }
-        }
-      } catch {
-        if (requestId === imageWorkspaceRequestRef.current) {
-          setImageReview(null);
-          setCoverReview(null);
-          contentEditorRef.current = null;
-          setContentEditor(null);
-          warnings.push("图片与封面工作区暂时未加载，可稍后重试");
-        }
-      }
-    } else {
-      setImageReview(null);
-      setCoverReview(null);
-      contentEditorRef.current = null;
-      setContentEditor(null);
-    }
+  const readCover = useCallback((planId: string) => {
+    const revision = contentEditorRef.current?.revision;
+    return read("cover", () => getCoverWorkspace(taskId, planId), next => {
+      if (revision !== undefined) verifiedCover.current = { workspace: next, revision };
+      setCoverReview(next);
+    });
+  }, [read, taskId]);
 
-    if (selectedPlanId || nextDetail.task.active_publication_revision_id) {
-      try {
-        const [readiness, revisions, operations] = await Promise.all([
-          getPublicationReadiness(taskId), getPublicationRevisions(taskId), getDraftOperations(taskId),
-        ]);
-        if (requestId !== imageWorkspaceRequestRef.current) return;
-        setPublicationReadiness(readiness);
-        setPublicationRevisions(revisions);
-        setDraftOperations(operations);
-      } catch {
-        if (requestId !== imageWorkspaceRequestRef.current) return;
-        setPublicationReadiness(null);
-        setPublicationRevisions([]);
-        setDraftOperations([]);
-        warnings.push("交付与草稿状态暂时未加载，可稍后重试");
+  const readEditor = useCallback((preserveConflict = false) => {
+    const before = contentEditorRef.current;
+    return read("editor", () => getContentEditor(taskId), next => {
+      // Never replace a pending draft or advance its expected revision on retry.
+      if (before === contentEditorRef.current && !pendingContent.current.size && !previewInlineEditingRef.current) {
+        showEditor(next, preserveConflict);
       }
-    } else {
-      setPublicationReadiness(null);
-      setPublicationRevisions([]);
-      setDraftOperations([]);
+    });
+  }, [pendingContent, read, showEditor, taskId]);
+
+  const readReadiness = useCallback(() => {
+    setPublicationReadiness(null);
+    return read("readiness", () => getPublicationReadiness(taskId), setPublicationReadiness);
+  }, [read, taskId]);
+
+  const readPublisher = useCallback(() => {
+    setWechatPublisher(null);
+    return read("publisher", getWechatPublisherStatus, setWechatPublisher);
+  }, [read]);
+
+  const readRevisions = useCallback((revisionId: string) =>
+    read("revisions", async () => {
+      const revisions = await getPublicationRevisions(taskId);
+      if (!revisions.some(item => item.id === revisionId)) throw new Error("最终版本尚未就绪");
+      return revisions;
+    }, setPublicationRevisions), [read, taskId]);
+
+  const readOperations = useCallback(() =>
+    read("operations", () => getDraftOperations(taskId), setDraftOperations), [read, taskId]);
+
+  const loadSupplementalWorkspace = useCallback((nextDetail: TaskDetail) => {
+    const { selected_plan_id: plan, active_publication_revision_id: revision } = nextDetail.task;
+    void readPublisher();
+    if (revision) {
+      void readRevisions(revision);
+      void readOperations();
+    } else if (plan) {
+      void readEditor();
+      void readImages(plan);
+      void readCover(plan);
+      void readReadiness();
     }
-    setWorkspaceWarning(warnings.join("；"));
-  }, [taskId, pendingContent, showEditor]);
+  }, [readPublisher, readRevisions, readOperations, readEditor, readImages, readCover, readReadiness]);
+
 
   const load = useCallback(async () => {
     await assertRuntimeCompatibility();
@@ -277,8 +265,10 @@ export default function TaskReviewPage() {
       setPlanList(null);
       return;
     }
-    setPlanList(withEditorPreview(await getPlans(taskId), contentEditorRef.current, nextDetail.delivery_guard));
-    void loadSupplementalWorkspace(nextDetail);
+    if (!nextDetail.task.active_publication_revision_id) {
+      setPlanList(withEditorPreview(await getPlans(taskId), contentEditorRef.current, nextDetail.delivery_guard));
+    }
+    loadSupplementalWorkspace(nextDetail);
   }, [loadSupplementalWorkspace, taskId]);
 
   useEffect(() => {
@@ -298,17 +288,38 @@ export default function TaskReviewPage() {
   useWorkbenchReturn(async () => {
     const request = ++returnRequest.current;
     const editor = contentEditorRef.current;
-    if (deskBusy || !detail || !editor || !imageReview || !coverReview
-      || editor.task_id !== taskId || detail.task.selected_plan_id !== editor.plan_id) return;
+    if (deskBusy || !detail) return;
+    if (detail.task.active_publication_revision_id) {
+      // Frozen articles have no live editor. Another window can still resume editing.
+      const latest = await getTask(taskId).catch(() => null);
+      if (latest && request === returnRequest.current && (latest.task.version !== detail.task.version
+        || latest.task.active_publication_revision_id !== detail.task.active_publication_revision_id)) {
+        await load().catch(() => undefined);
+      }
+      return;
+    }
+    if (!editor || editor.task_id !== taskId || detail.task.selected_plan_id !== editor.plan_id
+      || (!imageReview && states.images === "loading") || (!coverReview && states.cover === "loading")) return;
     const metadata = publicationSync.current?.current() ?? detail.task.publication_draft_metadata;
-    const workspace = imageWorkspaceRequestRef.current;
     const focus = editFocusGeneration.current;
     const changed = await readWorkbenchChanges({
       detail, editor, images: imageReview, cover: coverReview, metadata,
     }).catch(() => null); // A transient failure must not clear the current proof.
-    if (!changed || request !== returnRequest.current || workspace !== imageWorkspaceRequestRef.current
+    if (!changed || request !== returnRequest.current
       || editor !== contentEditorRef.current || themeChangeBusyRef.current || imageBusyRef.current.size
       || (publicationSync.current && metadata !== publicationSync.current.current())) return;
+    if (changed.recoveryOnly) {
+      if (!imageReview) {
+        accept("images");
+        returnedImages.current = changed.images;
+        setImageReview(changed.images);
+      }
+      if (!coverReview) {
+        accept("cover");
+        setCoverReview(changed.cover);
+      }
+      return;
+    }
     if (pendingContent.current.size || recovery.conflict.current || composingText.current
       || (changed.proof && focus !== editFocusGeneration.current) || publicationSync.current?.isDirty()
       || document.querySelector(".cover-crop-dialog")) {
@@ -316,7 +327,9 @@ export default function TaskReviewPage() {
       return;
     }
     const { proof, publication, images, cover, imageId, coverId } = changed;
-    imageWorkspaceRequestRef.current++;
+    accept("images", "cover", "readiness");
+    if (proof) accept("editor");
+    if (publication) accept("revisions", "operations");
     publicationSync.current?.accept(changed.detail.task.publication_draft_metadata);
     setDetail(changed.detail);
     returnedImages.current = images;
@@ -336,7 +349,6 @@ export default function TaskReviewPage() {
   });
 
   useEffect(() => {
-    setCoverRefreshFailed(false);
     if (activeEditorTab !== "cover" || !savedContentRevision || !coverReview?.cover_source_status
         || savedContentRevision.task_id !== taskId || coverReview.task_id !== taskId
         || savedContentRevision.plan_id !== coverReview.plan_id
@@ -346,15 +358,12 @@ export default function TaskReviewPage() {
     // Recheck only saved edits in a source-bound cover desk. Do not reload the editor/iframe.
     // A later edit, tab change or candidate action supersedes this exact workspace snapshot.
     let superseded = false;
-    getCoverWorkspace(taskId, coverReview.plan_id).then((next) => {
-      if (superseded) return;
+    void read("cover", () => getCoverWorkspace(taskId, coverReview.plan_id), next => {
       verifiedCover.current = { workspace: next, revision: savedContentRevision.revision };
-      setCoverReview((current) => current === coverReview ? next : current);
-    }).catch(() => {
-      if (!superseded) setCoverRefreshFailed(true);
-    });
+      setCoverReview(current => current === coverReview ? next : current);
+    }, () => !superseded);
     return () => { superseded = true; };
-  }, [activeEditorTab, coverReview, detail?.task.selected_plan_id, savedContentRevision, taskId]);
+  }, [activeEditorTab, coverReview, detail?.task.selected_plan_id, read, savedContentRevision, taskId]);
 
   useEffect(() => {
     if (activeEditorTab !== "images" || !savedContentRevision || !imageReview?.items.length
@@ -365,15 +374,13 @@ export default function TaskReviewPage() {
         || imageReview.content_revision >= savedContentRevision.revision) return;
     // Only refresh the visible image desk, never the editor or a newer candidate list.
     let superseded = false;
-    getImageSlots(taskId, imageReview.plan_id).then((next) => {
-      if (!superseded && next.content_revision !== undefined && next.content_revision >= savedContentRevision.revision) {
+    void read("images", () => getImageSlots(taskId, imageReview.plan_id), next => {
+      if (next.content_revision !== undefined && next.content_revision >= savedContentRevision.revision) {
         setImageReview(current => current === imageReview ? next : current);
       }
-    }).catch(() => {
-      if (!superseded) setWorkspaceWarning("配图未能更新，请重新打开配图页。");
-    });
+    }, () => !superseded);
     return () => { superseded = true; };
-  }, [activeEditorTab, detail?.task.selected_plan_id, imageReview, savedContentRevision, taskId]);
+  }, [activeEditorTab, detail?.task.selected_plan_id, imageReview, read, savedContentRevision, taskId]);
 
   async function handleSelection(plan: VisualPlan) {
     if (!detail) return;
@@ -476,28 +483,14 @@ export default function TaskReviewPage() {
   }
 
   async function refreshImageReview(planId: string, previewChanged = true) {
-    const requestId = ++imageWorkspaceRequestRef.current;
-    const before = contentEditorRef.current;
-    const nextImageReview = await getImageSlots(taskId, planId);
-    const nextCoverReview = await getCoverWorkspace(taskId, planId);
-    // Creating an unselected candidate doesn't replace the proof or its guard.
-    const editor = previewChanged ? await getContentEditor(taskId) : null;
-    if (requestId !== imageWorkspaceRequestRef.current) return;
-    setImageReview(nextImageReview);
-    setCoverReview(nextCoverReview);
-    if (editor && before === contentEditorRef.current && !pendingContent.current.size && !previewInlineEditingRef.current) {
-      showEditor(editor);
-    }
-    if (detail?.task.selected_plan_id === planId) {
-      try {
-        const readiness = await getPublicationReadiness(taskId);
-        if (requestId === imageWorkspaceRequestRef.current) setPublicationReadiness(readiness);
-      } catch {
-        if (requestId === imageWorkspaceRequestRef.current) setPublicationReadiness(null);
-        setWorkspaceWarning("交付检查未能刷新，请刷新页面后再试。");
-      }
-    }
+    // The mutation already succeeded. A failed GET must never ask for another write.
+    await Promise.all([
+      readImages(planId), readCover(planId),
+      previewChanged && readEditor(),
+      detail?.task.selected_plan_id === planId && readReadiness(),
+    ]);
   }
+
 
   async function handleImageGenerate(plan: VisualPlan, slot: ImageSlotReview) {
     const key = `${slot.image_slot_id}:generate`;
@@ -606,6 +599,11 @@ export default function TaskReviewPage() {
     }
   }
 
+  function acceptCover(next: CoverWorkspace) {
+    accept("cover");
+    setCoverReview(next);
+  }
+
   async function handleCoverGenerate(plan: VisualPlan) {
     if (!detail) return;
     setCoverBusy("generate");
@@ -623,7 +621,7 @@ export default function TaskReviewPage() {
         setError("当前方案已变更，未生成封面。请刷新工作台后重试。");
         return;
       }
-      setCoverReview(await generateCoverCandidate(task, plan.id));
+      acceptCover(await generateCoverCandidate(task, plan.id));
       setNotice("已生成一张候选，点「采用」即可设为封面。");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "生成封面候选失败");
@@ -637,7 +635,7 @@ export default function TaskReviewPage() {
     setCoverBusy(`reuse:${source.source_id}`);
     setError("");
     try {
-      setCoverReview(await reuseCoverCandidate(detail.task, plan.id, source.source_type, source.source_id));
+      acceptCover(await reuseCoverCandidate(detail.task, plan.id, source.source_type, source.source_id));
       setNotice("正文图片已复制为独立封面候选，正文原图没有被修改。");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "复用正文图片失败");
@@ -651,7 +649,7 @@ export default function TaskReviewPage() {
     setCoverBusy("fallback");
     setError("");
     try {
-      setCoverReview(await useThemeFallbackCover(detail.task, plan.id));
+      acceptCover(await useThemeFallbackCover(detail.task, plan.id));
       await load();
       setNotice("已采用主题封面。");
     } catch (reason) {
@@ -685,7 +683,7 @@ export default function TaskReviewPage() {
     setCoverBusy(`crop:${candidate.id}`);
     setError("");
     try {
-      setCoverReview(await cropCoverCandidate(detail.task, plan.id, candidate.id, transform));
+      acceptCover(await cropCoverCandidate(detail.task, plan.id, candidate.id, transform));
       await load();
       setNotice("封面显示区已保存并自动采用，候选原图保持不变。");
     } catch (reason) {
@@ -734,11 +732,7 @@ export default function TaskReviewPage() {
       // Asset mutations return updated fields, not the GET detail's review path and actions.
       setDetail(current => current ? { ...current, ...update } : current);
       if (update.task.selected_plan_id) {
-        try {
-          await refreshImageReview(update.task.selected_plan_id);
-        } catch {
-          setWorkspaceWarning("图片已导入，但交付状态未能刷新。请刷新工作台。");
-        }
+        await refreshImageReview(update.task.selected_plan_id);
       }
       setNotice("原稿图片已导入。");
     } catch (reason) {
@@ -767,6 +761,7 @@ export default function TaskReviewPage() {
       if (reason instanceof ContentEditConflict) recovery.markConflict();
       throw reason;
     });
+    accept("editor");
     contentEditorRef.current = next;
     setContentEditor(next);
     setSavedContentRevision({ task_id: next.task_id, plan_id: next.plan_id, revision: next.revision });
@@ -860,7 +855,7 @@ export default function TaskReviewPage() {
         }
       } else {
         await load();
-        setNotice("最终视觉版本已保存。当前未配置微信发布器，可以复制正文或下载交付包。");
+        setNotice("最终版本已保存到本地，可以复制图文或下载交付包。");
       }
       window.requestAnimationFrame(() => document.getElementById("publication-console")?.scrollIntoView({ block: "start" }));
     } catch (reason) {
@@ -1093,7 +1088,7 @@ export default function TaskReviewPage() {
   const proofMismatch = activePlanSelected && contentEditor && !switchingTheme && !restoring && (
     contentEditor.plan_id !== activePlan?.id || contentEditor.delivery_guard?.plan_revision !== activePlan?.revision
   );
-  const proofReady = Boolean(proofHash && visibleBodyHash === proofHash && contentEditor && !proofMismatch
+  const proofReady = Boolean(proofHash && visibleBodyHash === proofHash && contentEditor && !proofMismatch && states.editor === "ready"
     && !switchingTheme && !restoring && !selecting && !sourceImageBusy && !imageBusy.some(key => !key.endsWith(":generate"))
     && (!coverBusy || coverBusy === "generate" || coverBusy.startsWith("reuse:")));
   // A generic revision (e.g. editing a cover concept) is not a theme switch.
@@ -1109,18 +1104,29 @@ export default function TaskReviewPage() {
   ).length ?? 0;
   const totalImageCount = imageReview?.items.length ?? 0;
   const coverStatusLabel = coverReview?.selected_cover ? "已完成" : "待选择";
-  const activeRevision = publicationRevisions.find(
-    (item) => item.id === detail.task.active_publication_revision_id,
-  ) ?? null;
-  const activeDraftOperation = draftOperations.find(
+  // A failed GET is not evidence that the task is editable or that a draft was never sent.
+  const frozenId = detail.task.active_publication_revision_id;
+  const activeRevision = publicationRevisions.find(item => item.id === frozenId) ?? null;
+  const operationsReady = states.operations === "ready";
+  const activeDraftOperation = !operationsReady ? null : draftOperations.find(
     (item) => item.revision_id === activeRevision?.id && item.status !== "superseded",
   ) ?? null;
-  const publicationVisible = Boolean(detail.task.selected_plan_id || activeRevision);
-  const workingCopyVisible = Boolean(activePlanSelected && !activeRevision);
+  const workingCopyVisible = Boolean(activePlanSelected && !frozenId);
+  const retryPanel = (key: keyof typeof states, label: string, retry: () => Promise<void>, message?: string) =>
+    states[key] === "failed" || states[key] === "retrying"
+      ? <PanelRetry label={label} message={message} pending={states[key] === "retrying"} retry={() => {
+          returnRequest.current++;
+          return retry();
+        }} />
+      : null;
+  const publisherRetry = retryPanel("publisher", "微信配置", readPublisher,
+    frozenId ? "微信配置暂时无法读取。" : "微信配置暂时无法读取，保存最终版本只会保存到本地。");
+  const coverRetry = activePlan && retryPanel("cover", "封面", () => readCover(activePlan.id));
+  const imagesRetry = activePlan && retryPanel("images", "配图", () => readImages(activePlan.id));
   const missingSourceImages = pendingSourceImages(detail.input_summary.preflight_report?.findings ?? []);
 
   return (
-    <main className={`review-page${activePlan && !activeRevision ? " review-page-workbench" : ""}`}>
+    <main className={`review-page${activePlan && !frozenId ? " review-page-workbench" : ""}`}>
       <header className={`review-topbar${workingCopyVisible ? " review-topbar-with-copy" : ""}`}>
         <Link className="back-link" href="/tasks"><BackIcon />最近任务</Link>
         <div className="review-title">
@@ -1144,13 +1150,15 @@ export default function TaskReviewPage() {
               {publicationBusy === "copy-working" ? "正在复制…" : "复制图文"}
             </button>
           ) : null}
-          {publicationVisible && !activeRevision ? (
+          {detail.task.selected_plan_id && !frozenId ? (
             <PublicationPanel
               syncRef={publicationSync}
               busy={publicationBusy}
               bundleUrl={null}
               operation={activeDraftOperation}
               publisher={wechatPublisher}
+              publisherPending={states.publisher === "loading" || states.publisher === "retrying"}
+              checkFailed={states.readiness === "failed" || states.editor === "failed"}
               readiness={publicationReadiness?.ready && !proofReady ? null : publicationReadiness}
               revision={null}
               task={detail.task}
@@ -1169,7 +1177,7 @@ export default function TaskReviewPage() {
         </div>
       </header>
 
-      {planList && !activeRevision ? (
+      {planList && !frozenId ? (
         <>
           {activePlan ? (
             <section className="editor-workbench" id="editor-workbench" aria-label={`${activePlan.plan_name} 编辑工作台`}>
@@ -1196,7 +1204,7 @@ export default function TaskReviewPage() {
                   >
                     <span>02</span>
                     <strong>配图审核</strong>
-                    <small>{missingSourceImages.length ? `${missingSourceImages.length} 张原图待导入` : imageReview ? `${resolvedImageCount}/${totalImageCount}` : "加载中"}</small>
+                    <small>{imagesRetry ? "待重试" : missingSourceImages.length ? `${missingSourceImages.length} 张原图待导入` : imageReview ? `${resolvedImageCount}/${totalImageCount}` : "加载中"}</small>
                   </button>
                   <button
                     aria-selected={activeEditorTab === "cover"}
@@ -1207,7 +1215,7 @@ export default function TaskReviewPage() {
                   >
                     <span>03</span>
                     <strong>文章封面</strong>
-                    <small>{coverReview ? coverStatusLabel : "加载中"}</small>
+                    <small>{coverRetry ? "待重试" : coverReview ? coverStatusLabel : "加载中"}</small>
                   </button>
                 </div>
 
@@ -1263,40 +1271,51 @@ export default function TaskReviewPage() {
                       </button>
                     </div>
                   ) : activeEditorTab === "images" ? (
-                    <ImageReviewPanel
-                      taskId={taskId}
-                      passive={returnedImages.current === imageReview}
-                      busy={imageBusy}
-                      onAccept={(slot, candidate, textVerified) =>
-                        handleImageAccept(activePlan, slot, candidate, textVerified)
-                      }
-                      onGenerate={(slot) => handleImageGenerate(activePlan, slot)}
-                      onReplace={(slot, file) => handleImageReplace(activePlan, slot, file)}
-                      onUndoTheme={undoTheme}
-                      onSkip={(slot) => handleImageSkip(activePlan, slot)}
-                      plan={activePlan}
-                      review={imageReview}
-                    />
+                    <>
+                      {imagesRetry}
+                      <div hidden={Boolean(imagesRetry)}>
+                        <ImageReviewPanel
+                          taskId={taskId}
+                          passive={returnedImages.current === imageReview}
+                          busy={imageBusy}
+                          onAccept={(slot, candidate, textVerified) =>
+                            handleImageAccept(activePlan, slot, candidate, textVerified)
+                          }
+                          onGenerate={(slot) => handleImageGenerate(activePlan, slot)}
+                          onReplace={(slot, file) => handleImageReplace(activePlan, slot, file)}
+                          onUndoTheme={undoTheme}
+                          onSkip={(slot) => handleImageSkip(activePlan, slot)}
+                          plan={activePlan}
+                          review={imageReview}
+                        />
+                      </div>
+                    </>
                   ) : (
                     <>
-                      <CoverReviewPanel
-                        taskId={taskId}
-                        busy={coverBusy}
-                        refreshFailed={coverRefreshFailed}
-                        onGenerate={() => handleCoverGenerate(activePlan)}
-                        onFallback={() => handleCoverFallback(activePlan)}
-                        onCrop={(candidate, transform) => handleCoverCrop(activePlan, candidate, transform)}
-                        onReuse={(source) => handleCoverReuse(activePlan, source)}
-                        onSelect={(candidate) => handleCoverSelect(activePlan, candidate)}
-                        onUpload={handleCoverUpload}
-                        review={coverReview}
-                      />
+                      {coverRetry}
+                      {/* Keep an open crop dialog mounted if a background read fails. */}
+                      <div hidden={Boolean(coverRetry)}>
+                        <CoverReviewPanel
+                          taskId={taskId}
+                          busy={coverBusy}
+                          onGenerate={() => handleCoverGenerate(activePlan)}
+                          onFallback={() => handleCoverFallback(activePlan)}
+                          onCrop={(candidate, transform) => handleCoverCrop(activePlan, candidate, transform)}
+                          onReuse={(source) => handleCoverReuse(activePlan, source)}
+                          onSelect={(candidate) => handleCoverSelect(activePlan, candidate)}
+                          onUpload={handleCoverUpload}
+                          review={coverReview}
+                        />
+                      </div>
                     </>
                   )}
                 </div>
               </aside>
 
               <section className="preview-workspace" id={`preview-${activePlan.id}`} inert={Boolean(switchingTheme || restoring)}>
+                {publisherRetry}
+                {retryPanel("readiness", "交付检查", readReadiness)}
+                {retryPanel("editor", "正文", () => readEditor(true), "正文编辑信息暂时无法加载。")}
                 {recovery.panel}
                 <ArticlePreviewViewport
                   beforeMobilePreview={activePlanSelected && contentEditor ? flushBeforeMobilePreview : undefined}
@@ -1331,12 +1350,21 @@ export default function TaskReviewPage() {
         </>
       ) : null}
 
+      {frozenId && (
+        <>
+          {publisherRetry}
+          {retryPanel("operations", "草稿状态", readOperations, "暂时无法确认草稿状态，请核对后再继续。")}
+          {retryPanel("revisions", "最终版本", () => readRevisions(frozenId))}
+          {!activeRevision && states.revisions === "loading" && <p role="status">正在读取最终版本…</p>}
+        </>
+      )}
       {activeRevision ? (
         <div id="publication-console">
           <PublicationPanel
             busy={publicationBusy}
             bundleUrl={publicationBundleUrl(activeRevision.id)}
             copyFallbackAvailable={copyFallbackRevisionId === activeRevision.id}
+            operationsReady={operationsReady}
             operation={activeDraftOperation}
             publisher={wechatPublisher}
             readiness={publicationReadiness}
@@ -1356,9 +1384,8 @@ export default function TaskReviewPage() {
       ) : null}
 
       {notice ? <div className="toast toast-success" role="status">{notice}</div> : null}
-      {workspaceWarning ? <div className="toast toast-warning" role="status">{workspaceWarning}</div> : null}
       {error ? <div className="toast toast-error" role="alert">{error}</div> : null}
-      {(deliveryConflict || proofMismatch) && !activeRevision && (
+      {(deliveryConflict || proofMismatch) && !frozenId && (
         <div className="toast toast-error" role="alert">
           {deliveryConflict || "当前稿件已更新，请核对后再交付。"} <a href={window.location.href} target="_blank" rel="noopener">查看新版</a>（在新窗口打开，保留这里的输入）
         </div>

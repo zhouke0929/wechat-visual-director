@@ -12,7 +12,6 @@ type Props = {
   taskId: string;
   busy: string;
   review: CoverWorkspace | null;
-  refreshFailed?: boolean;
   onGenerate: () => Promise<void>;
   onFallback: () => Promise<void>;
   onCrop: (
@@ -91,7 +90,7 @@ function CurrentCover({ cover }: { cover: NonNullable<CoverWorkspace["selected_c
   );
 }
 
-export function CoverReviewPanel({ taskId, busy, review, refreshFailed = false, onGenerate, onFallback, onCrop, onReuse, onSelect, onUpload }: Props) {
+export function CoverReviewPanel({ taskId, busy, review, onGenerate, onFallback, onCrop, onReuse, onSelect, onUpload }: Props) {
   const [cropCandidate, setCropCandidate] = useState<CoverCandidate | null>(null);
   const [cropScale, setCropScale] = useState(DEFAULT_CROP_SCALE);
   const [cropOffset, setCropOffset] = useState({ x: 0, y: 0 });
@@ -176,8 +175,7 @@ export function CoverReviewPanel({ taskId, busy, review, refreshFailed = false, 
     </div>
   );
   const sourceChanged = review.cover_source_status === "source_changed";
-  const notice = refreshFailed ? "封面信息未能刷新，请重新打开封面区。"
-    : sourceChanged && (review.selected_cover || review.candidates.length > 0)
+  const notice = sourceChanged && (review.selected_cover || review.candidates.length > 0)
       ? "正文有改动，可以看看封面是否还合适。" : null;
   return (
     <section className="cover-desk" aria-label="封面规划与选择">
