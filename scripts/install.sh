@@ -78,10 +78,55 @@ PY
 )" || { printf '%s\n' "$PREVIOUS_VERSION"; exit 2; }
 fi
 
-if [[ -d "$VERSION_ROOT" ]]; then
-  rm -rf "$VERSION_ROOT"
+# Keep both sides of a reinstall on the same volume. Never unpack over a live
+# interpreter, and never follow an alias to a different installation.
+if [[ -L "$VERSIONS_ROOT" || -L "$VERSION_ROOT" || ( -e "$VERSION_ROOT" && ! -d "$VERSION_ROOT" ) ]]; then
+  printf '%s\n' '{"ok":false,"error":{"code":"unsafe_version_root"}}'
+  exit 2
 fi
-mkdir -p "$VERSION_ROOT" "$DATA_ROOT" "$CONFIG_ROOT" "$RUNTIME_ROOT" "$INSTALL_ROOT/backups"
+mkdir -p "$VERSIONS_ROOT" "$DATA_ROOT" "$CONFIG_ROOT" "$RUNTIME_ROOT" "$INSTALL_ROOT/backups"
+STAGE="$(mktemp -d "$VERSIONS_ROOT/.install.XXXXXX")"
+INCOMING="$STAGE/incoming"
+mkdir "$INCOMING"
+COMMITTED=0
+ACTIVATING=0
+HAD_VERSION=0
+ENTRY_POINTS=(visual-director uninstall.sh install.json config/install-history.json current-root)
+
+finish_install() {
+  local result=$? failed=0 file
+  trap - EXIT INT TERM HUP
+  if [[ "$ACTIVATING" == 1 && "$COMMITTED" == 0 ]]; then
+    # If the first rename itself failed, the original is still in place.
+    if [[ -d "$STAGE/previous" || "$HAD_VERSION" == 0 ]]; then
+      if [[ ! -d "$INCOMING" && -d "$VERSION_ROOT" ]]; then
+        mv "$VERSION_ROOT" "$INCOMING" || failed=1
+      fi
+      if [[ -d "$STAGE/previous" ]]; then
+        if [[ -e "$VERSION_ROOT" ]] || ! mv "$STAGE/previous" "$VERSION_ROOT"; then
+          failed=1
+        fi
+      fi
+      for file in "${ENTRY_POINTS[@]}"; do
+        if [[ -f "$STAGE/saved/$file" ]]; then
+          mv -f "$STAGE/saved/$file" "$INSTALL_ROOT/$file" || failed=1
+        else
+          rm -f "$INSTALL_ROOT/$file" || failed=1
+        fi
+      done
+    fi
+  fi
+  if [[ "$failed" == 1 ]]; then
+    printf 'Could not complete rollback. Retained installation files: %s\n' "$STAGE" >&2
+    exit 2
+  fi
+  rm -rf "$STAGE" || printf 'Could not clean up staging directory: %s\n' "$STAGE" >&2
+  exit "$result"
+}
+trap finish_install EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 (
   cd "$SOURCE_ROOT"
@@ -91,7 +136,36 @@ mkdir -p "$VERSION_ROOT" "$DATA_ROOT" "$CONFIG_ROOT" "$RUNTIME_ROOT" "$INSTALL_R
     --exclude='apps/api/.venv' --exclude='apps/api/data' --exclude='apps/web/node_modules' \
     --exclude='apps/web/.next' --exclude='.env' --exclude='.env.local' --exclude='__pycache__' --exclude='*.pyc' --exclude='*.log' \
     .
-) | tar -xf - -C "$VERSION_ROOT"
+) | tar -xf - -C "$INCOMING"
+
+[[ -f "$INCOMING/apps/web/dist/index.html" && -s "$INCOMING/apps/web/dist/index.html" ]] || {
+  printf '%s\n' '{"ok":false,"error":{"code":"prebuilt_workbench_missing","message":"Release package is incomplete: prebuilt workbench is missing."}}'
+  exit 2
+}
+for file in scripts/persistent-launcher.sh scripts/uninstall.sh scripts/visual-director.sh scripts/sync-workbuddy-skill.py; do
+  if [[ ! -f "$INCOMING/$file" || ! -s "$INCOMING/$file" ]]; then
+    printf '%s\n' '{"ok":false,"error":{"code":"installer_file_missing"}}'
+    exit 2
+  fi
+done
+
+if [[ ! -f "$INCOMING/skills/wechat-visual-director/SKILL.md" || ! -s "$INCOMING/skills/wechat-visual-director/SKILL.md" ]]; then
+  printf '%s\n' '{"ok":false,"error":{"code":"skill_file_missing"}}'
+  exit 2
+fi
+if [[ -f "$INCOMING/release-manifest.json" || -x "$INCOMING/runtime/python/bin/python3" ]]; then
+  if [[ ! -x "$INCOMING/runtime/python/bin/python3" ]] ||
+     ! "$INCOMING/runtime/python/bin/python3" -B -c 'import fastapi, PIL, uvicorn, visual_director.cli, visual_director.service_host, yaml'; then
+    printf '%s\n' '{"ok":false,"error":{"code":"bundled_runtime_invalid","message":"The bundled Python runtime is incomplete."}}'
+    exit 2
+  fi
+  for file in apps/api/pyproject.toml scripts/check-upgrade-data.py; do
+    if [[ ! -f "$INCOMING/$file" || ! -s "$INCOMING/$file" ]]; then
+      printf '%s\n' '{"ok":false,"error":{"code":"installer_file_missing"}}'
+      exit 2
+    fi
+  done
+fi
 
 MIGRATED_DB=false
 MIGRATED_IMAGES=false
@@ -113,11 +187,27 @@ if [[ "$MIGRATE_LEGACY_DATA" -eq 1 && ! -f "$CONFIG_FILE" && -f "$SOURCE_ROOT/.e
   cp "$SOURCE_ROOT/.env.local" "$CONFIG_FILE"
   MIGRATED_CONFIG=true
 elif [[ ! -f "$CONFIG_FILE" ]]; then
-  cp "$VERSION_ROOT/.env.example" "$CONFIG_FILE"
+  cp "$INCOMING/.env.example" "$CONFIG_FILE"
 fi
 
+# Editable venv installs and host registration require the final absolute path.
+# Keep the previous tree until those steps and all launcher writes succeed.
+mkdir -p "$STAGE/saved/config"
+for file in "${ENTRY_POINTS[@]}"; do
+  if [[ -L "$INSTALL_ROOT/$file" || ( -e "$INSTALL_ROOT/$file" && ! -f "$INSTALL_ROOT/$file" ) ]]; then
+    printf '%s\n' '{"ok":false,"error":{"code":"unsafe_install_entry"}}'
+    exit 2
+  fi
+  if [[ -f "$INSTALL_ROOT/$file" ]]; then
+    cp -p "$INSTALL_ROOT/$file" "$STAGE/saved/$file"
+  fi
+done
+if [[ -d "$VERSION_ROOT" ]]; then HAD_VERSION=1; fi
+ACTIVATING=1
+if [[ "$HAD_VERSION" == 1 ]]; then mv "$VERSION_ROOT" "$STAGE/previous"; fi
+mv "$INCOMING" "$VERSION_ROOT"
+
 API_DIR="$VERSION_ROOT/apps/api"
-WEB_DIR="$VERSION_ROOT/apps/web"
 BUNDLED_PYTHON="$VERSION_ROOT/runtime/python/bin/python3"
 VENV_PYTHON="$API_DIR/.venv/bin/python"
 RUNTIME_MODE="unresolved"
@@ -147,13 +237,10 @@ else
   RUNTIME_MODE="dependencies_skipped"
 fi
 
-[[ -f "$WEB_DIR/dist/index.html" ]] || {
-  printf '%s\n' '{"ok":false,"error":{"code":"prebuilt_workbench_missing","message":"Release package is incomplete: prebuilt workbench is missing. Normal installation never invokes npm or pnpm."}}'
-  exit 2
-}
-
-SKILL_SOURCE="$VERSION_ROOT/skills/wechat-visual-director"
-[[ -f "$SKILL_SOURCE/SKILL.md" ]] || { printf '%s\n' '{"ok":false,"error":{"code":"skill_file_missing"}}'; exit 2; }
+cp "$VERSION_ROOT/scripts/persistent-launcher.sh" "$INSTALL_ROOT/visual-director"
+cp "$VERSION_ROOT/scripts/uninstall.sh" "$INSTALL_ROOT/uninstall.sh"
+chmod +x "$INSTALL_ROOT/visual-director" "$INSTALL_ROOT/uninstall.sh" "$VERSION_ROOT/scripts/visual-director.sh"
+PYTHON_VERSION="$("$ACTIVE_PYTHON" -c 'import platform; print(platform.python_version())')"
 HOST_REGISTRATION="$("$ACTIVE_PYTHON" "$VERSION_ROOT/scripts/sync-workbuddy-skill.py" --register "$HOST_HOME" "$INSTALL_ROOT" "$VERSION")" || {
   if [[ -z "$HOST_REGISTRATION" ]]; then
     HOST_REGISTRATION='{"ok":false,"error":{"code":"host_skill_registration_failed"}}'
@@ -162,9 +249,6 @@ HOST_REGISTRATION="$("$ACTIVE_PYTHON" "$VERSION_ROOT/scripts/sync-workbuddy-skil
   exit 2
 }
 export HOST_REGISTRATION
-cp "$VERSION_ROOT/scripts/persistent-launcher.sh" "$INSTALL_ROOT/visual-director"
-cp "$VERSION_ROOT/scripts/uninstall.sh" "$INSTALL_ROOT/uninstall.sh"
-chmod +x "$INSTALL_ROOT/visual-director" "$INSTALL_ROOT/uninstall.sh" "$VERSION_ROOT/scripts/visual-director.sh"
 
 INSTALLED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 "$ACTIVE_PYTHON" - "$MANIFEST" "$HISTORY" "$VERSION" "$PREVIOUS_VERSION" "$INSTALL_ROOT" "$VERSION_ROOT" "$DATA_ROOT" "$CONFIG_FILE" "$RUNTIME_ROOT" "$INSTALLED_AT" "$HOST_HOME" "$RUNTIME_MODE" <<'PY'
@@ -217,7 +301,6 @@ except OSError:
     sys.exit(2)
 PY
 
-PYTHON_VERSION="$("$ACTIVE_PYTHON" -c 'import platform; print(platform.python_version())')"
 "$ACTIVE_PYTHON" - "$VERSION" "$PREVIOUS_VERSION" "$INSTALL_ROOT" "$VERSION_ROOT" "$DATA_ROOT" "$CONFIG_FILE" "$RUNTIME_ROOT" "$HOST_HOME" "$RUNTIME_MODE" "$PYTHON_VERSION" "$DEPENDENCIES_INSTALLED" "$MIGRATED_DB" "$MIGRATED_IMAGES" "$MIGRATED_PUBLICATION" "$MIGRATED_CONFIG" "$MIGRATE_LEGACY_DATA" <<'PY'
 import json, os, sys
 (
@@ -265,3 +348,4 @@ payload = {
 }
 print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 PY
+COMMITTED=1

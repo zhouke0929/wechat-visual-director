@@ -82,11 +82,12 @@ valid = (
 raise SystemExit(0 if valid else 2)
 PY
 
-BOOTSTRAP_ARGS=()
+# System Bash 3.2 treats an empty array as unset under nounset.
+BOOTSTRAP_ARGS=("$BOOTSTRAP")
 if [[ -n "$INSTALL_ROOT" ]]; then BOOTSTRAP_ARGS+=(--install-root "$INSTALL_ROOT"); fi
 if [[ -n "$HOST_HOME" ]]; then BOOTSTRAP_ARGS+=(--host-home "$HOST_HOME"); fi
 set +e
-bash "$BOOTSTRAP" "${BOOTSTRAP_ARGS[@]}" > "$DOWNLOAD_ROOT/bootstrap.json"
+bash "${BOOTSTRAP_ARGS[@]}" > "$DOWNLOAD_ROOT/bootstrap.json"
 BOOTSTRAP_EXIT=$?
 set -e
 if [[ "$BOOTSTRAP_EXIT" -ne 0 ]]; then
