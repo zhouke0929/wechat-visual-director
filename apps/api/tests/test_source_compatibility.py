@@ -14,12 +14,13 @@ from visual_director.parser import parse_markdown
 from visual_director.renderer import render_preview
 
 
-@pytest.mark.parametrize("legacy", [True, False], ids=["v1_1_snapshot", "explicit_empty_roles"])
-def test_reopen_switch_edit_freeze_and_continue_keep_task_semantics(tmp_path, legacy):
+@pytest.mark.parametrize("version", [None, 2, 3], ids=["v1_1_snapshot", "v1_2_snapshot", "explicit_empty_roles"])
+def test_reopen_switch_edit_freeze_and_continue_keep_task_semantics(tmp_path, version):
+    legacy = version is None
     markdown = (
         "# 信号记录\n\n写这篇的时候，我还顺手试了一遍回复的两种状态，想看看读数究竟会不会随之改变。"
         "\n\n✅ 已确认\n❌ 已确认\n\n## 请选择入口\n\n- [报名](https://example.org/enroll)\n- [取消](https://example.org/cancel)"
-        "\n\n这一段是之后由编辑修改的记录。"
+        "\n\n1. 检查\n\n2. 发布\n\n这一段是之后由编辑修改的记录。"
     )
     brief = {"schema_version": "editorial_brief.v0.1", "facts_locked": True,
              "article": {"article_type": "viewpoint_trend", "audience": ["编辑"], "reader_task": "理解试验", "narrative": "原样阅读记录"},
@@ -39,20 +40,23 @@ def test_reopen_switch_edit_freeze_and_continue_keep_task_semantics(tmp_path, le
         cover = client.post(f"{url}/preflight/findings/missing_cover/replace-asset", data={"expected_task_version": task["version"]},
                             files={"image_file": ("cover.png", image.getvalue(), "image/png")})
         assert cover.status_code == 200
-        version = cover.json()["task"]["version"]
-        if legacy:
-            # Seed a v1.1 task with neither of the fields introduced after release.
+        task_version = cover.json()["task"]["version"]
+        if version != 3:
             summary = repo.get_task(tid)["input_summary"]
-            del summary["source_parser_version"]
+            if legacy:
+                del summary["source_parser_version"]
+            else:
+                summary["source_parser_version"] = version
             with repo.connection:
                 repo.connection.execute("UPDATE tasks SET input_summary_json=? WHERE id=?", (json.dumps(summary), tid))
+        if legacy:
             article = parse_markdown(markdown, legacy_semantics=True)
             plan = compile_editorial_brief(article, brief, 5)
             plan.pop("basic_roles")
             plan = apply_visual_system(plan, "light_reading")
-            repo.save_first_plan(tid, version, plan, render_preview(article, plan, brand_profile=app.state.brand_profile))
+            repo.save_first_plan(tid, task_version, plan, render_preview(article, plan, brand_profile=app.state.brand_profile))
         else:
-            response = client.post(f"{url}/generate-plans", json={"planner": "host_agent", "mode": "start", "expected_task_version": version,
+            response = client.post(f"{url}/generate-plans", json={"planner": "host_agent", "mode": "start", "expected_task_version": task_version,
                                                                    "editorial_brief": brief})
             assert response.status_code == 202, response.text
         pid = client.get(url).json()["task"]["selected_plan_id"]
@@ -63,7 +67,8 @@ def test_reopen_switch_edit_freeze_and_continue_keep_task_semantics(tmp_path, le
             context = client.get(f"{url}/editorial-brief/context").json()["context"]["planner_input"]["article"]["blocks"]
             doc = BeautifulSoup(client.get(editor["preview_url"]).text, "html.parser")
             assert ("basic_roles" not in snapshot) if legacy else snapshot["basic_roles"] == {}
-            assert repo.get_task(tid)["input_summary"].get("source_parser_version") == (None if legacy else 2)
+            assert repo.get_task(tid)["input_summary"].get("source_parser_version") == version
+            assert editor["blocks"][-1]["block_id"] == ("block-007" if version == 3 else "block-008")
             assert [(b["block_id"], b["content"]) for b in context] == [(b["block_id"], b["content"]) for b in editor["blocks"]]
             assert context[2]["content"] == (["已确认", "已确认"] if legacy else ["✅ 已确认", "❌ 已确认"])
             assert context[4]["type"] == ("reference_list" if legacy else "unordered_list")
@@ -78,7 +83,7 @@ def test_reopen_switch_edit_freeze_and_continue_keep_task_semantics(tmp_path, le
         editor, _ = assert_state()
         def edit(text):
             revision = client.get(f"{url}/content-editor").json()["revision"]
-            result = client.patch(f"{url}/content-editor", json={"expected_revision": revision, "target": "block", "block_id": "block-006", "content": text})
+            result = client.patch(f"{url}/content-editor", json={"expected_revision": revision, "target": "block", "block_id": editor["blocks"][-1]["block_id"], "content": text})
             assert result.status_code == 200, result.text
             assert result.json()["blocks"][-1]["content"] == text
         edit("这是第一次校对后的记录。")

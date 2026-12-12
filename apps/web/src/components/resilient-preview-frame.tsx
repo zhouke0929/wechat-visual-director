@@ -10,14 +10,12 @@ import type {
   EditableContentValue,
 } from "@/lib/types";
 
-type Props = {
+type Props = EditorCallbacks & {
   contentRevision?: number;
   editable?: boolean;
   editorDocument?: ContentEditorDocument | null;
   flushEditsRef?: RefObject<(() => Promise<void>) | null>;
-  onEditingChange?: (editing: boolean) => void;
-  onSave?: (target: PreviewEditTarget, content: EditableContentValue) => Promise<void>;
-  onSaveStateChange?: (state: InlineSaveState, message?: string) => void;
+  onProofLoaded?: (bodyHash: string | null, conflict: boolean) => void;
   src: string;
   title: string;
 };
@@ -38,9 +36,16 @@ type EditableGroup = {
 type EditableSurface = "box" | "inline";
 
 type EditorCallbacks = {
+  onDraft?: (target: PreviewEditTarget, content: EditableContentValue) => () => void;
   onEditingChange?: (editing: boolean) => void;
   onSave?: (target: PreviewEditTarget, content: EditableContentValue) => Promise<void>;
   onSaveStateChange?: (state: InlineSaveState, message?: string) => void;
+};
+
+type InlineEdit = {
+  group: EditableGroup;
+  value: EditableContentValue;
+  acknowledge?: () => void;
 };
 
 function withRetryToken(src: string, retry: number): string {
@@ -61,6 +66,10 @@ function previewHash(src: string): string {
 const PROOF_FONT_SCALE = PREVIEW_PROFILES.proof.font_scale;
 const inlineEditorCleanups = new WeakMap<Document, () => void>();
 const inlineEditorFlushers = new WeakMap<Document, () => Promise<void>>();
+// Text-only saves replace the iframe body in place, so location.pathname alone
+// may describe an older proof. A cross-window refresh must not bind an old DOM
+// to the new editor revision while navigation is still in progress.
+const proofUrls = new WeakMap<Document, URL>();
 
 function normalizedText(value: string): string {
   return value.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
@@ -76,14 +85,11 @@ function renderedText(value: string): string {
   );
 }
 
-function elementDepth(element: Element, root: Element): number {
-  let depth = 0;
-  let current: Element | null = element;
-  while (current && current !== root) {
-    depth += 1;
-    current = current.parentElement;
+function overlapsField(node: Node, used: Set<HTMLElement>): boolean {
+  for (const field of used) {
+    if (node.contains(field) || field.contains(node)) return true;
   }
-  return depth;
+  return false;
 }
 
 const INLINE_EDITABLE_TAGS = new Set([
@@ -115,18 +121,23 @@ function createInlineFragment(parent: HTMLElement): HTMLElement {
   return wrapper;
 }
 
-function wrapMatchingInlineRun(root: HTMLElement, value: string): HTMLElement | null {
+function wrapMatchingInlineRun(
+  root: HTMLElement, value: string, used: Set<HTMLElement>, before?: HTMLElement,
+): HTMLElement | null {
   const expected = renderedText(value);
   if (!expected) return null;
   const parents = [root, ...Array.from(root.querySelectorAll<HTMLElement>("*"))]
-    .filter((element) => !element.closest("[data-theme-static]"))
-    .sort((left, right) => elementDepth(right, root) - elementDepth(left, root));
+    .filter((element) => !element.closest("[data-theme-static]"));
 
   for (const parent of parents) {
     const children = Array.from(parent.childNodes);
     for (const child of children) {
-      if (child.nodeType !== 3) continue;
+      if (child.nodeType !== 3 || overlapsField(child, used)) continue;
       const text = child.textContent ?? "";
+      // A fixed prefix may leave a bare text sibling before a later, equally
+      // worded STRONG. Do not let a substring of a longer label win this tie.
+      if (before && (normalizedText(text) !== expected
+        || !(child.compareDocumentPosition(before) & Node.DOCUMENT_POSITION_FOLLOWING))) continue;
       const needle = [value, expected].find((candidate) => candidate && text.includes(candidate));
       if (!needle) continue;
       const start = text.indexOf(needle);
@@ -137,12 +148,13 @@ function wrapMatchingInlineRun(root: HTMLElement, value: string): HTMLElement | 
       wrapper.appendChild(matched);
       return wrapper;
     }
+    if (before) continue;
     for (let start = 0; start < children.length; start += 1) {
       if (!isInlineEditableNode(children[start])) continue;
       let combined = "";
       for (let end = start; end < children.length; end += 1) {
         const node = children[end];
-        if (!isInlineEditableNode(node)) break;
+        if (!isInlineEditableNode(node) || overlapsField(node, used)) break;
         combined += node.nodeName === "BR" ? "\n" : (node.textContent ?? "");
         const normalized = normalizedText(combined);
         if (normalized === expected) {
@@ -163,13 +175,20 @@ function findTextElement(root: HTMLElement, value: string, used: Set<HTMLElement
   if (!expected) return null;
   const allowed = new Set(["P", "STRONG", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "TD", "TH", "BLOCKQUOTE", "SPAN"]);
   const candidates = [root, ...Array.from(root.querySelectorAll<HTMLElement>("p,strong,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,span"))]
-    .filter((element) => !used.has(element) && allowed.has(element.tagName))
+    .filter((element) => !overlapsField(element, used) && allowed.has(element.tagName))
     .filter((element) => !element.closest("[data-theme-static]"))
     .filter((element) => normalizedText(element.textContent ?? "") === expected
       || (value.includes("\n") && element.querySelector("br") !== null
-        && renderedText(markdownFromNode(element)) === expected))
-    .sort((left, right) => Number(right.hasAttribute("data-theme-field")) - Number(left.hasAttribute("data-theme-field")) || elementDepth(right, root) - elementDepth(left, root));
-  return candidates[0] ?? wrapMatchingInlineRun(root, value);
+        && renderedText(markdownFromNode(element)) === expected));
+  // Preserve occurrence order across siblings. Prefer a more specific child
+  // only inside the first match, never a deeper STRONG in a later occurrence.
+  const first = candidates[0];
+  if (!first) return wrapMatchingInlineRun(root, value, used);
+  if (first.tagName === "STRONG" && !value.startsWith("**")) {
+    return wrapMatchingInlineRun(root, value, used, first) ?? first;
+  }
+  const sameRun = candidates.filter(candidate => first.contains(candidate));
+  return sameRun.find(candidate => candidate.hasAttribute("data-theme-field")) ?? sameRun[sameRun.length - 1];
 }
 
 function markdownFromNode(node: Node): string {
@@ -177,26 +196,53 @@ function markdownFromNode(node: Node): string {
   if (node.nodeType !== 1) return "";
   const element = node as HTMLElement;
   if (element.tagName === "BR") return "\n";
-  const content = Array.from(element.childNodes).map(markdownFromNode).join("");
-  if (element.matches("strong,b")) return `**${content}**`;
+  const content = markdownChildren(element);
+  if (element.matches("strong,b")) {
+    // The renderer accepts inline emphasis, not a marker spanning a line break.
+    return content.replace(/[^\n]+/g, "**$&**");
+  }
   if (element.matches("em,i")) return `*${content}*`;
   if (element.matches("a[href]")) return `[${content}](${element.getAttribute("href")})`;
-  if (element.matches("div,p") && element.parentElement?.isContentEditable) return `${content}\n`;
   return content;
 }
 
-function editableValue(element: HTMLElement): string {
-  return Array.from(element.childNodes).map(markdownFromNode).join("").replace(/\r/g, "").trim();
+function markdownChildren(element: HTMLElement): string {
+  // Chromium can mix an unwrapped first line, DIV/P rows and inline BRs in
+  // one editing host. A lone BR in an empty row is just a caret placeholder.
+  const lines: string[] = [];
+  let inline: string | undefined;
+  for (const child of Array.from(element.childNodes)) {
+    if (child.nodeName === "DIV" || child.nodeName === "P") {
+      if (inline !== undefined) lines.push(inline);
+      inline = undefined;
+      lines.push(markdownFromNode(child));
+    } else if (!(child.nodeName === "BR" && child === element.lastChild
+      && element.isContentEditable && element.matches("div,p"))) {
+      inline = (inline ?? "") + markdownFromNode(child);
+    }
+  }
+  if (inline !== undefined) lines.push(inline);
+  return lines.join("\n");
+}
+
+function editableValue(element: HTMLElement, original: string): string {
+  // Discovery can bind directly to STRONG when the entire source is emphasized.
+  // Theme headings may also use STRONG, but have no source emphasis markers.
+  const content = element.matches("strong,b") && /^\*\*.+\*\*$/.test(original)
+    ? markdownFromNode(element)
+    : markdownChildren(element);
+  return content.replace(/\r/g, "").trim();
 }
 
 function groupValue(group: EditableGroup): EditableContentValue {
-  if (!group.block || typeof group.block.content === "string") return editableValue(group.elements[0]);
+  if (!group.block) return editableValue(group.elements[0], "");
+  if (typeof group.block.content === "string") return editableValue(group.elements[0], group.block.content);
   if (group.block.type === "table" && group.block.content.every(Array.isArray)) {
     const rows = group.block.content as string[][];
     let cursor = 0;
-    return rows.map((row) => row.map(() => editableValue(group.elements[cursor++])));
+    return rows.map((row) => row.map(cell => editableValue(group.elements[cursor++], cell)));
   }
-  return group.elements.map(editableValue);
+  return (group.block.content as string[]).map((value, i) => editableValue(group.elements[i], value));
 }
 
 function labelForGroup(group: EditableGroup, index: number): string {
@@ -228,7 +274,7 @@ function findIndexedEditorFields(wrapper: HTMLElement, block: ContentEditorBlock
     for (const [i, row] of Array.from(table.rows).entries()) {
       if (row.cells.length !== values[i].length) return null;
       for (const [j, cell] of Array.from(row.cells).entries()) {
-        if (normalizedText(cell.textContent ?? "") !== renderedText(values[i][j])) return null;
+        if (renderedText(markdownChildren(cell)) !== renderedText(values[i][j])) return null;
         fields.push(cell);
       }
     }
@@ -357,18 +403,20 @@ function installInlineEditor(document: Document, editorDocument: ContentEditorDo
   recordEditorContractCoverage(document, editorDocument, groups);
   const groupByElement = new Map<HTMLElement, EditableGroup>();
   const timers = new Map<string, number>();
-  const pending = new Map<string, { group: EditableGroup; value: EditableContentValue }>();
-  const saveFailures = new Map<string, { group: EditableGroup; value: EditableContentValue; message: string }>();
+  const pending = new Map<string, InlineEdit>();
+  const saveFailures = new Map<string, InlineEdit & { message: string }>();
   let sequence = Promise.resolve();
   let saving = 0;
   let focusGeneration = 0;
   let disposed = false;
+  let composing: EditableGroup | undefined;
 
   const report = (state: InlineSaveState, message?: string) => {
     if (!disposed) callbacks.onSaveStateChange?.(state, message);
   };
 
-  const runSave = (group: EditableGroup, value: EditableContentValue) => {
+  const runSave = (edit: InlineEdit) => {
+    const { group, value } = edit;
     pending.delete(group.key);
     saving += 1;
     report("saving");
@@ -376,11 +424,12 @@ function installInlineEditor(document: Document, editorDocument: ContentEditorDo
       .catch(() => undefined)
       .then(() => callbacks.onSave?.(group.target, value))
       .then(() => {
+        edit.acknowledge?.();
         saveFailures.delete(group.key);
       })
       .catch((reason: Error) => {
         const message = reason.message || "自动保存失败";
-        saveFailures.set(group.key, { group, value, message });
+        saveFailures.set(group.key, { ...edit, message });
       })
       .finally(() => {
         saving -= 1;
@@ -394,13 +443,14 @@ function installInlineEditor(document: Document, editorDocument: ContentEditorDo
 
   const scheduleSave = (group: EditableGroup) => {
     const value = groupValue(group);
-    pending.set(group.key, { group, value });
+    const edit = { group, value, acknowledge: callbacks.onDraft?.(group.target, value) };
+    pending.set(group.key, edit);
     const existing = timers.get(group.key);
     if (existing !== undefined) window.clearTimeout(existing);
     report("editing");
     timers.set(group.key, window.setTimeout(() => {
       timers.delete(group.key);
-      runSave(group, value);
+      runSave(edit);
     }, 650));
   };
 
@@ -408,11 +458,12 @@ function installInlineEditor(document: Document, editorDocument: ContentEditorDo
     const queued = Array.from(pending.values());
     timers.forEach((timer) => window.clearTimeout(timer));
     timers.clear();
-    queued.forEach(({ group, value }) => runSave(group, value));
+    queued.forEach(runSave);
     await sequence;
   };
 
   inlineEditorFlushers.set(document, async () => {
+    if (composing) throw new Error("请先完成输入法选字");
     // Let a newer in-flight value settle before retrying an older failed value.
     await sequence;
     for (const [key, edit] of saveFailures) {
@@ -458,9 +509,24 @@ function installInlineEditor(document: Document, editorDocument: ContentEditorDo
       }
     }, 0);
   };
-  const onInput = (event: Event) => {
+  const inputGroup = (event: Event) => {
     const target = (event.target as Element | null)?.closest?.("[data-workbench-inline-editor]") as HTMLElement | null;
-    const group = target ? groupByElement.get(target) : undefined;
+    return target ? groupByElement.get(target) : undefined;
+  };
+  const onCompositionStart = (event: CompositionEvent) => {
+    composing = inputGroup(event);
+    if (!composing) return;
+    window.clearTimeout(timers.get(composing.key));
+    timers.delete(composing.key);
+  };
+  const onCompositionEnd = (event: CompositionEvent) => {
+    const group = inputGroup(event);
+    composing = undefined;
+    if (group) scheduleSave(group);
+  };
+  const onInput = (event: Event) => {
+    const group = inputGroup(event);
+    if (group === composing || (event as InputEvent).isComposing) return;
     if (group) scheduleSave(group);
   };
   const onPaste = (event: ClipboardEvent) => {
@@ -474,6 +540,7 @@ function installInlineEditor(document: Document, editorDocument: ContentEditorDo
     if (target && (event.target as Element | null)?.closest?.("a")) event.preventDefault();
   };
   const onKeyDown = (event: KeyboardEvent) => {
+    if (composing || event.isComposing || event.keyCode === 229) return;
     const target = (event.target as Element | null)?.closest?.("[data-workbench-inline-editor]") as HTMLElement | null;
     if (!target) return;
     const group = groupByElement.get(target);
@@ -490,6 +557,8 @@ function installInlineEditor(document: Document, editorDocument: ContentEditorDo
   document.addEventListener("focusin", onFocusIn);
   document.addEventListener("focusout", onFocusOut);
   document.addEventListener("input", onInput);
+  document.addEventListener("compositionstart", onCompositionStart);
+  document.addEventListener("compositionend", onCompositionEnd);
   document.addEventListener("paste", onPaste);
   document.addEventListener("click", onClick);
   document.addEventListener("keydown", onKeyDown);
@@ -502,12 +571,14 @@ function installInlineEditor(document: Document, editorDocument: ContentEditorDo
     const queued = Array.from(pending.values());
     timers.forEach((timer) => window.clearTimeout(timer));
     timers.clear();
-    queued.forEach(({ group, value }) => runSave(group, value));
+    queued.forEach(runSave);
     callbacks.onEditingChange?.(false);
     disposed = true;
     document.removeEventListener("focusin", onFocusIn);
     document.removeEventListener("focusout", onFocusOut);
     document.removeEventListener("input", onInput);
+    document.removeEventListener("compositionstart", onCompositionStart);
+    document.removeEventListener("compositionend", onCompositionEnd);
     document.removeEventListener("paste", onPaste);
     document.removeEventListener("click", onClick);
     document.removeEventListener("keydown", onKeyDown);
@@ -542,6 +613,10 @@ function applyWorkbenchPreviewProfile(
     return;
   }
   if (!document?.documentElement) return;
+  const proof = proofUrls.get(document) ?? new URL(document.location.href);
+  editable = editable && !!editorDocument
+    && new URL(editorDocument.preview_url, window.location.href).pathname === proof.pathname
+    && proof.searchParams.get("expected_body_hash") === editorDocument.delivery_guard?.body_hash;
 
   let normalization = document.querySelector<HTMLStyleElement>("style[data-workbench-preview-normalization]");
   if (!normalization) {
@@ -602,7 +677,9 @@ export function ResilientPreviewFrame({
   editable = false,
   editorDocument,
   flushEditsRef,
+  onDraft,
   onEditingChange,
+  onProofLoaded,
   onSave,
   onSaveStateChange,
   src,
@@ -629,6 +706,7 @@ export function ResilientPreviewFrame({
   const callbacksRef = useRef<EditorCallbacks>({ onEditingChange, onSave, onSaveStateChange });
   editorDocumentRef.current = editorDocument;
   callbacksRef.current = {
+    onDraft,
     onEditingChange: (editing) => {
       editingRef.current = editing;
       if (!editing) captureFrameScroll();
@@ -685,8 +763,10 @@ export function ResilientPreviewFrame({
           });
           doc.body.replaceWith(body);
           doc.title = next.title;
+          proofUrls.set(doc, target);
           applyWorkbenchPreviewProfile(frame, currentMode.current, editable, editorDocumentRef.current, callbacksRef.current);
           restoreFrameScroll(frame, scroll);
+          onProofLoaded?.(target.searchParams.get("expected_body_hash"), false);
         });
       })
       .catch(() => whenIdle(() => setNavigationSrc(src)));
@@ -712,9 +792,15 @@ export function ResilientPreviewFrame({
     setFailed(false);
   }, [navigationSrc]);
 
-  useEffect(() => () => {
-    scrollCleanupRef.current?.();
-    scrollCleanupRef.current = null;
+  useLayoutEffect(() => {
+    const frame = frameRef.current;
+    return () => {
+      // An in-app navigation can unmount the iframe before its focusout timeout.
+      const doc = frame?.contentDocument;
+      if (doc) inlineEditorCleanups.get(doc)?.();
+      scrollCleanupRef.current?.();
+      scrollCleanupRef.current = null;
+    };
   }, []);
 
   useEffect(() => {
@@ -807,6 +893,12 @@ export function ResilientPreviewFrame({
     const loadVersion = loadVersionRef.current;
     let images: HTMLImageElement[];
     try {
+      const doc = frame.contentDocument;
+      if (doc && onProofLoaded) {
+        const hash = new URL(doc.location.href).searchParams.get("expected_body_hash");
+        const conflict = doc.body.hasAttribute("data-delivery-conflict");
+        onProofLoaded(conflict ? null : hash, conflict);
+      }
       images = Array.from(frame.contentDocument?.images ?? []);
     } catch {
       setLoading(false);

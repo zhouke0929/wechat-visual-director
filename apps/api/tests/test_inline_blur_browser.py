@@ -92,7 +92,7 @@ def live_page(blur_task):
                 raise
             pytest.skip("Chromium unavailable")
         try:
-            page = browser.new_page(viewport={"width": 1360, "height": 720})
+            page = browser.new_context(viewport={"width": 1360, "height": 720}).new_page()
             page.goto(f"{base}/tasks/{task_url.rsplit('/', 1)[-1]}", wait_until="networkidle")
             yield page, pw
         finally:
@@ -106,7 +106,9 @@ def test_quick_click_blank_saves_without_stale_editing_or_scroll_jump(blur_task,
     iframe = page.locator('iframe[title$="公众号移动端预览"]')
     field = iframe.content_frame.get_by_role("textbox", name="直接编辑编号列表第 3 项", exact=True)
     pw.expect(field).to_have_text(ITEMS[2])
-    field.evaluate("e => e.scrollIntoView({block:'center'})")
+    # The article enables smooth scrolling. Finish positioning before starting
+    # the probe; otherwise a busy browser samples the *setup* animation.
+    field.evaluate("e => e.scrollIntoView({block:'center', behavior:'instant'})")
     field.click()
     coordinates = iframe.evaluate(
         """frame => {
@@ -353,7 +355,7 @@ def test_delayed_source_image_does_not_reveal_article_top(blur_task, live_page, 
 
     page.route(url, delay_image)
     field = frame.get_by_role("textbox", name="直接编辑编号列表第 3 项", exact=True)
-    field.evaluate("e => e.scrollIntoView({block:'center'})")
+    field.evaluate("e => e.scrollIntoView({block:'center', behavior:'instant'})")
     field.click()
     page.evaluate(
         """() => {

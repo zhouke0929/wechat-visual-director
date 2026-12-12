@@ -13,7 +13,10 @@ from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
-from .data_recovery import DATASET_DIRECTORIES, DataRecoveryError, _copy_dataset, _sha256, inspect_dataset
+from .data_recovery import (
+    DATASET_DIRECTORIES, HISTORY_FILENAME, DataRecoveryError, _copy_dataset,
+    _read_history_candidates, _sha256, inspect_dataset,
+)
 
 
 def _same_path(first: str | Path, second: str | Path) -> bool:
@@ -21,10 +24,17 @@ def _same_path(first: str | Path, second: str | Path) -> bool:
 
 
 CONTINUITY_COLUMNS = {
-    "tasks": ("id", "title", "markdown", "normalized_markdown", "content_edits_json", "selected_plan_id", "active_publication_revision_id"),
+    "tasks": ("id", "title", "markdown", "normalized_markdown", "content_edits_json", "selected_plan_id",
+              "active_publication_revision_id", "publication_draft_metadata_json"),
+    "plans": ("id", "task_id", "artifact_id", "plan_json"),
+    "artifacts": ("id", "task_id", "plan_id", "html"),
     "image_slot_states": ("id", "task_id", "plan_id", "image_slot_id", "selected_candidate_id", "decision"),
+    "image_candidates": ("id", "task_id", "plan_id", "image_slot_id", "output_filename", "output_sha256"),
+    "cover_candidates": ("id", "task_id", "plan_id", "output_filename", "output_sha256"),
     "preflight_asset_replacements": ("id", "task_id", "asset_role", "block_id", "output_sha256"),
-    "publication_revisions": ("id", "task_id", "frozen_html_hash", "metadata_hash", "asset_manifest_hash", "lifecycle_status"),
+    "publication_revisions": ("id", "task_id", "frozen_html", "frozen_html_hash", "metadata_json",
+                              "metadata_hash", "asset_manifest_json", "asset_manifest_hash", "lifecycle_status"),
+    "publication_assets": ("id", "revision_id", "asset_token", "relative_filename", "output_sha256"),
 }
 
 
@@ -99,11 +109,25 @@ def probe_running_data(api_base: str) -> dict[str, Any] | None:
     raise DataRecoveryError("upgrade_running_data_unknown", "无法确认当前工作台的数据来源；请先盘点旧数据")
 
 
+def _config_digest(install: Path, target: Path, metadata: dict[str, Any]) -> str | None:
+    # A shared profile may already exist when this host is installed for the
+    # first time. Use its config, not the installer's private sample .env.
+    path = install / "config" / ".env.local"
+    if not _same_path(target, install / "data"):
+        path = target.parent / "config" / ".env.local"
+    if metadata.get("config_file") and _same_path(metadata["data_root"], target):
+        # An explicit config can live separately from a custom data directory.
+        path = Path(metadata["config_file"])
+    return _sha256(path) if path.is_file() else None
+
+
 def capture_upgrade_data(install_root: Path, *, running: dict[str, Any] | None = None,
                          candidates: tuple[Path, ...] = (), target_data_root: Path | None = None) -> dict[str, Any]:
     install_root = install_root.resolve()
     target = target_data_root.resolve() if target_data_root else install_root / "data"
     manifest = install_root / "install.json"
+    _read_history_candidates(install_root / "config" / HISTORY_FILENAME)
+    metadata: dict[str, Any] = {}
     if manifest.is_file():
         try:
             metadata = json.loads(manifest.read_text(encoding="utf-8-sig"))
@@ -146,6 +170,7 @@ def capture_upgrade_data(install_root: Path, *, running: dict[str, Any] | None =
     # Preserve the target; importing any optional source remains an explicit action.
     return {"schema_version": "upgrade_data_snapshot.v0.1", "install_root": str(install_root), "before": before,
             "target_data_root": str(target),
+            "config_digest": _config_digest(install_root, target, metadata),
             "migration_candidates": optional_sources,
             "warnings": ["optional_data_migration_available"] if optional_sources else []}
 
@@ -156,6 +181,8 @@ def verify_upgrade_data(baseline: dict[str, Any], install_root: Path) -> dict[st
     before = baseline["before"]
     target = install_root / "data"
     manifest = install_root / "install.json"
+    _read_history_candidates(install_root / "config" / HISTORY_FILENAME)
+    metadata: dict[str, Any] = {}
     if manifest.is_file():
         metadata = json.loads(manifest.read_text(encoding="utf-8-sig"))
         target = Path(metadata["data_root"])
@@ -163,6 +190,10 @@ def verify_upgrade_data(baseline: dict[str, Any], install_root: Path) -> dict[st
             os.path.abspath(Path(metadata["install_root"]) / "data")
         ):
             target = install_root / "data"
+    # On first migration a verified shared profile replaces install/data.
+    # Compare the original records against the actual new runtime, not a path.
+    if baseline.get("config_digest") and baseline["config_digest"] != _config_digest(install_root, target, metadata):
+        raise DataRecoveryError("upgrade_config_changed", "原有本地配置发生变化，请核对后再确认升级。")
     before_records = before.get("records", {})
     current = dataset_snapshot(target, baseline_columns={name: value["columns"] for name, value in before_records.items()})
     missing_tasks = sorted(set(before["task_ids"]) - set(current["task_ids"]))

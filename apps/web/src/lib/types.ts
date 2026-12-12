@@ -186,6 +186,15 @@ export type ContentEditorBlock = {
   content: EditableContentValue;
 };
 
+export type DeliveryGuard = {
+  task_id: string;
+  plan_id: string;
+  plan_revision: number;
+  content_revision: number;
+  body_hash: string;
+  cover_hash: string;
+};
+
 export type ContentEditorDocument = {
   schema_version: "content_editor_document.v0.1";
   task_id: string;
@@ -193,6 +202,7 @@ export type ContentEditorDocument = {
   revision: number;
   title: string;
   preview_url: string;
+  delivery_guard: DeliveryGuard;
   blocks: ContentEditorBlock[];
   saved_at?: string;
 };
@@ -250,6 +260,7 @@ export type PreflightReport = {
 export type TaskDetail = {
   review_path: string | null;
   task: Task;
+  delivery_guard: DeliveryGuard | null;
   progress: ProgressStep[];
   input_summary: {
     title_source: string;

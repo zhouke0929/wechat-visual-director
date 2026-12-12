@@ -12,9 +12,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import asset_cleanup
 from .visual_dna import build_visual_signature
 from .theme_history import legacy_theme_stack
 from .content_editor import empty_content_edits
+from .delivery_guard import DeliverySnapshot
+from .data_recovery import open_runtime_database
 from .preflight import blocks_draft, project_legacy_preflight, refresh_preflight_permissions
 
 
@@ -48,6 +51,10 @@ _HAS_PLAN = "EXISTS (SELECT 1 FROM plans WHERE plans.task_id = tasks.id)"
 _TASK_SELECT = f"SELECT tasks.*, {_HAS_PLAN} AS has_plan FROM tasks"
 
 
+class MetadataConflictError(VersionConflictError):
+    pass
+
+
 class PublicationLockedError(VersionConflictError):
     pass
 
@@ -69,6 +76,7 @@ def _serialized_read(method):
 class Repository:
     def __init__(self, database_path: str) -> None:
         self.database_path = database_path
+        self.connection = open_runtime_database(database_path)
         if database_path != ":memory:":
             Path(database_path).parent.mkdir(parents=True, exist_ok=True)
             self.image_asset_dir = Path(database_path).parent / "image-assets"
@@ -77,7 +85,6 @@ class Repository:
         self.publication_asset_dir = self.image_asset_dir.parent / "publication-assets"
         self.image_asset_dir.mkdir(parents=True, exist_ok=True)
         self.publication_asset_dir.mkdir(parents=True, exist_ok=True)
-        self.connection = sqlite3.connect(database_path, check_same_thread=False)
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys = ON")
         self.lock = threading.RLock()
@@ -280,6 +287,12 @@ class Repository:
               UNIQUE(revision_id, asset_token),
               UNIQUE(revision_id, asset_role, source_resource_id),
               FOREIGN KEY(revision_id) REFERENCES publication_revisions(id)
+            );
+            CREATE TABLE IF NOT EXISTS pending_asset_cleanup (
+              revision_id TEXT NOT NULL,
+              filename TEXT NOT NULL,
+              sha256 TEXT,
+              PRIMARY KEY (revision_id, filename)
             );
             CREATE TABLE IF NOT EXISTS draft_slots (
               id TEXT PRIMARY KEY,
@@ -589,6 +602,11 @@ class Repository:
             "total": total,
         }
 
+    def retry_asset_cleanup(self) -> list[str]:
+        with self.lock, self.connection:
+            self.connection.execute("BEGIN IMMEDIATE")
+            return asset_cleanup.retry(self.connection, self.image_asset_dir, self.publication_asset_dir)
+
     def delete_tasks(self, task_ids: list[str]) -> dict[str, Any]:
         """Delete local task records and their generated assets as one database operation."""
         normalized_ids = list(dict.fromkeys(task_id.strip() for task_id in task_ids if task_id.strip()))
@@ -596,7 +614,8 @@ class Repository:
             raise ValueError("请至少选择一个历史任务")
 
         placeholders = ",".join("?" for _ in normalized_ids)
-        with self.lock:
+        with self.lock, self.connection:
+            self.connection.execute("BEGIN IMMEDIATE")
             existing_rows = self.connection.execute(
                 f"SELECT id FROM tasks WHERE id IN ({placeholders})",
                 normalized_ids,
@@ -631,20 +650,7 @@ class Repository:
             ).fetchall()
             operation_ids = [str(row["id"]) for row in operation_rows]
 
-            asset_filenames: set[str] = set()
-            for row in self.connection.execute(
-                f"SELECT output_filename, raw_output_filename FROM image_candidates WHERE task_id IN ({task_placeholders})",
-                existing_ids,
-            ).fetchall():
-                asset_filenames.add(Path(str(row["output_filename"])).name)
-                if row["raw_output_filename"]:
-                    asset_filenames.add(Path(str(row["raw_output_filename"])).name)
-            for table in ("cover_candidates", "preflight_asset_replacements"):
-                rows = self.connection.execute(
-                    f"SELECT output_filename FROM {table} WHERE task_id IN ({task_placeholders})",
-                    existing_ids,
-                ).fetchall()
-                asset_filenames.update(Path(str(row["output_filename"])).name for row in rows)
+            asset_cleanup.queue_tasks(self.connection, existing_ids)
 
             try:
                 if operation_ids:
@@ -701,29 +707,10 @@ class Repository:
                 self.connection.rollback()
                 raise
 
-        cleanup_warnings: list[str] = []
-        for filename in asset_filenames:
-            try:
-                (self.image_asset_dir / filename).unlink(missing_ok=True)
-            except OSError:
-                cleanup_warnings.append(filename)
-        publication_root = self.publication_asset_dir.resolve()
-        for revision_id in revision_ids:
-            revision_dir = (self.publication_asset_dir / revision_id).resolve()
-            if revision_dir.parent != publication_root:
-                cleanup_warnings.append(revision_id)
-                continue
-            try:
-                shutil.rmtree(revision_dir, ignore_errors=False)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                cleanup_warnings.append(revision_id)
-
         return {
             "deleted_task_ids": existing_ids,
             "missing_task_ids": missing_ids,
-            "asset_cleanup_warnings": cleanup_warnings,
+            "asset_cleanup_warnings": self.retry_asset_cleanup(),
         }
 
     @_serialized_read
@@ -739,8 +726,8 @@ class Repository:
         task_id: str,
         metadata: dict[str, Any],
         operator_id: str,
+        expected_metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        self.assert_task_editable(task_id)
         normalized = {
             "author": str(metadata.get("author") or ""),
             "digest": str(metadata.get("digest") or ""),
@@ -748,7 +735,13 @@ class Repository:
             "show_cover_pic": bool(metadata.get("show_cover_pic", True)),
         }
         now = utc_now()
-        with self.lock:
+        with self.lock, self.connection:
+            self.connection.execute("BEGIN IMMEDIATE")
+            current = self._editable_task(task_id)["publication_draft_metadata"]
+            # A lost acknowledgement may have already applied this exact edit.
+            # No stale browser should replace another tab's fields in the process.
+            if expected_metadata is not None and current != expected_metadata and current != normalized:
+                raise MetadataConflictError("发布信息已在其他窗口修改，请查看新版后再保存。")
             self.connection.execute(
                 "UPDATE tasks SET publication_draft_metadata_json = ?, updated_at = ? WHERE id = ?",
                 (json.dumps(normalized, ensure_ascii=False), now, task_id),
@@ -759,7 +752,6 @@ class Repository:
                 {"operator_id": operator_id, "metadata": normalized},
                 now,
             )
-            self.connection.commit()
         return {"metadata": normalized, "saved_at": now}
 
     def acknowledge_preflight_finding(
@@ -918,13 +910,19 @@ class Repository:
         )
         refresh_preflight_permissions(report)
         try:
-            with self.lock:
+            with self.lock, self.connection:
+                self.connection.execute("BEGIN IMMEDIATE")
+                self.assert_task_editable(task_id)
                 previous = self.connection.execute(
-                    "SELECT output_filename FROM preflight_asset_replacements WHERE task_id = ? AND asset_key = ?",
+                    "SELECT output_filename, output_sha256 FROM preflight_asset_replacements WHERE task_id = ? AND asset_key = ?",
                     (task_id, asset_key),
                 ).fetchone()
                 if previous:
                     previous_filename = str(previous["output_filename"])
+                    self.connection.execute(
+                        "INSERT OR IGNORE INTO pending_asset_cleanup VALUES ('', ?, ?)",
+                        (previous_filename, previous["output_sha256"]),
+                    )
                 self.connection.execute(
                     "DELETE FROM preflight_asset_replacements WHERE task_id = ? AND asset_key = ?",
                     (task_id, asset_key),
@@ -973,16 +971,11 @@ class Repository:
                     },
                     now,
                 )
-                self.connection.commit()
         except Exception:
-            with self.lock:
-                self.connection.rollback()
             target.unlink(missing_ok=True)
             raise
         if previous_filename:
-            old_filename = Path(previous_filename).name
-            if old_filename != filename:
-                (self.image_asset_dir / old_filename).unlink(missing_ok=True)
+            self.retry_asset_cleanup()
         return self.get_task(task_id)
 
     @_serialized_read
@@ -1796,7 +1789,9 @@ class Repository:
         selected_candidate_id = candidate_id if auto_select else state["selected_candidate_id"]
         decision = "replaced" if auto_select else state["decision"]
         try:
-            with self.lock:
+            with self.lock, self.connection:
+                self.connection.execute("BEGIN IMMEDIATE")
+                self._check_image_write(task_id, plan_id, image_slot_id, expected_image_revision)
                 self.connection.execute(
                     """INSERT INTO image_candidates
                     (id, task_id, plan_id, image_slot_id, candidate_index, provider, model,
@@ -1848,12 +1843,17 @@ class Repository:
                     },
                     now,
                 )
-                self.connection.commit()
         except Exception:
             target.unlink(missing_ok=True)
             raw_target.unlink(missing_ok=True)
             raise
         return self.get_image_slot_state(task_id, plan_id, image_slot_id)
+
+    def _check_image_write(self, task_id: str, plan_id: str, slot_id: str, expected_revision: int) -> None:
+        # Uploads can start before another worker changes a selection or freezes.
+        self.assert_task_editable(task_id)
+        if self.get_image_slot_state(task_id, plan_id, slot_id)["image_revision"] != expected_revision:
+            raise VersionConflictError("图片槽已被更新，请刷新后重试")
 
     def mark_image_slot_failed(
         self,
@@ -1873,7 +1873,9 @@ class Repository:
             "message": str(error.get("message") or "图片生成失败"),
             "retryable": bool(error.get("retryable")),
         }
-        with self.lock:
+        with self.lock, self.connection:
+            self.connection.execute("BEGIN IMMEDIATE")
+            self._check_image_write(task_id, plan_id, image_slot_id, expected_image_revision)
             self.connection.execute(
                 """UPDATE image_slot_states
                 SET status = 'failed', image_revision = image_revision + 1,
@@ -1892,7 +1894,6 @@ class Repository:
                 },
                 now,
             )
-            self.connection.commit()
         return self.get_image_slot_state(task_id, plan_id, image_slot_id)
 
     def decide_image_slot(
@@ -1916,7 +1917,9 @@ class Repository:
                 raise NotFoundError("图片候选不存在")
         now = utc_now()
         selected = candidate_id if decision == "accepted" else None
-        with self.lock:
+        with self.lock, self.connection:
+            self.connection.execute("BEGIN IMMEDIATE")
+            self._check_image_write(task_id, plan_id, image_slot_id, expected_image_revision)
             if decision == "accepted":
                 self.connection.execute(
                     """UPDATE image_candidates SET human_decision = 'rejected', updated_at = ?
@@ -1945,7 +1948,6 @@ class Repository:
                 },
                 now,
             )
-            self.connection.commit()
         return self.get_image_slot_state(task_id, plan_id, image_slot_id)
 
     @_serialized_read
@@ -1994,6 +1996,29 @@ class Repository:
             raise VersionConflictError("存在未完成的草稿操作，请先确认操作结果")
         return task
 
+    @_serialized_read
+    def delivery_snapshot(self, task_id: str) -> DeliverySnapshot:
+        """Group all version reads, including when a second server shares the DB.
+
+        A caller holding BEGIN IMMEDIATE must keep its lock through commit.
+        Never borrow a connection context manager that could commit that caller.
+        """
+        own_read = not self.connection.in_transaction
+        if own_read:
+            self.connection.execute("BEGIN")
+        try:
+            task = self.get_task(task_id)
+            plan_id = task["selected_plan_id"]
+            return DeliverySnapshot(
+                task,
+                self.get_plan(task_id, plan_id) if plan_id else None,
+                self.list_preflight_asset_replacements(task_id),
+                self.list_image_slot_states(task_id, plan_id) if plan_id else [],
+            )
+        finally:
+            if own_read:
+                self.connection.rollback()
+
     def save_content_edit_and_refresh_previews(
         self,
         *,
@@ -2004,11 +2029,16 @@ class Repository:
         content: Any,
         rendered_plans: list[tuple[str, dict[str, Any], str]],
         operator_id: str,
+        expected_body_hash: str | None = None,
     ) -> dict[str, Any]:
         now = utc_now()
         with self.lock, self.connection:
             self.connection.execute("BEGIN IMMEDIATE")
             self.assert_task_editable(task_id)
+            if expected_body_hash is not None and (
+                self.delivery_snapshot(task_id).guard or {}
+            ).get("body_hash") != expected_body_hash:
+                raise VersionConflictError("正文、主题或图片已在其他位置更新，请查看新版后再编辑。")
             row = self.connection.execute(
                 "SELECT title, content_edits_json FROM tasks WHERE id = ?",
                 (task_id,),
@@ -2073,7 +2103,8 @@ class Repository:
                 },
                 now,
             )
-        return {"content_edits": edits, "plans": refreshed, "saved_at": now}
+            saved = self.delivery_snapshot(task_id)
+        return {"content_edits": edits, "plans": refreshed, "saved_at": now, "snapshot": saved}
 
     def _idempotent_resource(
         self,
@@ -2230,8 +2261,9 @@ class Repository:
         request_hash: str,
         revision: dict[str, Any],
         assets: list[dict[str, Any]],
+        expected_commit_key: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        replay = self._idempotent_resource(
+        replay = self.get_idempotent_resource(
             scope="freeze",
             idempotency_key=idempotency_key,
             request_hash=request_hash,
@@ -2254,6 +2286,14 @@ class Repository:
             now = utc_now()
             with self.lock, self.connection:
                 self.connection.execute("BEGIN IMMEDIATE")
+                replay = self._idempotent_resource(
+                    scope="freeze", idempotency_key=idempotency_key, request_hash=request_hash,
+                )
+                if replay:
+                    shutil.rmtree(temp_dir, ignore_errors=True)
+                    return self.get_publication_revision(replay[1]), self.get_task(task_id)
+                if expected_commit_key is not None and self.delivery_snapshot(task_id).commit_key != expected_commit_key:
+                    raise VersionConflictError("稿件或交付信息已在其他位置更新，请查看新版后再保存。")
                 task = self.get_task(task_id)
                 if task["version"] != expected_task_version:
                     raise VersionConflictError("任务已被更新，请刷新后重试")
@@ -2370,6 +2410,7 @@ class Repository:
             raise
         return self.get_publication_revision(revision_id), self.get_task(task_id)
 
+    @_serialized_read
     def suggested_draft_slot(self, task_id: str) -> str:
         rows = self.connection.execute(
             "SELECT slot_key, successful_media_id FROM draft_slots WHERE task_id = ?",
@@ -2383,6 +2424,7 @@ class Repository:
             index += 1
         return f"draft-{index}"
 
+    @_serialized_read
     def has_blocking_draft_operation(self, task_id: str) -> str | None:
         row = self.connection.execute(
             """SELECT status FROM draft_operations
@@ -2680,6 +2722,14 @@ class Repository:
             self.connection.commit()
         return self.get_draft_operation(operation_id), self.get_task(task_id)
 
+    @_serialized_read
+    def running_wechat_drafts(self) -> list[tuple[str, str]]:
+        return [
+            (row["task_id"], row["id"]) for row in self.connection.execute(
+                "SELECT task_id, id FROM draft_operations WHERE provider = 'wechat_api' AND status = 'running'"
+            )
+        ]
+
     def begin_wechat_draft_operation(
         self,
         *,
@@ -2690,7 +2740,7 @@ class Repository:
         request_hash: str,
         confirmed_by: str,
     ) -> tuple[dict[str, Any], dict[str, Any], bool]:
-        replay = self._idempotent_resource(
+        replay = self.get_idempotent_resource(
             scope="create_wechat_draft",
             idempotency_key=idempotency_key,
             request_hash=request_hash,
@@ -2751,7 +2801,7 @@ class Repository:
             "confirmed_by": confirmed_by,
             "confirmed_at": now,
         }
-        with self.lock:
+        with self.lock, self.connection:
             if slot_row is None:
                 self.connection.execute(
                     "INSERT INTO draft_slots (id, task_id, slot_key, successful_media_id, created_at) VALUES (?, ?, ?, NULL, ?)",
@@ -2793,7 +2843,8 @@ class Repository:
                         sequence_no,
                         status,
                         revision["frozen_html_hash"],
-                        json.dumps({"provider": "wechat_api"}, ensure_ascii=False) if status == "succeeded" else None,
+                        json.dumps({"provider": "wechat_api"} if status == "succeeded" else
+                                   {"phase": "prepared", "operation_version": 1}),
                         now,
                         now,
                     ),
@@ -2824,42 +2875,64 @@ class Repository:
             self.connection.commit()
         return self.get_draft_operation(operation_id), self.get_task(task_id), False
 
+    def checkpoint_wechat_draft(
+        self, operation_id: str, expected_operation_version: int, *, media_id: str | None = None,
+    ) -> None:
+        """Journal only the send boundary or a definitive receipt, never credentials or request data."""
+        checkpoint = {"phase": "sent_or_sending" if media_id is None else "received",
+                      "operation_version": expected_operation_version, "media_id": media_id}
+        with self.lock, self.connection:
+            updated = self.connection.execute(
+                """UPDATE draft_operation_steps SET output_json = ?, updated_at = ?
+                WHERE operation_id = ? AND step_key = 'create_draft' AND status = 'running'
+                AND EXISTS (SELECT 1 FROM draft_operations WHERE id = ? AND provider = 'wechat_api'
+                            AND status = 'running' AND version = ?)""",
+                (json.dumps(checkpoint), utc_now(), operation_id, operation_id, expected_operation_version),
+            )
+            if updated.rowcount != 1:
+                raise VersionConflictError("草稿操作已更新，请刷新后核对草稿状态")
+
     def finish_wechat_draft_operation(
         self,
         *,
         operation_id: str,
         expected_task_version: int,
+        expected_operation_version: int,
         status: str,
         media_id: str | None,
         error: dict[str, Any] | None,
+        recovered: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         if status not in {"succeeded", "failed", "unknown"}:
             raise ValueError("不支持的微信草稿结果")
-        operation = self.get_draft_operation(operation_id)
-        if operation["provider"] != "wechat_api" or operation["status"] != "running":
-            raise VersionConflictError("草稿操作当前不能完成")
-        task = self.get_task(operation["task_id"])
-        if task["version"] != expected_task_version:
-            raise VersionConflictError("任务已被更新，请刷新后核对草稿状态")
-        revision = self.get_publication_revision(operation["revision_id"])
         now = utc_now()
         task_status = {
             "succeeded": "wechat_draft_created",
             "failed": "wechat_draft_failed",
             "unknown": "wechat_draft_unknown",
         }[status]
-        with self.lock:
-            self.connection.execute(
+        with self.lock, self.connection:
+            self.connection.execute("BEGIN IMMEDIATE")
+            operation = self.get_draft_operation(operation_id)
+            task = self.get_task(operation["task_id"])
+            if (task["version"] != expected_task_version or task["status"] != "wechat_draft_syncing"
+                    or task.get("active_publication_revision_id") != operation["revision_id"]):
+                raise VersionConflictError("任务已被更新，请刷新后核对草稿状态")
+            updated_op = self.connection.execute(
                 """UPDATE draft_operations SET status = ?, media_id = ?, last_error_json = ?,
-                version = version + 1, updated_at = ? WHERE id = ? AND status = 'running'""",
+                version = version + 1, updated_at = ?
+                WHERE id = ? AND provider = 'wechat_api' AND status = 'running' AND version = ?""",
                 (
                     status,
                     media_id,
                     json.dumps(error, ensure_ascii=False) if error else None,
                     now,
                     operation_id,
+                    expected_operation_version,
                 ),
             )
+            if updated_op.rowcount != 1:
+                raise VersionConflictError("草稿操作当前不能完成")
             self.connection.execute(
                 """UPDATE draft_operation_steps SET status = ?, output_json = ?, last_error_json = ?,
                 version = version + 1, updated_at = ?
@@ -2888,10 +2961,10 @@ class Repository:
             self._record_event_locked(
                 task["id"],
                 f"wechat_draft_{status}",
-                {"operation_id": operation_id, "revision_id": revision["id"], "media_id": media_id, "error": error},
+                {"operation_id": operation_id, "revision_id": operation["revision_id"],
+                 "media_id": media_id, "error": error, "recovered": recovered},
                 now,
             )
-            self.connection.commit()
         return self.get_draft_operation(operation_id), self.get_task(task["id"])
 
     def retry_wechat_draft_operation(
@@ -2904,7 +2977,7 @@ class Repository:
         request_hash: str,
         operator_id: str,
     ) -> tuple[dict[str, Any], dict[str, Any], bool]:
-        replay = self._idempotent_resource(
+        replay = self.get_idempotent_resource(
             scope="retry_wechat_draft",
             idempotency_key=idempotency_key,
             request_hash=request_hash,
@@ -2921,10 +2994,11 @@ class Repository:
         if task.get("active_publication_revision_id") != operation["revision_id"]:
             raise VersionConflictError("草稿操作绑定的冻结版本已失效")
         now = utc_now()
-        with self.lock:
+        with self.lock, self.connection:
             updated_op = self.connection.execute(
                 """UPDATE draft_operations SET status = 'running', version = version + 1,
-                last_error_json = NULL, updated_at = ? WHERE id = ? AND version = ? AND status = 'failed'""",
+                last_error_json = NULL, resolution_json = NULL, updated_at = ?
+                WHERE id = ? AND version = ? AND status = 'failed'""",
                 (now, operation_id, expected_operation_version),
             )
             if updated_op.rowcount != 1:
@@ -2932,9 +3006,10 @@ class Repository:
                 raise VersionConflictError("草稿操作已更新，请刷新后重试")
             self.connection.execute(
                 """UPDATE draft_operation_steps SET status = 'running', version = version + 1,
-                attempt_count = attempt_count + 1, output_json = NULL, last_error_json = NULL, updated_at = ?
+                attempt_count = attempt_count + 1, output_json = ?, last_error_json = NULL, updated_at = ?
                 WHERE operation_id = ? AND step_key = 'create_draft'""",
-                (now, operation_id),
+                (json.dumps({"phase": "prepared", "operation_version": expected_operation_version + 1}),
+                 now, operation_id),
             )
             updated_task = self.connection.execute(
                 """UPDATE tasks SET status = 'wechat_draft_syncing', version = version + 1, updated_at = ?
@@ -2985,7 +3060,7 @@ class Repository:
         revision = self.get_publication_revision(operation["revision_id"])
         if task["version"] != expected_task_version or operation["version"] != expected_operation_version:
             raise VersionConflictError("草稿操作已更新，请刷新后重试")
-        if operation["status"] != "failed":
+        if operation["provider"] != "mock" or operation["status"] != "failed":
             raise VersionConflictError("当前草稿操作不可重试")
         if task.get("active_publication_revision_id") != operation["revision_id"]:
             raise VersionConflictError("草稿操作绑定的冻结版本已失效")

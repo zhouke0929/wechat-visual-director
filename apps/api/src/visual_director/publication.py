@@ -209,7 +209,17 @@ def materialize_preview_document(
     repository: Any, artifact_id: str, *, adopted_slots: set[str] | None = None
 ) -> str:
     artifact = repository.get_artifact_record(artifact_id)
-    document = artifact["html"]
+    return materialize_document_images(
+        artifact["html"], repository.list_image_slot_states(artifact["task_id"], artifact["plan_id"]),
+        repository.list_preflight_asset_replacements(artifact["task_id"]), adopted_slots=adopted_slots,
+    )
+
+
+def materialize_document_images(
+    document: str, states: list[dict[str, Any]], source_assets: list[dict[str, Any]], *,
+    adopted_slots: set[str] | None = None,
+) -> str:
+    """Use the same decisions and sources for rendering and checking occurrences."""
     if adopted_slots is not None:
         # The stored preview can contain suggestions even before slot state exists.
         document = re.sub(
@@ -218,7 +228,6 @@ def materialize_preview_document(
             document,
             flags=re.DOTALL,
         )
-    states = repository.list_image_slot_states(artifact["task_id"], artifact["plan_id"])
     for state in states:
         slot_id = str(state["image_slot_id"])
         pattern = re.compile(
@@ -255,7 +264,6 @@ def materialize_preview_document(
                 )
 
             document = pattern.sub(replace_generated, document)
-    source_assets = repository.list_preflight_asset_replacements(artifact["task_id"])
     for asset in source_assets:
         if asset["asset_role"] != "body_image" or not asset["block_id"]:
             continue

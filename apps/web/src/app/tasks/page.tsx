@@ -7,6 +7,7 @@ import { StatusPill } from "@/components/status-pill";
 import { WorkspacePageIntro } from "@/components/workspace-page";
 import { WorkbenchHeader } from "@/components/workbench-header";
 import { deleteTasks, listTasks } from "@/lib/api";
+import { clearTaskEdits } from "@/lib/local-edits";
 import type { Task } from "@/lib/types";
 import styles from "./tasks.module.css";
 
@@ -91,17 +92,17 @@ export default function RecentTasksPage() {
     setTaskError("");
     try {
       const result = await deleteTasks(ids);
+      const cleanupFailed = [...result.deleted_task_ids, ...result.missing_task_ids].map(clearTaskEdits).includes(false);
       const nextTotal = Math.max(0, taskTotal - result.deleted_count);
       const nextTotalPages = Math.max(1, Math.ceil(nextTotal / TASK_PAGE_SIZE));
       const nextPage = Math.min(taskPage, nextTotalPages);
       setSelectedTaskIds(new Set());
       setManageTasks(false);
       setConfirmDelete(false);
-      setTaskNotice(
-        result.asset_cleanup_warnings.length > 0
-          ? `已删除 ${result.deleted_count} 个任务；有少量缓存素材将在维护时继续清理。`
-          : `已删除 ${result.deleted_count} 个历史任务。`,
-      );
+      const summary = result.asset_cleanup_warnings.length > 0
+        ? `已删除 ${result.deleted_count} 个任务，部分素材暂未清理。请解除文件占用后重启工作台服务重试。`
+        : `已删除 ${result.deleted_count} 个历史任务。`;
+      setTaskNotice(cleanupFailed ? summary + "浏览器未能清理本地编辑副本。" : summary);
       if (nextPage === taskPage) await loadTaskPage(nextPage);
       else setTaskPage(nextPage);
     } catch (reason) {

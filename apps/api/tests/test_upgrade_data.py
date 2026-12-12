@@ -10,12 +10,57 @@ from pathlib import Path
 
 import pytest
 
-from visual_director.data_recovery import DataRecoveryError
+from visual_director.data_recovery import DataRecoveryError, _read_history_candidates
 from visual_director.upgrade_data import backup_upgrade_data, capture_upgrade_data, dataset_snapshot, verify_upgrade_data
 from test_data_recovery import make_dataset
 
 
 REPO = Path(__file__).resolve().parents[3]
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-8"])
+def test_install_history_distinguishes_absent_corrupt_and_readable(tmp_path, encoding):
+    history = tmp_path / "config/install-history.json"
+    assert not _read_history_candidates(history)
+    history.parent.mkdir()
+    history.write_text(json.dumps({"data_root": str(tmp_path / "data")}), encoding=encoding)
+    assert _read_history_candidates(history) == [tmp_path / "data"]
+    for bad in ("{", "null", "{}", '{"installations":"invalid"}'):
+        history.write_text(bad, encoding=encoding)
+        with pytest.raises(DataRecoveryError) as failure:
+            capture_upgrade_data(tmp_path)
+        assert failure.value.code == "install_history_invalid"
+
+
+def test_upgrade_includes_user_configuration_without_surfacing_values(tmp_path):
+    config = tmp_path / "config/.env.local"
+    config.parent.mkdir()
+    config.write_text("IMAGE_API_KEY=test-only-keep-private", encoding="utf-8")
+    baseline = capture_upgrade_data(tmp_path)
+    assert "test-only-keep-private" not in json.dumps(baseline)
+    assert verify_upgrade_data(baseline, tmp_path)["preserved"]
+    config.write_text("", encoding="utf-8")
+    with pytest.raises(DataRecoveryError) as failure:
+        verify_upgrade_data(baseline, tmp_path)
+    assert failure.value.code == "upgrade_config_changed"
+    assert "test-only-keep-private" not in json.dumps(failure.value.details)
+
+
+def test_shared_data_and_explicit_config_are_checked_separately(tmp_path):
+    install = tmp_path / "installation"
+    install.mkdir()
+    data = tmp_path / "profile/data"
+    config = install / "config.local"
+    config.write_text("IMAGE_PROVIDER=test", encoding="utf-8")
+    (install / "install.json").write_text(json.dumps({
+        "data_root": str(data), "config_file": str(config),
+    }), encoding="utf-8-sig")
+    baseline = capture_upgrade_data(install, target_data_root=data)
+    assert verify_upgrade_data(baseline, install)["preserved"]
+    config.unlink()
+    with pytest.raises(DataRecoveryError) as failure:
+        verify_upgrade_data(baseline, install)
+    assert failure.value.code == "upgrade_config_changed"
 
 
 def test_upgrade_preserves_ids_and_assets_not_just_counts(tmp_path: Path) -> None:
@@ -39,7 +84,6 @@ def test_upgrade_verifies_content_and_adoption_while_allowing_new_columns(tmp_pa
     make_dataset(install / "data", ["old-task"])
     db = install / "data/visual-director.db"
     with sqlite3.connect(db) as connection:
-        connection.execute("ALTER TABLE tasks ADD COLUMN markdown TEXT DEFAULT '原来正文'")
         connection.execute("CREATE TABLE image_slot_states (id TEXT PRIMARY KEY, selected_candidate_id TEXT)")
         connection.execute("INSERT INTO image_slot_states VALUES ('slot', 'adopted')")
     before = backup_upgrade_data(capture_upgrade_data(install))

@@ -6,6 +6,7 @@ import type {
   ContentEditorDocument,
   EditableContentValue,
   CoverWorkspace,
+  DeliveryGuard,
   DraftOperation,
   ImageProviderMode,
   ImageProviderSettings,
@@ -231,20 +232,27 @@ export async function getContentEditor(taskId: string): Promise<ContentEditorDoc
   return parseResponse<ContentEditorDocument>(response);
 }
 
+export class ContentEditConflict extends Error {}
+
 export async function saveContentEdit(
   taskId: string,
   payload: {
     expected_revision: number;
+    expected_delivery_guard: DeliveryGuard;
     target: "title" | "block";
     block_id?: string;
     content: EditableContentValue;
   },
 ): Promise<ContentEditorDocument> {
-  const response = await fetch(`${API_BASE}/article-tasks/${taskId}/content-editor`, {
+  const response = await fetchWithTimeout(`${API_BASE}/article-tasks/${taskId}/content-editor`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json", "X-Operator-Id": "operator" },
     body: JSON.stringify(payload),
   });
+  if (response.status === 409) {
+    const body = await response.json().catch(() => null);
+    throw new ContentEditConflict(body?.error?.message ?? "正文已在其他位置更新，请查看新版");
+  }
   return parseResponse<ContentEditorDocument>(response);
 }
 
@@ -662,15 +670,23 @@ export async function getPublicationReadiness(taskId: string): Promise<Publicati
   return parseResponse<PublicationReadiness>(response);
 }
 
+export class PublicationMetadataConflict extends Error {}
+
 export async function savePublicationDraft(
   taskId: string,
   metadata: PublicationMetadata,
+  expected: PublicationMetadata,
 ): Promise<{ metadata: PublicationMetadata; saved_at: string }> {
-  const response = await fetch(`${API_BASE}/article-tasks/${taskId}/publication-draft`, {
+  const response = await fetchWithTimeout(`${API_BASE}/article-tasks/${taskId}/publication-draft`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json", "X-Operator-Id": "operator" },
-    body: JSON.stringify(metadata),
+    body: JSON.stringify({ ...metadata, expected_metadata: expected }),
   });
+  if (response.status === 409) {
+    const body = await response.json().catch(() => null);
+    if (body?.error?.code === "metadata_conflict") throw new PublicationMetadataConflict(body.error.message);
+    throw new Error(body?.error?.message ?? "发布信息保存失败，请查看新版");
+  }
   return parseResponse(response);
 }
 
@@ -682,10 +698,21 @@ export async function getPublicationRevisions(taskId: string): Promise<Publicati
   return payload.items;
 }
 
+export class DeliveryConflict extends Error {}
+
+async function parseDeliveryResponse<T>(response: Response): Promise<T> {
+  if (response.status === 409) {
+    const body = await response.json().catch(() => null);
+    if (body?.error?.code === "version_conflict") throw new DeliveryConflict(body.error.message);
+    throw new Error(body?.error?.message ?? "交付失败，请检查预览后重试。");
+  }
+  return parseResponse<T>(response);
+}
+
 export async function freezePublication(
   task: Task,
   metadata: PublicationMetadata,
-  expectedContentRevision?: number,
+  guard: DeliveryGuard,
 ): Promise<{ revision: PublicationRevision; task: Task }> {
   const response = await fetch(`${API_BASE}/article-tasks/${task.id}/publication-revisions`, {
     method: "POST",
@@ -696,11 +723,12 @@ export async function freezePublication(
     },
     body: JSON.stringify({
       expected_task_version: task.version,
-      expected_content_revision: expectedContentRevision,
+      expected_content_revision: guard.content_revision,
+      expected_delivery_guard: guard,
       metadata,
     }),
   });
-  return parseResponse(response);
+  return parseDeliveryResponse(response);
 }
 
 export async function continueEditingPublication(
@@ -769,21 +797,19 @@ export async function getClipboardPayload(revisionId: string, uploadImages = fal
 }
 
 export async function getWorkingClipboardPayload(
-  taskId: string,
-  planId: string,
-  planRevision: number,
-  contentRevision: number,
+  guard: DeliveryGuard,
 ): Promise<ClipboardPayload> {
   const query = new URLSearchParams({
-    plan_id: planId,
-    plan_revision: String(planRevision),
-    content_revision: String(contentRevision),
+    plan_id: guard.plan_id,
+    plan_revision: String(guard.plan_revision),
+    content_revision: String(guard.content_revision),
+    expected_body_hash: guard.body_hash,
   });
-  const response = await fetchWithTimeout(`${API_BASE}/article-tasks/${taskId}/clipboard?${query}`, {
+  const response = await fetchWithTimeout(`${API_BASE}/article-tasks/${guard.task_id}/clipboard?${query}`, {
     cache: "no-store",
     headers: { "X-Local-Intent": "local-operator" },
   });
-  return parseResponse<ClipboardPayload>(response);
+  return parseDeliveryResponse<ClipboardPayload>(response);
 }
 
 export function publicationBundleUrl(revisionId: string): string {

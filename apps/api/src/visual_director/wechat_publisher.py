@@ -409,6 +409,8 @@ class WechatDraftPublisher:
         revision: dict[str, Any],
         assets: list[dict[str, Any]],
         read_asset: Callable[[str], tuple[Path, str]],
+        *,
+        before_create: Callable[[], None] | None = None,
     ) -> WechatPublishResult:
         if legacy_drawing_present(revision.get("frozen_html", "")):
             return WechatPublishResult(
@@ -484,6 +486,10 @@ class WechatDraftPublisher:
         ):
             if metadata.get(source):
                 article[target] = metadata[source]
+        # Commit the uncertainty boundary before draft/add, not before uploads.
+        # Never send if journaling fails. A token refresh stays in this attempt.
+        if before_create is not None:
+            before_create()
         try:
             try:
                 payload = self._create_draft(token, article)

@@ -16,14 +16,17 @@ import {
   type PreviewEditTarget,
 } from "@/components/resilient-preview-frame";
 import { ArticlePreviewViewport } from "@/components/article-preview-viewport";
+import { useInlineRecovery } from "@/components/inline-recovery";
 import { StatusPill } from "@/components/status-pill";
 import {
   absoluteApiUrl,
   assertRuntimeCompatibility,
   acceptImageCandidate,
+  ContentEditConflict,
   continueEditingPublication,
   cropCoverCandidate,
   createWechatDraft,
+  DeliveryConflict,
   freezePublication,
   generateCoverCandidate,
   generateImageCandidate,
@@ -119,6 +122,17 @@ function workingCopyError(reason: unknown) {
   return reason instanceof Error ? reason.message : "复制图文失败，请重试。";
 }
 
+function withEditorPreview(plans: PlanList | null, editor: ContentEditorDocument | null) {
+  if (!plans || !editor) return plans;
+  const guard = editor.delivery_guard;
+  return {
+    ...plans,
+    plans: plans.plans.map(plan => plan.id === editor.plan_id && guard?.plan_revision === plan.revision
+      ? { ...plan, preview_url: `${editor.preview_url}?expected_body_hash=${guard.body_hash}` }
+      : plan),
+  };
+}
+
 export default function TaskReviewPage() {
   const taskId = useRouteParam("tasks");
   const [detail, setDetail] = useState<TaskDetail | null>(null);
@@ -135,6 +149,8 @@ export default function TaskReviewPage() {
   const [coverRefreshFailed, setCoverRefreshFailed] = useState(false);
   const [contentEditor, setContentEditor] = useState<ContentEditorDocument | null>(null);
   const contentEditorRef = useRef<ContentEditorDocument | null>(null);
+  const recovery = useInlineRecovery(contentEditor);
+  const pendingContent = recovery.pending;
   const flushInlineEditsRef = useRef<(() => Promise<void>) | null>(null);
   const themeChangeBusyRef = useRef(false);
   const [contentSaveState, setContentSaveState] = useState<InlineSaveState>("idle");
@@ -146,8 +162,8 @@ export default function TaskReviewPage() {
   const [coverBusy, setCoverBusy] = useState("");
   const [imageBusy, setImageBusy] = useState<string[]>([]);
   const imageBusyRef = useRef(new Set<string>());
-  const [imageRefreshToken, setImageRefreshToken] = useState(0);
-  const [sourceAssetRefreshToken, setSourceAssetRefreshToken] = useState(0);
+  const [visibleBodyHash, setVisibleBodyHash] = useState<string | null>(null);
+  const [deliveryConflict, setDeliveryConflict] = useState("");
   const [focusSlotByPlan, setFocusSlotByPlan] = useState<Record<string, string>>({});
   const [sourceImageBusy, setSourceImageBusy] = useState<string | null>(null);
   const [publicationBusy, setPublicationBusy] = useState("");
@@ -160,6 +176,14 @@ export default function TaskReviewPage() {
   const [error, setError] = useState("");
   const [workspaceWarning, setWorkspaceWarning] = useState("");
   const imageWorkspaceRequestRef = useRef(0);
+
+  const showEditor = useCallback((editor: ContentEditorDocument) => {
+    setDeliveryConflict("");
+    contentEditorRef.current = editor;
+    appliedContentRevisionRef.current = editor.revision;
+    setPlanList(plans => withEditorPreview(plans, editor));
+    setContentEditor(editor);
+  }, []);
 
   const loadSupplementalWorkspace = useCallback(async (nextDetail: TaskDetail) => {
     const warnings: string[] = [];
@@ -180,9 +204,13 @@ export default function TaskReviewPage() {
         if (requestId === imageWorkspaceRequestRef.current) {
           setImageReview(nextImageReview);
           setCoverReview(nextCoverReview);
-          contentEditorRef.current = nextContentEditor;
-          appliedContentRevisionRef.current = nextContentEditor.revision;
-          setContentEditor(nextContentEditor);
+          // A supplementary workspace refresh must not advance the revision
+          // under an unsaved DOM or retry an old value against a newer base.
+          if (!pendingContent.current.size && !previewInlineEditingRef.current) {
+            // GET /plans and GET /content-editor are not a single snapshot.
+            // Only the editor's artifact belongs to its expected_revision.
+            showEditor(nextContentEditor);
+          }
         }
       } catch {
         if (requestId === imageWorkspaceRequestRef.current) {
@@ -218,17 +246,18 @@ export default function TaskReviewPage() {
       setDraftOperations([]);
     }
     setWorkspaceWarning(warnings.join("；"));
-  }, [taskId]);
+  }, [taskId, pendingContent, showEditor]);
 
   const load = useCallback(async () => {
     await assertRuntimeCompatibility();
     const nextDetail = await getTask(taskId);
+    setPublicationReadiness(null);
     setDetail(nextDetail);
     if (!nextDetail.review_path) {
       setPlanList(null);
       return;
     }
-    setPlanList(await getPlans(taskId));
+    setPlanList(withEditorPreview(await getPlans(taskId), contentEditorRef.current));
     void loadSupplementalWorkspace(nextDetail);
   }, [loadSupplementalWorkspace, taskId]);
 
@@ -359,14 +388,19 @@ export default function TaskReviewPage() {
     setContentEditor(next);
   }
 
-  async function refreshImageReview(planId: string) {
+  async function refreshImageReview(planId: string, previewChanged = true) {
     const requestId = ++imageWorkspaceRequestRef.current;
+    const before = contentEditorRef.current;
     const nextImageReview = await getImageSlots(taskId, planId);
     const nextCoverReview = await getCoverWorkspace(taskId, planId);
+    // Creating an unselected candidate doesn't replace the proof or its guard.
+    const editor = previewChanged ? await getContentEditor(taskId) : null;
     if (requestId !== imageWorkspaceRequestRef.current) return;
     setImageReview(nextImageReview);
     setCoverReview(nextCoverReview);
-    setImageRefreshToken((current) => current + 1);
+    if (editor && before === contentEditorRef.current && !pendingContent.current.size && !previewInlineEditingRef.current) {
+      showEditor(editor);
+    }
     if (detail?.task.selected_plan_id === planId) {
       try {
         const readiness = await getPublicationReadiness(taskId);
@@ -394,13 +428,13 @@ export default function TaskReviewPage() {
         slot.state.image_revision,
         modelCandidateCount ? "regenerate" : "start",
       );
-      await refreshImageReview(plan.id);
+      await refreshImageReview(plan.id, false);
       setFocusSlotByPlan((current) => ({ ...current, [plan.id]: slot.image_slot_id }));
       setNotice(modelCandidateCount ? `已生成候选 ${modelCandidateCount + 1}，原采纳图片没有被覆盖。` : "第一张候选已生成，请确认后再采用。 ");
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "生成图片候选失败";
       try {
-        await refreshImageReview(plan.id);
+        await refreshImageReview(plan.id, false);
       } catch {
         // 保留原始 Provider 错误，避免刷新错误覆盖真正失败原因。
       }
@@ -610,7 +644,6 @@ export default function TaskReviewPage() {
       );
       // Asset mutations return updated fields, not the GET detail's review path and actions.
       setDetail(current => current ? { ...current, ...update } : current);
-      setSourceAssetRefreshToken((current) => current + 1);
       if (update.task.selected_plan_id) {
         try {
           await refreshImageReview(update.task.selected_plan_id);
@@ -626,19 +659,24 @@ export default function TaskReviewPage() {
     }
   }
 
-  async function handlePublicationAutosave(metadata: PublicationMetadata) {
-    await savePublicationDraft(taskId, metadata);
+  async function handlePublicationAutosave(metadata: PublicationMetadata, expected: PublicationMetadata) {
+    return (await savePublicationDraft(taskId, metadata, expected)).metadata;
   }
 
   async function handleContentSave(target: PreviewEditTarget, content: EditableContentValue) {
     const current = contentEditorRef.current;
     if (!current) throw new Error("文字编辑器尚未就绪，请刷新后重试");
+    if (recovery.conflict.current) throw new Error("请先查看新版，未覆盖其他窗口的修改");
     const blockId = target.kind === "blocks" ? target.blockIds[0] : undefined;
     const next = await saveContentEdit(taskId, {
       expected_revision: current.revision,
+      expected_delivery_guard: current.delivery_guard,
       target: target.kind === "title" ? "title" : "block",
       block_id: blockId,
       content,
+    }).catch(reason => {
+      if (reason instanceof ContentEditConflict) recovery.markConflict();
+      throw reason;
     });
     contentEditorRef.current = next;
     setContentEditor(next);
@@ -655,13 +693,7 @@ export default function TaskReviewPage() {
   function applyContentPreview(next: ContentEditorDocument) {
     if (appliedContentRevisionRef.current >= next.revision) return;
     appliedContentRevisionRef.current = next.revision;
-    setPlanList((currentPlans) => currentPlans ? {
-      ...currentPlans,
-      plans: currentPlans.plans.map((plan) => plan.id === next.plan_id ? {
-        ...plan,
-        preview_url: next.preview_url,
-      } : plan),
-    } : currentPlans);
+    setPlanList(plans => withEditorPreview(plans, next));
     setContentPreviewRefreshToken(next.revision);
   }
 
@@ -684,8 +716,21 @@ export default function TaskReviewPage() {
     }
   }
 
-  async function handleFreezePublication(metadata: PublicationMetadata) {
+  function reviewedBody() {
+    // A click may flush the author's own typing. Never fetch a replacement
+    // guard from the server here: it could belong to a different window.
+    const editor = contentEditorRef.current;
+    const guard = editor?.delivery_guard;
+    if (!guard || guard.task_id !== taskId || guard.plan_id !== activePlan?.id
+      || guard.plan_revision !== activePlan.revision || guard.content_revision !== editor.revision) {
+      throw new DeliveryConflict("当前预览和稿件版本不一致。");
+    }
+    return guard;
+  }
+
+  async function handleFreezePublication(flushMetadata: () => Promise<PublicationMetadata>) {
     if (!detail) return;
+    setDeliveryConflict("");
     setPublicationBusy("freeze");
     setError("");
     setNotice("");
@@ -696,9 +741,23 @@ export default function TaskReviewPage() {
       setPublicationBusy("");
       return;
     }
+    const proof = contentEditorRef.current;
+    let metadata: PublicationMetadata;
     try {
-      await savePublicationDraft(taskId, metadata);
-      const frozen = await freezePublication(detail.task, metadata, contentEditorRef.current?.revision);
+      metadata = await flushMetadata();
+    } catch {
+      setError("发布信息还未保存，请检查发布详情后重试。");
+      setPublicationBusy("");
+      return;
+    }
+    try {
+      // A text autosave acknowledges the body only. A cover changed elsewhere
+      // must still conflict until the author actually opens that version.
+      const cover = detail.delivery_guard;
+      if (!cover || contentEditorRef.current !== proof) throw new DeliveryConflict("当前稿件尚未确认。");
+      const frozen = await freezePublication(detail.task, metadata, {
+        ...reviewedBody(), cover_hash: cover.cover_hash,
+      });
       if (wechatPublisher?.ready) {
         setPublicationBusy("publish");
         const result = await createWechatDraft(frozen.task, frozen.revision);
@@ -716,6 +775,10 @@ export default function TaskReviewPage() {
       }
       window.requestAnimationFrame(() => document.getElementById("publication-console")?.scrollIntoView({ block: "start" }));
     } catch (reason) {
+      if (reason instanceof DeliveryConflict) {
+        setDeliveryConflict("稿件或发布信息已有新版。本次未保存最终版本，也未创建草稿。");
+        return;
+      }
       await load().catch(() => undefined);
       setError(reason instanceof Error ? reason.message : "保存最终版本失败");
     } finally {
@@ -746,8 +809,9 @@ export default function TaskReviewPage() {
     }
   }
 
-  async function handleCopyWorkingArticle(plan: VisualPlan) {
+  async function handleCopyWorkingArticle() {
     setPublicationBusy("copy-working");
+    setDeliveryConflict("");
     setError("");
     setNotice("");
     try {
@@ -760,14 +824,14 @@ export default function TaskReviewPage() {
         } catch (reason) {
           throw new Error(`正文未保存，尚未复制：${reason instanceof Error ? reason.message : "请检查正文后重试。"}`);
         }
-        const editor = contentEditorRef.current;
-        if (!editor || editor.plan_id !== plan.id) {
-          throw new Error("当前正文尚未就绪，尚未复制。请刷新工作台后再试。");
-        }
-        return getWorkingClipboardPayload(taskId, plan.id, plan.revision, editor.revision);
+        return getWorkingClipboardPayload(reviewedBody());
       });
       setNotice("图文已复制。请在公众号后台粘贴正文，标题和封面在后台填写。");
     } catch (reason) {
+      if (reason instanceof DeliveryConflict) {
+        setDeliveryConflict("正文、主题或配图已有新版。本次未复制。");
+        return;
+      }
       if (publicationReadiness?.blockers.some(item => item.code === "source_image_not_controlled")) {
         enterWorkbench("source-images");
       }
@@ -892,8 +956,7 @@ export default function TaskReviewPage() {
   function focusedPreviewUrl(plan: VisualPlan) {
     const url = absoluteApiUrl(plan.preview_url);
     const slotId = focusSlotByPlan[plan.id];
-    const refreshQuery = `?content_revision=${imageRefreshToken + sourceAssetRefreshToken + contentPreviewRefreshToken}`;
-    return slotId ? `${url}${refreshQuery}#${slotId}` : `${url}${refreshQuery}`;
+    return slotId ? `${url}#${slotId}` : url;
   }
 
   function enterWorkbench(tab: "images" | "cover" | "source-images") {
@@ -925,6 +988,13 @@ export default function TaskReviewPage() {
     ?? planList?.plans[0]
     ?? null;
   const activePlanSelected = Boolean(activePlan && detail.task.selected_plan_id === activePlan.id);
+  const proofHash = activePlan && new URL(activePlan.preview_url, window.location.href).searchParams.get("expected_body_hash");
+  const proofMismatch = activePlanSelected && contentEditor && !switchingTheme && !restoring && (
+    contentEditor.plan_id !== activePlan?.id || contentEditor.delivery_guard?.plan_revision !== activePlan?.revision
+  );
+  const proofReady = Boolean(proofHash && visibleBodyHash === proofHash && contentEditor && !proofMismatch
+    && !switchingTheme && !restoring && !selecting && !sourceImageBusy && !imageBusy.some(key => !key.endsWith(":generate"))
+    && (!coverBusy || coverBusy === "generate" || coverBusy.startsWith("reuse:")));
   // A generic revision (e.g. editing a cover concept) is not a theme switch.
   const undoTheme = activePlan?.can_undo_theme === true ? () => handleUndoTheme(activePlan) : undefined;
   const themeOptions: NonNullable<VisualPlan["visual_system_metadata"]>["available_visual_systems"] = activePlan?.visual_system_metadata?.available_visual_systems?.length
@@ -962,8 +1032,8 @@ export default function TaskReviewPage() {
             <button
               className={`working-copy-button${wechatPublisher?.ready ? "" : " working-copy-primary"}`}
               type="button"
-              disabled={Boolean(!contentEditor || publicationBusy || switchingTheme || selecting || restoring || sourceImageBusy)}
-              onClick={() => void handleCopyWorkingArticle(activePlan)}
+              disabled={!proofReady || Boolean(publicationBusy)}
+              onClick={() => void handleCopyWorkingArticle()}
               title="复制正文、已采用的图片和排版，不需要封面"
             >
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
@@ -979,7 +1049,7 @@ export default function TaskReviewPage() {
               bundleUrl={null}
               operation={activeDraftOperation}
               publisher={wechatPublisher}
-              readiness={publicationReadiness}
+              readiness={publicationReadiness?.ready && !proofReady ? null : publicationReadiness}
               revision={null}
               task={detail.task}
               onAutosave={handlePublicationAutosave}
@@ -1106,6 +1176,7 @@ export default function TaskReviewPage() {
               </aside>
 
               <section className="preview-workspace" id={`preview-${activePlan.id}`} inert={Boolean(switchingTheme || restoring)}>
+                {recovery.panel}
                 <ArticlePreviewViewport
                   beforeMobilePreview={activePlanSelected && contentEditor ? flushBeforeMobilePreview : undefined}
                   editingEnabled={Boolean(activePlanSelected && contentEditor)}
@@ -1114,10 +1185,15 @@ export default function TaskReviewPage() {
                 >
                   <ResilientPreviewFrame
                     contentRevision={contentPreviewRefreshToken}
-                    editable={Boolean(activePlanSelected && contentEditor)}
+                    editable={Boolean(activePlanSelected && contentEditor && !proofMismatch)}
                     editorDocument={contentEditor}
                     flushEditsRef={flushInlineEditsRef}
+                    onDraft={contentEditor ? (target, value) => recovery.remember(contentEditorRef.current ?? contentEditor, target, value) : undefined}
                     onEditingChange={handleInlineEditingChange}
+                    onProofLoaded={(hash, conflict) => {
+                      setVisibleBodyHash(hash);
+                      if (conflict) setDeliveryConflict("稿件已有新版，请核对后再交付。");
+                    }}
                     onSave={handleContentSave}
                     onSaveStateChange={(state, message) => {
                       setContentSaveState(state);
@@ -1160,6 +1236,11 @@ export default function TaskReviewPage() {
       {notice ? <div className="toast toast-success" role="status">{notice}</div> : null}
       {workspaceWarning ? <div className="toast toast-warning" role="status">{workspaceWarning}</div> : null}
       {error ? <div className="toast toast-error" role="alert">{error}</div> : null}
+      {(deliveryConflict || proofMismatch) && !activeRevision && (
+        <div className="toast toast-error" role="alert">
+          {deliveryConflict || "当前稿件已更新，请核对后再交付。"} <a href={window.location.href} target="_blank" rel="noopener">查看新版</a>（在新窗口打开，保留这里的输入）
+        </div>
+      )}
     </main>
   );
 }

@@ -14,7 +14,7 @@ $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $OutputEncoding = $Utf8NoBom
 $SourceRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
-function Write-Failure([string]$Code, [string]$Message, [hashtable]$Details = @{}) {
+function Write-Failure([string]$Code, [string]$Message, [object]$Details = @{}) {
     @{
         ok = $false
         schema_version = "skill_install_result.v0.2"
@@ -26,6 +26,20 @@ function Write-Failure([string]$Code, [string]$Message, [hashtable]$Details = @{
         }
     } | ConvertTo-Json -Depth 7 -Compress
     exit 2
+}
+
+function Write-InstallJson([string]$Path, [object]$Data) {
+    $Temporary = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        $Data | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath $Temporary
+        if (Test-Path -LiteralPath $Path -PathType Leaf) {
+            [IO.File]::Replace($Temporary, $Path, [NullString]::Value)
+        } else {
+            [IO.File]::Move($Temporary, $Path)
+        }
+    } finally {
+        Remove-Item -LiteralPath $Temporary -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Resolve-AbsolutePath([string]$PathValue) {
@@ -161,32 +175,6 @@ function Copy-ApplicationSource(
     }
 }
 
-function Copy-SkillRegistration(
-    [string]$ApplicationRoot,
-    [string]$DestinationRoot
-) {
-    $SkillSourceRoot = Join-Path $ApplicationRoot "skills\wechat-visual-director"
-    $SkillFile = Join-Path $SkillSourceRoot "SKILL.md"
-    if (-not (Test-Path -LiteralPath $SkillFile -PathType Leaf)) {
-        Write-Failure "skill_file_missing" "The lightweight wechat-visual-director Skill package was not found in the installed application." @{
-            expected = $SkillFile
-        }
-    }
-    if (Test-Path -LiteralPath $DestinationRoot) {
-        $ExistingDestination = Get-Item -Force -LiteralPath $DestinationRoot
-        if ($ExistingDestination.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            Write-Failure "host_skill_registration_reparse_point" "Refusing to replace a redirected Agent Skill directory." @{
-                destination = $DestinationRoot
-            }
-        }
-        Remove-Item -LiteralPath $DestinationRoot -Recurse -Force
-    }
-    New-Item -ItemType Directory -Force -Path $DestinationRoot | Out-Null
-    foreach ($Item in Get-ChildItem -Force -LiteralPath $SkillSourceRoot) {
-        Copy-Item -LiteralPath $Item.FullName -Destination (Join-Path $DestinationRoot $Item.Name) -Recurse -Force
-    }
-}
-
 function Register-HostSkill(
     [string]$ApplicationRoot,
     [string]$UserHomeOverride = ""
@@ -195,46 +183,32 @@ function Register-HostSkill(
     if ([string]::IsNullOrWhiteSpace($UserHome)) {
         $UserHome = [Environment]::GetFolderPath("UserProfile")
     }
-    if ([string]::IsNullOrWhiteSpace($UserHome)) {
-        $UserHome = $HOME
-    }
+    if ([string]::IsNullOrWhiteSpace($UserHome)) { $UserHome = $HOME }
     if ([string]::IsNullOrWhiteSpace($UserHome)) {
         Write-Failure "user_home_missing" "A user home directory is required to register the Agent Skill."
     }
-    $UserHome = [IO.Path]::GetFullPath($UserHome)
-    $CodexSkillRoot = Join-Path $UserHome ".codex\skills\wechat-visual-director"
-    $GenericSkillRoot = Join-Path $UserHome ".agents\skills\wechat-visual-director"
-    $OpenCodeSkillRoot = Join-Path $UserHome ".config\opencode\skills\wechat-visual-director"
-    $OpenCodeCommandRoot = Join-Path $UserHome ".config\opencode\commands"
-    $OpenCodeCommand = Join-Path $OpenCodeCommandRoot "wechat-visual-director.md"
-
+    $SkillFile = Join-Path $ApplicationRoot "skills\wechat-visual-director\SKILL.md"
+    if (-not (Test-Path -LiteralPath $SkillFile -PathType Leaf)) {
+        Write-Failure "skill_file_missing" "The lightweight Skill package was not found." @{ expected = $SkillFile }
+    }
     try {
-        Copy-SkillRegistration -ApplicationRoot $ApplicationRoot -DestinationRoot $CodexSkillRoot
-        Copy-SkillRegistration -ApplicationRoot $ApplicationRoot -DestinationRoot $GenericSkillRoot
-        Copy-SkillRegistration -ApplicationRoot $ApplicationRoot -DestinationRoot $OpenCodeSkillRoot
-        New-Item -ItemType Directory -Force -Path $OpenCodeCommandRoot | Out-Null
-        @'
----
-description: 创建、排版或继续处理微信公众号视觉主编任务
----
-
-加载并使用 `wechat-visual-director` Skill 处理下面的请求。严格遵守 Skill 的人工确认与密钥安全门禁。
-
-$ARGUMENTS
-'@ | Set-Content -Encoding UTF8 -LiteralPath $OpenCodeCommand
+        $SyncPython = if ($HasBundledRuntime) { $BundledPython } elseif ($DependenciesInstalled) {
+            $VenvPython
+        } else { (Get-Command python -ErrorAction Stop).Source }
+        $UserHome = [IO.Path]::GetFullPath($UserHome)
+        $Raw = & $SyncPython (Join-Path $ApplicationRoot 'scripts\sync-workbuddy-skill.py') --register $UserHome $InstallRoot $Version
+        $SyncExit = $LASTEXITCODE
+        $Registration = (@($Raw) -join [Environment]::NewLine) | ConvertFrom-Json
+        if ($SyncExit -ne 0 -or -not $Registration.generic_skill_root) {
+            Write-Failure "host_skill_registration_failed" "Host registration failed. Check local permissions and retry." @{
+                reason = $Registration.error.details.reason
+            }
+        }
+        return $Registration
     } catch {
-        Write-Failure "host_skill_registration_failed" "The application was installed, but the host Agent Skill could not be registered." @{
-            codex_skill_root = $CodexSkillRoot
-            generic_skill_root = $GenericSkillRoot
-            opencode_skill_root = $OpenCodeSkillRoot
+        Write-Failure "host_skill_registration_failed" "Could not safely register the host Agent Skill." @{
             reason = $_.Exception.Message
         }
-    }
-    return [ordered]@{
-        codex_skill_root = $CodexSkillRoot
-        generic_skill_root = $GenericSkillRoot
-        opencode_skill_root = $OpenCodeSkillRoot
-        opencode_command = $OpenCodeCommand
     }
 }
 
@@ -292,6 +266,37 @@ Assert-ChildPath $InstallRoot $VersionRoot
 Assert-ChildPath $InstallRoot $DataRoot
 Assert-ChildPath $InstallRoot $ConfigRoot
 Assert-ChildPath $InstallRoot $RuntimeRoot
+
+# Reject corrupt metadata before the package or any host registration is replaced.
+$PreviousVersion = $null
+$VersionPattern = '^[0-9A-Za-z][0-9A-Za-z.-]{0,63}$'
+if (Test-Path -LiteralPath $HistoryPath) {
+    try {
+        $InstallHistory = Get-Content -Raw -Encoding UTF8 -LiteralPath $HistoryPath | ConvertFrom-Json
+        if ($InstallHistory.last_version -isnot [string] -or $InstallHistory.last_version -notmatch $VersionPattern) {
+            throw "Invalid version in install history."
+        }
+        $PreviousVersion = $InstallHistory.last_version
+    } catch {
+        Write-Failure "install_history_invalid" "The preserved installation history is invalid." @{ history = $HistoryPath }
+    }
+}
+if (Test-Path -LiteralPath $ManifestPath) {
+    try {
+        $PreviousManifest = Get-Content -Raw -Encoding UTF8 -LiteralPath $ManifestPath | ConvertFrom-Json
+        if ($PreviousManifest.current_version -isnot [string] -or $PreviousManifest.current_version -notmatch $VersionPattern -or
+            ($PreviousManifest.previous_version -and $PreviousManifest.previous_version -notmatch $VersionPattern)) {
+            throw "Invalid version in installation manifest."
+        }
+        if ($PreviousManifest.current_version -eq $Version) {
+            $PreviousVersion = [string]$PreviousManifest.previous_version
+        } else {
+            $PreviousVersion = $PreviousManifest.current_version
+        }
+    } catch {
+        Write-Failure "existing_manifest_invalid" "The existing persistent install metadata is invalid." @{ manifest = $ManifestPath }
+    }
+}
 
 if (-not (Test-Path -LiteralPath (Join-Path $SourceRoot 'apps\web\dist\index.html') -PathType Leaf)) {
     Write-Failure 'prebuilt_workbench_missing' 'The release package does not contain the prebuilt workbench.'
@@ -430,29 +435,6 @@ if (-not (Test-Path -LiteralPath $StaticWorkbench -PathType Leaf)) {
     }
 }
 
-$PreviousVersion = $null
-if (Test-Path -LiteralPath $ManifestPath -PathType Leaf) {
-    try {
-        $PreviousManifest = Get-Content -Raw -Encoding UTF8 -LiteralPath $ManifestPath | ConvertFrom-Json
-        if ([string]$PreviousManifest.current_version -eq $Version) {
-            $PreviousVersion = [string]$PreviousManifest.previous_version
-        } else {
-            $PreviousVersion = [string]$PreviousManifest.current_version
-        }
-    } catch {
-        Write-Failure "existing_manifest_invalid" "The existing persistent install metadata is invalid." @{
-            manifest = $ManifestPath
-        }
-    }
-} elseif (Test-Path -LiteralPath $HistoryPath -PathType Leaf) {
-    try {
-        $InstallHistory = Get-Content -Raw -Encoding UTF8 -LiteralPath $HistoryPath | ConvertFrom-Json
-        $PreviousVersion = [string]$InstallHistory.last_version
-    } catch {
-        Write-Failure "install_history_invalid" "The preserved installation history is invalid." @{ history = $HistoryPath }
-    }
-}
-
 $ProfileId = ''
 if ($UserDataHome) {
     $ProfilePython = if (Test-Path -LiteralPath $BundledPython -PathType Leaf) { $BundledPython } else { (Get-Command python -ErrorAction Stop).Source }
@@ -498,19 +480,7 @@ Copy-Item -LiteralPath (Join-Path $VersionRoot "scripts\persistent-launcher.ps1"
 Copy-Item -LiteralPath (Join-Path $VersionRoot "scripts\persistent-launcher.cmd") -Destination $StableCmdLauncher -Force
 Copy-Item -LiteralPath (Join-Path $VersionRoot "scripts\uninstall.ps1") -Destination $StableUninstaller -Force
 $HostRegistration = Register-HostSkill -ApplicationRoot $VersionRoot -UserHomeOverride $HostHome
-$SkillHome = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $HostRegistration.generic_skill_root))
-$WorkBuddyStatus = 'absent'
-if (Get-Item -Force -LiteralPath (Join-Path $SkillHome '.workbuddy') -ErrorAction SilentlyContinue) {
-    $WorkBuddyStatus = 'not_synced'
-    $SyncPython = if ($HasBundledRuntime) { $BundledPython } else { (Get-Command python -ErrorAction SilentlyContinue).Source }
-    if ($SyncPython) {
-        $Status = & $SyncPython (Join-Path $VersionRoot 'scripts\sync-workbuddy-skill.py') $SkillHome $InstallRoot $Version
-        if ($LASTEXITCODE -eq 0 -and $Status -in @('absent','current','updated','preserved','not_synced')) {
-            $WorkBuddyStatus = $Status
-        }
-    }
-}
-$HostRegistration.workbuddy_status = $WorkBuddyStatus
+$WorkBuddyStatus = $HostRegistration.workbuddy_status
 $InstalledAt = [DateTimeOffset]::UtcNow.ToString("o")
 $Manifest = [ordered]@{
     schema_version = "persistent_install.v0.2"
@@ -531,7 +501,6 @@ $Manifest = [ordered]@{
     host_registration = $HostRegistration
     installed_at = $InstalledAt
 }
-$Manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 -LiteralPath $ManifestPath
 $InstallHistory = [ordered]@{
     schema_version = "install_history.v0.1"
     last_version = $Version
@@ -539,7 +508,15 @@ $InstallHistory = [ordered]@{
     last_install_at = $InstalledAt
     last_uninstall_at = $null
 }
-$InstallHistory | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 -LiteralPath $HistoryPath
+try {
+    Write-InstallJson $ManifestPath $Manifest
+    Write-InstallJson $HistoryPath $InstallHistory
+} catch {
+    Write-Failure "install_metadata_write_failed" "Could not save the installation metadata." @{
+        reason = $_.Exception.Message
+        backup_root = $HostRegistration.backup_root
+    }
+}
 if ($UserDataHome) {
     $ProfileRaw = & $ProfilePython (Join-Path $VersionRoot 'scripts\manage-user-profile.py') register --home $UserDataHome --install-root $InstallRoot
     $ProfileExit = $LASTEXITCODE
@@ -551,6 +528,10 @@ $VersionCleanup = Remove-OldVersionDirectories `
     -KeepVersions @($Version, $PreviousVersion) `
     -ProtectedSourceRoot $SourceRoot
 $InstallWarnings = @()
+if ($HostRegistration.backup_root) {
+    $InstallWarnings += "host_skill_local_changes_backed_up"
+    $InstallWarnings += "host_skill_backup: $($HostRegistration.backup_root)"
+}
 if ($WorkBuddyStatus -in @('preserved','not_synced')) { $InstallWarnings += "workbuddy_skill_$WorkBuddyStatus" }
 if ($VersionCleanup.failed.Count -gt 0) {
     $InstallWarnings += "old_versions_cleanup_failed"

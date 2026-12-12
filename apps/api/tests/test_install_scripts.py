@@ -88,7 +88,7 @@ def test_same_version_reinstall_rejects_bad_package_without_removing_previous(tm
     source = tmp_path / "source"
     scripts = source / "scripts"
     scripts.mkdir(parents=True)
-    for name in ("install.ps1", "persistent-launcher.ps1", "persistent-launcher.cmd", "uninstall.ps1"):
+    for name in ("install.ps1", "persistent-launcher.ps1", "persistent-launcher.cmd", "uninstall.ps1", "sync-workbuddy-skill.py"):
         shutil.copy2(REPOSITORY_ROOT / "scripts" / name, scripts / name)
     (source / "VERSION").write_text("0.1.0-reinstall-test", encoding="utf-8")
     workbench = source / "apps/web/dist"
@@ -126,7 +126,7 @@ def test_independent_source_install_requires_explicit_data_and_config_import(tmp
     source = tmp_path / "source"
     scripts = source / "scripts"
     scripts.mkdir(parents=True)
-    for name in ("install.ps1", "persistent-launcher.ps1", "persistent-launcher.cmd", "uninstall.ps1"):
+    for name in ("install.ps1", "persistent-launcher.ps1", "persistent-launcher.cmd", "uninstall.ps1", "sync-workbuddy-skill.py"):
         shutil.copy2(REPOSITORY_ROOT / "scripts" / name, scripts / name)
     (source / "VERSION").write_text("0.1.0-isolation-test", encoding="utf-8")
     (source / ".env.example").write_text("INSTALL_TEST_MARKER=default\n", encoding="utf-8")
@@ -163,8 +163,21 @@ def test_independent_source_install_requires_explicit_data_and_config_import(tmp
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows installer contract")
 def test_fresh_install_does_not_import_source_data_and_reinstall_is_clean(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch,
 ) -> None:
+    # Only copy public release inputs. Never package the developer's checkout or local manuscripts.
+    source = tmp_path / "source"
+    scripts = source / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("install.ps1", "persistent-launcher.ps1", "persistent-launcher.cmd", "uninstall.ps1", "sync-workbuddy-skill.py"):
+        shutil.copy2(REPOSITORY_ROOT / "scripts" / name, scripts / name)
+    (source / "VERSION").write_text("0.1.0-test")
+    (source / "apps/web/dist").mkdir(parents=True)
+    (source / "apps/web/dist/index.html").write_text("ok")
+    (source / ".runtime").mkdir()
+    (source / ".runtime/marker").touch()
+    shutil.copytree(SKILL_SOURCE, source / "skills/wechat-visual-director")
+    monkeypatch.setattr(f"{__name__}.INSTALLER", scripts / "install.ps1")
     install_root = tmp_path / "installed"
     host_home = tmp_path / "host"
     stale_codex_skill = host_home / ".codex" / "skills" / "wechat-visual-director"
@@ -186,6 +199,8 @@ def test_fresh_install_does_not_import_source_data_and_reinstall_is_clean(
     assert first["legacy_data_migration_requested"] is False
     assert first["migrated"]["database"] is False
     assert first["host_registration"]["codex_skill_root"] == str(stale_codex_skill)
+    backup = Path(first["host_registration"]["backup_root"])
+    assert (backup / "codex/apps/old-source.py").read_text() == "stale"
     assert not (install_root / "data" / "visual-director.db").exists()
     version_root = Path(first["app_root"])
     assert not (version_root / ".runtime").exists()

@@ -104,7 +104,7 @@ def test_old_source_changed_after_migration_requires_review_not_silent_loss(tmp_
     make_dataset(source / "data", ["old"])
     prepare_user_profile(home, source)
     with sqlite3.connect(source / "data/visual-director.db") as connection:
-        connection.execute("INSERT INTO tasks VALUES ('written-by-old-version', '2026-10-26')")
+        connection.execute("INSERT INTO tasks (id, updated_at) VALUES ('written-by-old-version', '2026-10-26')")
     with pytest.raises(DataRecoveryError) as error:
         prepare_user_profile(home, source)
     assert error.value.code == "shared_history_conflict"
@@ -203,7 +203,7 @@ def _package(tmp_path):
     source = tmp_path / "package"
     scripts = source / "scripts"
     scripts.mkdir(parents=True)
-    for name in ("install.ps1", "persistent-launcher.ps1", "persistent-launcher.cmd", "uninstall.ps1", "manage-user-profile.py"):
+    for name in ("install.ps1", "persistent-launcher.ps1", "persistent-launcher.cmd", "uninstall.ps1", "manage-user-profile.py", "sync-workbuddy-skill.py"):
         shutil.copy2(REPO / "scripts" / name, scripts / name)
     shutil.copytree(REPO / "skills/wechat-visual-director", source / "skills/wechat-visual-director")
     api = source / "apps/api/src/visual_director"
@@ -217,7 +217,7 @@ def _package(tmp_path):
     (scripts / "mock-cli.py").write_text('''import json, os, sqlite3, sys
 with sqlite3.connect(os.environ['VISUAL_DIRECTOR_DB']) as c:
     c.execute('CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, updated_at TEXT NOT NULL)')
-    if sys.argv[1] == 'create': c.execute("INSERT INTO tasks VALUES (?, '2026-10-26')", (sys.argv[2],))
+    if sys.argv[1] == 'create': c.execute("INSERT INTO tasks (id, updated_at) VALUES (?, '2026-10-26')", (sys.argv[2],))
     ids = [r[0] for r in c.execute('SELECT id FROM tasks ORDER BY id')]
 print(json.dumps(dict(ok=True, refused={}, ids=ids, data=os.environ['VISUAL_DIRECTOR_DATA_ROOT'], app=os.environ['VISUAL_DIRECTOR_PROJECT_ROOT'], api=os.environ.get('VISUAL_DIRECTOR_API_BASE'))))
 ''', encoding="utf-8")

@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import uuid
+from contextlib import asynccontextmanager
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Literal
@@ -46,7 +47,7 @@ from .cover_geometry import (
 )
 from .brand import brand_asset_path, load_brand_profile, public_brand_profile
 from .blind_review import BLIND_REVIEW_DIMENSIONS, BlindReviewDataset, load_blind_review_dataset
-from .parser import classify_article, parse_markdown
+from .parser import SOURCE_PARSER_VERSION, classify_article, legacy_notes_affect_output, parse_markdown
 from .preflight import PREFLIGHT_RULESET_VERSION, PREFLIGHT_SCHEMA_VERSION, blocks_draft, blocks_planning, run_preflight
 from .image_provider import (
     DEFAULT_AGNES_ENDPOINT,
@@ -97,6 +98,8 @@ from .image_intent import (
 )
 from .plan_schema import rebind_component_lists, validate_plan_for_article
 from .renderer import render_preview
+from .image_occurrences import images_match_article
+from .markdown_images import contains_unbound_image
 from .delivery_markup import preserve_wechat_decorative_nodes
 from .theme_gallery import THEME_GALLERY_SCHEMA_VERSION, build_theme_gallery
 from .theme_history import undo_theme_appearance
@@ -120,7 +123,7 @@ from .publication import (
     check_frozen_html,
     describe_html_compatibility_blockers,
     hash_json,
-    materialize_preview_document,
+    materialize_document_images,
     render_frozen_asset_urls,
     replace_asset_urls,
     strip_workbench_editor_attributes,
@@ -146,7 +149,10 @@ from .delivery import (
     extract_delivery_body,
 )
 from .wechat_publisher import WechatDraftPublisher
-from .repository import NotFoundError, PlanAlreadyExistsError, PublicationLockedError, Repository, VersionConflictError
+from .draft_recovery import recover_interrupted_drafts, run_wechat_draft
+from .repository import (
+    MetadataConflictError, NotFoundError, PlanAlreadyExistsError, PublicationLockedError, Repository, VersionConflictError,
+)
 from .software_update import SoftwareUpdate
 from .version import TASK_WORKFLOW_CONTRACT_VERSION, application_version, runtime_identity
 
@@ -260,8 +266,23 @@ class PublicationMetadataRequest(BaseModel):
     show_cover_pic: bool = True
 
 
+class SavePublicationMetadataRequest(PublicationMetadataRequest):
+    # Optional for older callers. Do not include the baseline in frozen metadata.
+    expected_metadata: PublicationMetadataRequest | None = None
+
+
+class DeliveryGuard(BaseModel):
+    task_id: str
+    plan_id: str
+    plan_revision: int
+    content_revision: int
+    body_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    cover_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class ContentEditRequest(BaseModel):
     expected_revision: int = Field(ge=0)
+    expected_delivery_guard: DeliveryGuard | None = None
     target: str = Field(pattern="^(title|block)$")
     block_id: str | None = Field(default=None, pattern=r"^block-\d{3}$")
     content: Any
@@ -270,6 +291,7 @@ class ContentEditRequest(BaseModel):
 class FreezePublicationRequest(BaseModel):
     expected_task_version: int = Field(ge=1)
     expected_content_revision: int | None = Field(default=None, ge=0)
+    expected_delivery_guard: DeliveryGuard | None = None
     metadata: PublicationMetadataRequest = Field(default_factory=PublicationMetadataRequest)
 
 
@@ -549,7 +571,14 @@ def create_app(
     runtime_settings, runtime_env_path = load_runtime_settings(root)
     db_path = database_path or os.environ.get("VISUAL_DIRECTOR_DB", str(root / "apps" / "api" / "data" / "visual-director.db"))
     repository = Repository(db_path)
-    app = FastAPI(title="公众号视觉主编 API", version="0.1.0")
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        recover_interrupted_drafts(repository)
+        repository.retry_asset_cleanup()
+        yield
+
+    app = FastAPI(title="公众号视觉主编 API", version="0.1.0", lifespan=lifespan)
     app.state.repository = repository
     app.state.runtime_identity = runtime_identity(
         project_root=root,
@@ -653,11 +682,11 @@ def create_app(
         allow_headers=["*"],
     )
 
-    def legacy_source(task: dict[str, Any]) -> bool:
-        return task["input_summary"].get("source_parser_version", 1) < 2
+    def source_version(task: dict[str, Any]) -> int:
+        return task["input_summary"].get("source_parser_version", 1)
 
     def source_article(task: dict[str, Any]):
-        return parse_markdown(task["normalized_markdown"], task["title"], legacy_semantics=legacy_source(task))
+        return parse_markdown(task["normalized_markdown"], task["title"], source_parser_version=source_version(task))
 
     def parsed_task_article(task: dict[str, Any]):
         parsed = source_article(task)
@@ -756,17 +785,41 @@ def create_app(
 
     @app.exception_handler(VersionConflictError)
     async def conflict_handler(_: Request, exc: VersionConflictError) -> JSONResponse:
+        if isinstance(exc, MetadataConflictError):
+            return _error(409, "metadata_conflict", str(exc), retryable=False)
         return _error(409, "version_conflict", str(exc), retryable=True)
 
     def ensure_preflight_report(task_id: str) -> dict[str, Any]:
         return repository.ensure_preflight_report(task_id, lambda task: run_preflight(
             task["normalized_markdown"] or task["markdown"],
             title_override=task["title"], requested_article_type=task["article_type"],
-            promote_images=False, legacy_semantics=legacy_source(task),
+            promote_images=False, source_parser_version=source_version(task),
         ).report.to_dict())
 
-    def publication_readiness(task_id: str, *, body_only: bool = False) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    image_mismatch = "正文图片的位置、数量或来源与当前稿件不符。请在主题选择中点击「更新主题渲染」，若没有此按钮，可切换主题后再切回。"
+
+    def asset_hash_matches(path: Path, digest: str) -> bool:
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest() == digest
+
+    def publication_readiness(
+        task_id: str, *, body_only: bool = False,
+        freeze: FreezePublicationRequest | None = None,
+        expected_body_hash: str | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         task = ensure_preflight_report(task_id)
+        if not body_only and task.get("selected_plan_id"):
+            selected = repository.get_plan(task_id, task["selected_plan_id"])
+            repository.ensure_image_slot_states(task_id, selected["id"], selected.get("image_slots", []))
+        snapshot = repository.delivery_snapshot(task_id)
+        task = snapshot.task
+        if freeze and freeze.expected_delivery_guard and (
+            snapshot.guard != freeze.expected_delivery_guard.model_dump()
+            or task["publication_draft_metadata"] != freeze.metadata.model_dump()
+        ):
+            raise VersionConflictError("稿件或交付信息已在其他位置更新，请查看新版后再保存。")
+        if expected_body_hash and expected_body_hash != (snapshot.guard or {}).get("body_hash"):
+            raise VersionConflictError("正文、主题或图片已在其他位置更新，请查看新版后再复制。")
         blockers: list[dict[str, Any]] = []
         checks = {
             "plan_selected": "pending",
@@ -797,13 +850,12 @@ def create_app(
                 "view_frozen_revision",
             )
 
-        plan: dict[str, Any] | None = None
+        plan = snapshot.plan
         if not task.get("selected_plan_id"):
             checks["plan_selected"] = "blocking"
             block("plan_not_selected", "请先选择一套视觉方案", "task", task_id, "select_plan")
         else:
             checks["plan_selected"] = "pass"
-            plan = repository.get_plan(task_id, task["selected_plan_id"])
 
         report = task["input_summary"].get("preflight_report") or {}
         asset_preflight_codes = {
@@ -844,7 +896,7 @@ def create_app(
         else:
             checks["preflight_resolved"] = "pass"
 
-        replacements = repository.list_preflight_asset_replacements(task_id)
+        replacements = snapshot.replacements
         cover_asset = next((item for item in replacements if item["asset_role"] == "cover"), None)
         if cover_asset is None and not body_only:
             block(
@@ -856,6 +908,16 @@ def create_app(
             )
         parsed = parsed_task_article(task)
         source_blocks = [item for item in parsed.blocks if item.type == "image_reference"]
+        if legacy_notes_affect_output(task["normalized_markdown"], task["title"], source_version(task)):
+            block("legacy_private_note", "旧稿的批注影响了正文，请保留当前修改并让 Agent 重新导入原稿。",
+                  "preflight_report", task_id, "edit_source")
+            checks["preflight_resolved"] = "blocking"
+        # Older reports and pasted edits can predate/bypass import-time checks.
+        for item in parsed.blocks:
+            if contains_unbound_image(item.content):
+                block("unbound_image_reference", f"{item.id} 的图片未导入，请将原图改为独立图块。",
+                      "content_block", item.id, "edit_source")
+                checks["preflight_resolved"] = "blocking"
         replacement_by_block = {
             str(item["block_id"]): item
             for item in replacements
@@ -880,8 +942,7 @@ def create_app(
             resource_type: str,
             resource_id: str,
         ) -> None:
-            actual_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
-            if actual_sha256 != expected_sha256:
+            if not asset_hash_matches(path, expected_sha256):
                 block(
                     "selected_asset_hash_mismatch",
                     "已确认资产与登记哈希不一致，请重新上传或生成",
@@ -916,9 +977,7 @@ def create_app(
         selected_states: list[dict[str, Any]] = []
         omit_unusable_suggestions = False
         if plan is not None:
-            if not body_only:
-                repository.ensure_image_slot_states(task_id, plan["id"], plan.get("image_slots", []))
-            selected_states = repository.list_image_slot_states(task_id, plan["id"])
+            selected_states = snapshot.states
             slots_by_id = {slot["image_slot_id"]: slot for slot in plan.get("image_slots", [])}
             for state in selected_states:
                 slot = slots_by_id.get(state["image_slot_id"], {})
@@ -1010,8 +1069,8 @@ def create_app(
                 str(state["image_slot_id"]) for state in selected_states
                 if state["decision"] in {"accepted", "replaced"}
             }
-            document = materialize_preview_document(
-                repository, plan["preview_artifact_id"],
+            document = materialize_document_images(
+                repository.get_artifact(plan["preview_artifact_id"]), selected_states, replacements,
                 adopted_slots=adopted_slots if body_only or omit_unusable_suggestions else None,
             )
             if body_only:
@@ -1031,8 +1090,15 @@ def create_app(
                 source_url: str | None = None,
                 block_id: str | None = None,
                 image_slot_id: str | None = None,
+                expected_digest: str | None = None,
             ) -> None:
-                content = path.read_bytes()
+                try:
+                    content = path.read_bytes()
+                except OSError as exc:
+                    raise VersionConflictError("图片文件已变化，请查看新版后再试。") from exc
+                digest = hashlib.sha256(content).hexdigest()
+                if expected_digest is not None and digest != expected_digest:
+                    raise VersionConflictError("图片文件与确认时不一致，请重新选择图片。")
                 asset_sources.append(
                     {
                         "asset_token": token,
@@ -1045,7 +1111,7 @@ def create_app(
                         "path": path,
                         "content": content,
                         "content_type": content_type,
-                        "output_sha256": hashlib.sha256(content).hexdigest(),
+                        "output_sha256": digest,
                         "width": width,
                         "height": height,
                     }
@@ -1058,6 +1124,7 @@ def create_app(
                     role="cover",
                     resource_type="preflight_asset",
                     resource_id=cover_asset["id"],
+                    expected_digest=cover_asset["output_sha256"],
                     path=cover_path,
                     content_type=cover_type,
                     width=int(cover_asset["width"]),
@@ -1071,6 +1138,7 @@ def create_app(
                     resource_type="preflight_asset",
                     resource_id=asset["id"],
                     path=path,
+                    expected_digest=asset["output_sha256"],
                     content_type=content_type,
                     width=int(asset["width"]),
                     height=int(asset["height"]),
@@ -1088,12 +1156,21 @@ def create_app(
                     resource_type="image_candidate",
                     resource_id=selected["id"],
                     path=path,
+                    expected_digest=selected["output_sha256"],
                     content_type=content_type,
                     width=int(selected["width"]),
                     height=int(selected["height"]),
                     source_url=selected["content_url"],
                     image_slot_id=state["image_slot_id"],
                 )
+            body_sources = {
+                asset["block_id"] or asset["image_slot_id"]: asset["source_url"]
+                for asset in asset_sources if asset["asset_role"] in {"source_body_image", "planned_image"}
+            }
+            if not images_match_article(document, parsed, plan, body_sources,
+                                        legacy=source_version(task) < 3):
+                block("image_placement_mismatch", image_mismatch, "plan", plan["id"], "rerender_theme")
+                checks["assets_complete"] = "blocking"
             if cta_path is not None:
                 with Image.open(cta_path) as cta_image:
                     cta_width, cta_height = cta_image.size
@@ -1166,6 +1243,7 @@ def create_app(
             else:
                 checks["compatibility"] = "pass"
                 prepared = {
+                    "snapshot": snapshot,
                     "task": task,
                     "plan": plan,
                     "report": report,
@@ -2040,7 +2118,7 @@ def create_app(
             for finding in preflight.report.findings
         ]
         input_summary = {
-            "source_parser_version": 2,
+            "source_parser_version": SOURCE_PARSER_VERSION,
             "article_type_source": ("user" if article_type == resolved_type else
                                     "frontmatter" if parsed.frontmatter.get("article_type") == resolved_type else "suggested"),
             "title_source": parsed.title_source if parsed.title_source != "override" else "frontmatter",
@@ -2076,7 +2154,9 @@ def create_app(
             "idempotency_replayed": idempotency_replayed,
         }
 
-    def task_detail(task: dict[str, Any]) -> dict[str, Any]:
+    def task_detail(task_id: str) -> dict[str, Any]:
+        snapshot = repository.delivery_snapshot(task_id)
+        task = snapshot.task
         if not task["review_path"]:
             may_submit = task["input_summary"]["preflight_report"]["planning_allowed"]
             actions = (
@@ -2100,6 +2180,7 @@ def create_app(
             }.get(task["status"], editorial_actions)
         return {
             "task": _public_task(task),
+            "delivery_guard": snapshot.guard,
             "progress": task["progress"],
             "input_summary": task["input_summary"],
             "available_actions": actions,
@@ -2109,28 +2190,30 @@ def create_app(
 
     @app.get("/api/v1/article-tasks/{task_id}")
     def get_task(task_id: str) -> dict[str, Any]:
-        return task_detail(ensure_preflight_report(task_id))
+        ensure_preflight_report(task_id)
+        return task_detail(task_id)
 
     @app.patch("/api/v1/article-tasks/{task_id}/publication-draft")
     def save_publication_draft(
         task_id: str,
-        payload: PublicationMetadataRequest,
+        payload: SavePublicationMetadataRequest,
         operator_id: str = Header("operator", alias="X-Operator-Id"),
     ) -> dict[str, Any]:
         if operator_id not in {"operator", "product_owner"}:
             return _error(422, "invalid_operator", "请选择有效的操作身份")
         return repository.save_publication_draft_metadata(
             task_id=task_id,
-            metadata=payload.model_dump(),
+            metadata=payload.model_dump(exclude={"expected_metadata"}),
+            expected_metadata=payload.expected_metadata.model_dump() if payload.expected_metadata else None,
             operator_id=operator_id,
         )
 
     @app.get("/api/v1/article-tasks/{task_id}/content-editor")
     def get_content_editor(task_id: str) -> Any:
-        task = repository.get_task(task_id)
-        if not task.get("selected_plan_id"):
+        snapshot = repository.delivery_snapshot(task_id)
+        task, plan = snapshot.task, snapshot.plan
+        if not plan:
             return _error(409, "plan_not_selected", "请先生成并选定视觉方案")
-        plan = repository.get_plan(task_id, task["selected_plan_id"])
         parsed = parsed_task_article(task)
         return content_editor_document(
             parsed,
@@ -2138,7 +2221,7 @@ def create_app(
             task_id=task_id,
             plan_id=plan["id"],
             preview_url=f'/api/v1/render-artifacts/{plan["preview_artifact_id"]}/content',
-        )
+        ) | {"delivery_guard": snapshot.guard}
 
     @app.patch("/api/v1/article-tasks/{task_id}/content-editor")
     def save_content_editor(
@@ -2194,24 +2277,23 @@ def create_app(
         saved = repository.save_content_edit_and_refresh_previews(
             task_id=task_id,
             expected_revision=payload.expected_revision,
+            expected_body_hash=payload.expected_delivery_guard.body_hash if payload.expected_delivery_guard else None,
             title=title,
             block_id=block_id,
             content=normalized_content,
             rendered_plans=rendered_plans,
             operator_id=operator_id,
         )
-        selected = next(
-            plan for plan in saved["plans"] if plan["id"] == task["selected_plan_id"]
-        )
-        current_task = repository.get_task(task_id)
-        current_parsed = parsed_task_article(current_task)
+        snapshot = saved["snapshot"]
+        selected = snapshot.plan
+        current_parsed = parsed_task_article(snapshot.task)
         return content_editor_document(
             current_parsed,
             saved["content_edits"],
             task_id=task_id,
             plan_id=selected["id"],
             preview_url=f'/api/v1/render-artifacts/{selected["preview_artifact_id"]}/content',
-        ) | {"saved_at": saved["saved_at"]}
+        ) | {"saved_at": saved["saved_at"], "delivery_guard": snapshot.guard}
 
     @app.get("/api/v1/article-tasks/{task_id}/publication-readiness")
     def get_publication_readiness(task_id: str) -> dict[str, Any]:
@@ -2246,6 +2328,8 @@ def create_app(
             "expected_content_revision": payload.expected_content_revision,
             "metadata": payload.metadata.model_dump(mode="json"),
         }
+        if payload.expected_delivery_guard:
+            request_value["expected_delivery_guard"] = payload.expected_delivery_guard.model_dump()
         request_hash = hash_json(request_value)
         replay = repository.get_idempotent_resource(
             scope="freeze",
@@ -2262,7 +2346,7 @@ def create_app(
                 ),
                 "task": _public_task(task),
             }
-        readiness, prepared = publication_readiness(task_id)
+        readiness, prepared = publication_readiness(task_id, freeze=payload)
         if not readiness["ready"] or prepared is None:
             return _error(
                 409,
@@ -2337,6 +2421,7 @@ def create_app(
             request_hash=request_hash,
             revision=revision_payload,
             assets=stored_assets,
+            expected_commit_key=prepared["snapshot"].commit_key,
         )
         return {
             "revision": _public_publication_revision(
@@ -2382,6 +2467,7 @@ def create_app(
         plan_id: str = Query(..., min_length=1),
         plan_revision: int = Query(..., ge=1),
         content_revision: int = Query(..., ge=0),
+        expected_body_hash: str | None = Query(default=None, min_length=1),
         x_local_intent: str | None = Header(default=None, alias="X-Local-Intent"),
     ) -> Any:
         if not _local_settings_request(request, x_local_intent):
@@ -2397,7 +2483,9 @@ def create_app(
                     or repository.get_plan(task_id, plan_id)["revision"] != plan_revision
                 ):
                     raise VersionConflictError("正文或主题已更新，尚未复制。请刷新工作台后再试")
-                readiness, prepared = publication_readiness(task_id, body_only=True)
+                readiness, prepared = publication_readiness(
+                    task_id, body_only=True, expected_body_hash=expected_body_hash,
+                )
             if prepared is None:
                 blockers = readiness["blockers"]
                 if blockers:
@@ -2412,6 +2500,11 @@ def create_app(
                 lambda asset_id: f"asset://{asset_id}",
                 read_asset=lambda asset_id: (by_id[asset_id]["content"], by_id[asset_id]["content_type"]),
             )
+            guard = prepared["snapshot"].guard
+            if (not guard or guard["plan_id"] != plan_id or guard["plan_revision"] != plan_revision
+                    or guard["content_revision"] != content_revision
+                    or guard["body_hash"] != (repository.delivery_snapshot(task_id).guard or {}).get("body_hash")):
+                raise VersionConflictError("正文、主题或图片已在其他位置更新，请查看新版后再复制。")
         except ClipboardPreparationError as exc:
             return _error(409, exc.code, str(exc))
         except (ValueError, OSError):
@@ -2529,44 +2622,20 @@ def create_app(
         request_hash = hash_json(
             {"revision_id": revision_id, **payload.model_dump(mode="json"), "operator_id": operator_id}
         )
-        operation, started_task, replayed = repository.begin_wechat_draft_operation(
-            revision_id=revision_id,
-            draft_slot=payload.draft_slot,
-            expected_task_version=payload.expected_task_version,
-            idempotency_key=idempotency_key,
-            request_hash=request_hash,
-            confirmed_by=operator_id,
+        task_id = repository.get_publication_revision(revision_id)["task_id"]
+        operation, task, replayed = run_wechat_draft(
+            repository, app.state.wechat_publisher, task_id=task_id, scope="create_wechat_draft",
+            idempotency_key=idempotency_key, request_hash=request_hash,
+            begin=lambda: repository.begin_wechat_draft_operation(
+                revision_id=revision_id,
+                draft_slot=payload.draft_slot,
+                expected_task_version=payload.expected_task_version,
+                idempotency_key=idempotency_key,
+                request_hash=request_hash,
+                confirmed_by=operator_id,
+            ),
         )
-        if replayed:
-            return {"operation": operation, "task": _public_task(started_task), "idempotency_replayed": True}
-
-        revision = repository.get_publication_revision(revision_id)
-        try:
-            result = app.state.wechat_publisher.publish(
-                revision,
-                repository.list_publication_assets(revision_id),
-                repository.get_publication_asset,
-            )
-        except (NotFoundError, OSError, ValueError) as error:
-            result_status = "failed"
-            result_media_id = None
-            result_error = {
-                "code": "delivery_bundle_invalid",
-                "message": str(error),
-                "retryable": True,
-            }
-        else:
-            result_status = result.status
-            result_media_id = result.media_id
-            result_error = result.error
-        operation, finished_task = repository.finish_wechat_draft_operation(
-            operation_id=operation["id"],
-            expected_task_version=started_task["version"],
-            status=result_status,
-            media_id=result_media_id,
-            error=result_error,
-        )
-        return {"operation": operation, "task": _public_task(finished_task), "idempotency_replayed": False}
+        return {"operation": operation, "task": _public_task(task), "idempotency_replayed": replayed}
 
     @app.get("/api/v1/draft-operations/{operation_id}")
     def get_draft_operation(operation_id: str) -> dict[str, Any]:
@@ -2598,44 +2667,20 @@ def create_app(
         request_hash = hash_json(
             {"operation_id": operation_id, **payload.model_dump(mode="json"), "operator_id": operator_id}
         )
-        operation, started_task, replayed = repository.retry_wechat_draft_operation(
-            operation_id=operation_id,
-            expected_task_version=payload.expected_task_version,
-            expected_operation_version=payload.expected_operation_version,
-            idempotency_key=idempotency_key,
-            request_hash=request_hash,
-            operator_id=operator_id,
+        task_id = repository.get_draft_operation(operation_id)["task_id"]
+        operation, task, replayed = run_wechat_draft(
+            repository, app.state.wechat_publisher, task_id=task_id, scope="retry_wechat_draft",
+            idempotency_key=idempotency_key, request_hash=request_hash,
+            begin=lambda: repository.retry_wechat_draft_operation(
+                operation_id=operation_id,
+                expected_task_version=payload.expected_task_version,
+                expected_operation_version=payload.expected_operation_version,
+                idempotency_key=idempotency_key,
+                request_hash=request_hash,
+                operator_id=operator_id,
+            ),
         )
-        if replayed:
-            return {"operation": operation, "task": _public_task(started_task), "idempotency_replayed": True}
-
-        revision = repository.get_publication_revision(operation["revision_id"])
-        try:
-            result = app.state.wechat_publisher.publish(
-                revision,
-                repository.list_publication_assets(revision["id"]),
-                repository.get_publication_asset,
-            )
-        except (NotFoundError, OSError, ValueError) as error:
-            result_status = "failed"
-            result_media_id = None
-            result_error = {
-                "code": "delivery_bundle_invalid",
-                "message": str(error),
-                "retryable": True,
-            }
-        else:
-            result_status = result.status
-            result_media_id = result.media_id
-            result_error = result.error
-        operation, finished_task = repository.finish_wechat_draft_operation(
-            operation_id=operation["id"],
-            expected_task_version=started_task["version"],
-            status=result_status,
-            media_id=result_media_id,
-            error=result_error,
-        )
-        return {"operation": operation, "task": _public_task(finished_task), "idempotency_replayed": False}
+        return {"operation": operation, "task": _public_task(task), "idempotency_replayed": replayed}
 
     @app.post("/api/v1/draft-operations/{operation_id}/retry")
     def retry_mock_draft_operation(
@@ -2702,7 +2747,7 @@ def create_app(
             )
         except ValueError as exc:
             return _error(422, "finding_not_acknowledgeable", str(exc))
-        return task_detail(task)
+        return task_detail(task_id)
 
     @app.post("/api/v1/article-tasks/{task_id}/preflight/findings/{finding_code}/replace-asset")
     async def replace_preflight_asset(
@@ -2760,7 +2805,7 @@ def create_app(
             )
         except ValueError as exc:
             return _error(422, "finding_not_replaceable", str(exc))
-        return task_detail(task)
+        return task_detail(task_id)
 
     @app.post("/api/v1/article-tasks/{task_id}/generate-plans", status_code=202)
     def start_plan_generation(task_id: str, payload: GeneratePlansRequest) -> dict[str, Any]:
@@ -2774,7 +2819,7 @@ def create_app(
         # a legacy task. Compute a missing preflight report in memory only.
         preflight_report = current["input_summary"].get("preflight_report") or run_preflight(
             current["normalized_markdown"] or current["markdown"], title_override=current["title"],
-            requested_article_type=current["article_type"], promote_images=False, legacy_semantics=legacy_source(current),
+            requested_article_type=current["article_type"], promote_images=False, source_parser_version=source_version(current),
         ).report.to_dict()
         pending = [f for f in preflight_report.get("findings", []) if blocks_planning(f)]
         if preflight_report.get("status") == "BLOCK" or pending:
@@ -4543,8 +4588,62 @@ def create_app(
         return FileResponse(path, media_type=content_type, filename=path.name)
 
     @app.get("/api/v1/render-artifacts/{artifact_id}/content", response_class=HTMLResponse)
-    def preview_content(artifact_id: str) -> HTMLResponse:
-        document = materialize_preview_document(repository, artifact_id)
+    def preview_content(artifact_id: str, expected_body_hash: str | None = None) -> Response:
+        def blocked(message: str) -> HTMLResponse:
+            return HTMLResponse(
+                '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+                '<body><main role="alert"><h2>请先检查正文图片</h2>'
+                f'<p>{html.escape(message)}</p></main></body></html>',
+                status_code=409,
+            )
+
+        artifact = repository.get_artifact_record(artifact_id)
+        task_id = artifact["task_id"]
+        if expected_body_hash is not None:
+            snapshot = repository.delivery_snapshot(task_id)
+            plan = snapshot.plan
+            if (not plan or plan["preview_artifact_id"] != artifact_id
+                    or expected_body_hash != snapshot.guard["body_hash"]):
+                return HTMLResponse(
+                    '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+                    '<body data-delivery-conflict><main role="alert">稿件已在其他位置更新，请查看新版。</main></body></html>',
+                    status_code=409, headers={"Cache-Control": "no-store"},
+                )
+            task, states, replacements = snapshot.task, snapshot.states, snapshot.replacements
+        else:
+            states = repository.list_image_slot_states(task_id, artifact["plan_id"])
+            replacements = repository.list_preflight_asset_replacements(task_id)
+        document = materialize_document_images(artifact["html"], states, replacements)
+        has_images = (any(item["asset_role"] == "body_image" for item in replacements)
+                      or any(s["decision"] in {"accepted", "replaced"} for s in states)
+                      or "/api/v1/preflight-assets/" in document or "/api/v1/image-candidates/" in document)
+        if expected_body_hash is None:
+            plan = repository.get_plan(task_id, artifact["plan_id"]) if has_images else None
+            task = repository.get_task(task_id) if plan else None
+        if has_images and plan and plan["preview_artifact_id"] == artifact_id:
+            images = {
+                item["block_id"]: item for item in replacements
+                if item["asset_role"] == "body_image"
+            }
+            for state in states:
+                if state["decision"] in {"accepted", "replaced"}:
+                    selected = next((item for item in state["candidates"]
+                                     if item["id"] == state["selected_candidate_id"]), None)
+                    if selected is None:
+                        return blocked("已采用的图片不存在，请重新选择或跳过该图片。")
+                    images[state["image_slot_id"]] = selected
+            if not images_match_article(document, parsed_task_article(task), plan,
+                                        {key: asset["content_url"] for key, asset in images.items()},
+                                        legacy=source_version(task) < 3):
+                return blocked(image_mismatch)
+            for key, asset in images.items():
+                try:
+                    load = repository.get_preflight_asset if key.startswith("block-") else repository.get_image_candidate_asset
+                    path, _ = load(asset["id"])
+                    if not asset_hash_matches(path, asset["output_sha256"]):
+                        return blocked("图片文件与确认时的内容不一致，请重新上传或选择图片。")
+                except (NotFoundError, OSError):
+                    return blocked("无法读取已确认的图片文件，请重新上传或选择图片。")
         return HTMLResponse(
             content=document,
             headers={

@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { absoluteApiUrl } from "@/lib/api";
+import { absoluteApiUrl, getTask, PublicationMetadataConflict } from "@/lib/api";
+import { listLocalEdits, localEditPrefix, newEditId } from "@/lib/local-edits";
 import { ArticlePreviewViewport } from "@/components/article-preview-viewport";
 import { ResilientPreviewFrame } from "@/components/resilient-preview-frame";
 import type {
@@ -25,10 +26,10 @@ type PublicationPanelProps = {
   readiness: PublicationReadiness | null;
   revision: PublicationRevision | null;
   task: Task;
-  onAutosave: (metadata: PublicationMetadata) => Promise<void>;
+  onAutosave: (metadata: PublicationMetadata, expected: PublicationMetadata) => Promise<PublicationMetadata>;
   onContinueEditing: () => Promise<void>;
   onCopy: (uploadImages?: boolean) => Promise<void>;
-  onFreeze: (metadata: PublicationMetadata) => Promise<void>;
+  onFreeze: (flush: () => Promise<PublicationMetadata>) => Promise<void>;
   onReviewBlocker?: (target: BlockerTarget) => void;
   onPublish: () => Promise<void>;
   onRetry: () => Promise<void>;
@@ -74,6 +75,35 @@ function describeBlockers(blockers: PublicationBlocker[]) {
   });
 }
 
+function sameDraft(a: PublicationMetadata, b: PublicationMetadata) {
+  return a.author === b.author && a.digest === b.digest
+    && a.content_source_url === b.content_source_url && a.show_cover_pic === b.show_cover_pic;
+}
+
+type DraftCopy = { key: string; version: number; value: PublicationMetadata };
+
+function localDrafts(prefix: string): DraftCopy[] {
+  return listLocalEdits(prefix).flatMap(key => {
+    try {
+      const version = Number(key.slice(prefix.length).split(":")[0]);
+      if (!Number.isInteger(version) || version < 1) return [];
+      const value = JSON.parse(localStorage.getItem(key) ?? "null");
+      if (typeof value?.author === "string" && typeof value.digest === "string"
+          && typeof value.content_source_url === "string" && typeof value.show_cover_pic === "boolean") {
+        return [{ key, version, value }];
+      }
+    } catch { /* Don't let damaged browser storage block editing. */ }
+    return [];
+  });
+}
+
+function removeCopy(key: string | undefined, expected?: PublicationMetadata) {
+  if (!key) return;
+  try {
+    if (!expected || localStorage.getItem(key) === JSON.stringify(expected)) localStorage.removeItem(key);
+  } catch { /* Browser storage may be disabled. */ }
+}
+
 export function PublicationPanel({
   busy,
   copyFallbackAvailable = false,
@@ -93,31 +123,118 @@ export function PublicationPanel({
   onResolveUnknown,
 }: PublicationPanelProps) {
   const [metadata, setMetadata] = useState<PublicationMetadata>(task.publication_draft_metadata);
-  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("saved");
-  const autosaveRef = useRef(onAutosave);
+  const [saveState, setSaveState] = useState<"saving" | "saved" | "error" | "conflict">("saved");
+  // The router keys this panel's page by task. A same-task refresh (e.g.
+  // after replacing a cover) can predate our most recent acknowledgement.
+  const confirmed = useRef(metadata);
+  const uncertain = useRef<PublicationMetadata | null>(null);
+  const latest = useRef(metadata);
+  const saving = useRef<Promise<PublicationMetadata> | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const prefix = localEditPrefix(task.id, "metadata");
+  const [owner] = useState(newEditId);
+  const copyKey = useRef<string | undefined>(undefined);
+  const [copies, setCopies] = useState<DraftCopy[]>([]);
+  const [backupFailed, setBackupFailed] = useState(false);
   const detailsRef = useRef<HTMLDetailsElement>(null);
+  const fieldsRef = useRef<HTMLDetailsElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
 
   useEffect(() => {
-    autosaveRef.current = onAutosave;
-  }, [onAutosave]);
+    if (!detailsRef.current || !fieldsRef.current) return;
+    const drafts = localDrafts(prefix).filter(({ key, value }) => {
+      if (!sameDraft(confirmed.current, value)) return true;
+      removeCopy(key, value);
+      return false;
+    });
+    if (drafts.length) {
+      setCopies(drafts);
+      detailsRef.current.open = fieldsRef.current.open = true;
+    }
+    // A different tab may still be saving or discarding a displayed copy.
+    const retireCopy = (event: StorageEvent) => {
+      if (event.key?.startsWith(prefix)) setCopies(items => items.filter(copy => copy.key !== event.key));
+    };
+    window.addEventListener("storage", retireCopy);
+    return () => {
+      window.clearTimeout(timer.current);
+      window.removeEventListener("storage", retireCopy);
+    };
+  }, [prefix]);
 
-  useEffect(() => {
-    setMetadata(task.publication_draft_metadata);
+  async function saveUntilCurrent() {
+    while (uncertain.current || !sameDraft(confirmed.current, latest.current)) {
+      // Do not start a follow-up write from an editor the author has left.
+      if (!detailsRef.current) throw new Error("已离开发布信息编辑页");
+      const sent = latest.current;
+      try {
+        // After a lost response, advance the baseline only if the server
+        // confirms our own attempt. An unrelated change must still yield 409.
+        if (uncertain.current && !sameDraft(uncertain.current, sent)) {
+          const current = (await getTask(task.id)).task.publication_draft_metadata;
+          if (sameDraft(current, uncertain.current)) confirmed.current = current;
+          if (sent !== latest.current || !detailsRef.current) continue;
+        }
+        uncertain.current = sent;
+        const saved = await onAutosave(sent, confirmed.current);
+        if (!sameDraft(saved, sent)) throw new Error("保存结果与发布信息不一致");
+        confirmed.current = saved;
+        uncertain.current = null;
+      } catch (reason) {
+        if (reason instanceof PublicationMetadataConflict) {
+          setSaveState("conflict");
+          if (detailsRef.current && fieldsRef.current) detailsRef.current.open = fieldsRef.current.open = true;
+          throw reason;
+        }
+        if (sent !== latest.current) continue;
+        setSaveState("error");
+        throw reason;
+      }
+    }
+    removeCopy(copyKey.current);
     setSaveState("saved");
-  }, [task.id, task.publication_draft_metadata]);
+    return latest.current;
+  }
 
-  useEffect(() => {
-    if (revision) return;
-    if (JSON.stringify(metadata) === JSON.stringify(task.publication_draft_metadata)) return;
+  function flushMetadata() {
+    window.clearTimeout(timer.current);
+    if (!saving.current) {
+      setSaveState("saving");
+      saving.current = saveUntilCurrent().finally(() => { saving.current = null; });
+    }
+    return saving.current;
+  }
+
+  function edit(next: PublicationMetadata) {
+    latest.current = next;
+    setMetadata(next);
+    window.clearTimeout(timer.current);
+    if (!saving.current && !uncertain.current && sameDraft(confirmed.current, next)) {
+      removeCopy(copyKey.current);
+      setSaveState("saved");
+      return true;
+    }
+    let backedUp = true;
+    try {
+      const key = `${prefix}${task.version}:${owner}`;
+      localStorage.setItem(key, JSON.stringify(next));
+      if (copyKey.current !== key) removeCopy(copyKey.current);
+      copyKey.current = key;
+    } catch {
+      backedUp = false;
+    }
+    setBackupFailed(!backedUp);
     setSaveState("saving");
-    const timer = window.setTimeout(() => {
-      void autosaveRef.current(metadata)
-        .then(() => setSaveState("saved"))
-        .catch(() => setSaveState("error"));
-    }, 650);
-    return () => window.clearTimeout(timer);
-  }, [metadata, revision, task.publication_draft_metadata]);
+    if (!saving.current) {
+      timer.current = window.setTimeout(() => void flushMetadata().catch(() => undefined), 650);
+    }
+    return backedUp;
+  }
+
+  function discard(copy: DraftCopy) {
+    removeCopy(copy.key, copy.value);
+    setCopies(previous => previous.filter(item => item.key !== copy.key));
+  }
 
   if (revision) {
     const succeeded = operation?.status === "succeeded";
@@ -287,6 +404,8 @@ export function PublicationPanel({
       ? `待处理：${blockedHint}`
       : "交付检查已通过";
   const actionTitle = publisher?.ready ? "创建公众号草稿" : "保存最终版本";
+  const conflict = saveState === "conflict";
+  const locked = busy === "freeze" || busy === "publish" || conflict;
   return (
     <div className={`publication-toolbar${readiness?.ready ? " is-ready" : ""}`} aria-label="草稿交付">
       <div className="publication-toolbar-action" title={statusText}>
@@ -295,10 +414,10 @@ export function PublicationPanel({
           aria-controls={blocked ? "publication-toolbar-popover" : undefined}
           aria-expanded={blocked ? detailsOpen : undefined}
           className={blocked ? "publication-action-blocked" : undefined}
-          disabled={readiness === null || Boolean(busy)}
+          disabled={readiness === null || Boolean(busy) || conflict}
           onClick={() => {
             if (readiness?.ready) {
-              void onFreeze(metadata);
+              void onFreeze(flushMetadata);
             } else if (blocked && detailsRef.current) {
               detailsRef.current.open = !detailsRef.current.open;
             }
@@ -327,7 +446,7 @@ export function PublicationPanel({
               <strong>交付检查</strong>
             </div>
             <small className={`autosave-state autosave-${saveState}`} aria-live="polite">
-              {saveState === "saving" ? "信息保存中…" : saveState === "error" ? "信息未保存" : ""}
+              {saveState === "saving" ? "信息保存中…" : saveState === "error" || conflict ? "信息未保存" : ""}
             </small>
           </header>
           <p aria-live="polite" className={readiness?.ready ? "publication-toolbar-readiness is-ready" : "publication-toolbar-readiness"}>
@@ -351,14 +470,42 @@ export function PublicationPanel({
               ))}
             </ul>
           ) : null}
-          <details className="publication-optional-details">
+          <details className="publication-optional-details" ref={fieldsRef}>
             <summary>可选：公众号草稿信息</summary>
             <div className="publication-metadata-form">
               <p>仅用于保存到公众号草稿箱。可留空，也可以到公众号后台再填；复制图文不包含这些信息。</p>
-              <label>作者（最多 8 个字符）<input maxLength={8} onChange={(event) => setMetadata({ ...metadata, author: event.target.value })} value={metadata.author} /></label>
-              <label>摘要<textarea maxLength={120} onChange={(event) => setMetadata({ ...metadata, digest: event.target.value })} rows={2} value={metadata.digest} /></label>
-              <label>原文链接<input onChange={(event) => setMetadata({ ...metadata, content_source_url: event.target.value })} type="url" value={metadata.content_source_url} /></label>
-              <label className="cover-policy"><input checked={metadata.show_cover_pic} onChange={(event) => setMetadata({ ...metadata, show_cover_pic: event.target.checked })} type="checkbox" /><span>在正文中显示封面图（草稿设置）</span></label>
+              {copies.map(copy => (
+                <div key={copy.key} className="publication-toolbar-readiness">
+                  <strong>{copy.version === task.version ? "本机有未确认的发布信息" : "旧版副本"} · 第 {copy.version} 版</strong>
+                  <p style={{ overflowWrap: "anywhere" }}>
+                    作者：{copy.value.author || "空"} · 摘要：{copy.value.digest || "空"} ·
+                    原文链接：{copy.value.content_source_url || "空"} · {copy.value.show_cover_pic ? "显示" : "隐藏"}封面图
+                  </p>
+                  <p>恢复将替换下方的发布信息，也可以只复制需要的内容。</p>
+                  <button type="button" disabled={locked || saveState !== "saved"} onClick={() => {
+                    if (edit(copy.value)) discard(copy);
+                  }}>恢复并保存发布信息</button>
+                  <button type="button" disabled={locked} onClick={() => discard(copy)}>丢弃副本</button>
+                </div>
+              ))}
+              {backupFailed && saveState !== "saved" ? (
+                <p role="alert">浏览器无法暂存发布信息，保存成功前请勿离开。</p>
+              ) : null}
+              {conflict ? (
+                <div role="alert" className="publication-toolbar-readiness">
+                  发布信息已被其他窗口修改。下方保留了你的输入，未覆盖新版。
+                  {backupFailed
+                    ? <a href={window.location.href} target="_blank" rel="noopener">查看新版发布信息</a>
+                    : <button type="button" onClick={() => window.location.reload()}>查看新版发布信息</button>}
+                </div>
+              ) : null}
+              {saveState === "error" ? (
+                <button type="button" disabled={locked} onClick={() => void flushMetadata().catch(() => undefined)}>重试保存发布信息</button>
+              ) : null}
+              <label>作者（最多 8 个字符）<input readOnly={locked} maxLength={8} onChange={(event) => edit({ ...metadata, author: event.target.value })} value={metadata.author} /></label>
+              <label>摘要<textarea readOnly={locked} maxLength={120} onChange={(event) => edit({ ...metadata, digest: event.target.value })} rows={2} value={metadata.digest} /></label>
+              <label>原文链接<input readOnly={locked} maxLength={500} onChange={(event) => edit({ ...metadata, content_source_url: event.target.value })} type="url" value={metadata.content_source_url} /></label>
+              <label className="cover-policy"><input disabled={locked} checked={metadata.show_cover_pic} onChange={(event) => edit({ ...metadata, show_cover_pic: event.target.checked })} type="checkbox" /><span>在正文中显示封面图（草稿设置）</span></label>
             </div>
           </details>
         </div>

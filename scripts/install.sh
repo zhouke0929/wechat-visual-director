@@ -49,6 +49,35 @@ case "$VERSION_ROOT" in
   *) printf '%s\n' '{"ok":false,"error":{"code":"unsafe_version_root"}}'; exit 2 ;;
 esac
 
+PREVIOUS_VERSION=""
+if [[ -e "$MANIFEST" || -e "$HISTORY" ]]; then
+  PREVIOUS_VERSION="$("$UTILITY_PYTHON" - "$MANIFEST" "$HISTORY" "$VERSION" <<'PY'
+import json, re, sys
+from pathlib import Path
+manifest, history = map(Path, sys.argv[1:3])
+pattern = r"[0-9A-Za-z][0-9A-Za-z.-]{0,63}"
+code = "install_history_invalid"
+try:
+    if history.exists():
+        previous = json.loads(history.read_text(encoding="utf-8-sig"))["last_version"]
+        if not re.fullmatch(pattern, previous):
+            raise ValueError
+    if manifest.exists():
+        code = "existing_manifest_invalid"
+        payload = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        current, previous = payload["current_version"], payload.get("previous_version") or ""
+        if not re.fullmatch(pattern, current) or (previous and not re.fullmatch(pattern, previous)):
+            raise ValueError
+        if current != sys.argv[3]:
+            previous = current
+    print(previous)
+except (KeyError, OSError, TypeError, ValueError):
+    print(json.dumps({"ok": False, "error": {"code": code, "message": "Invalid install metadata."}}))
+    sys.exit(2)
+PY
+)" || { printf '%s\n' "$PREVIOUS_VERSION"; exit 2; }
+fi
+
 if [[ -d "$VERSION_ROOT" ]]; then
   rm -rf "$VERSION_ROOT"
 fi
@@ -60,7 +89,7 @@ mkdir -p "$VERSION_ROOT" "$DATA_ROOT" "$CONFIG_ROOT" "$RUNTIME_ROOT" "$INSTALL_R
     --exclude='.git' --exclude='.tmp' --exclude='.pnpm-store' --exclude='artifacts' \
     --exclude='.runtime' \
     --exclude='apps/api/.venv' --exclude='apps/api/data' --exclude='apps/web/node_modules' \
-    --exclude='apps/web/.next' --exclude='.env' --exclude='.env.local' --exclude='*.pyc' --exclude='*.log' \
+    --exclude='apps/web/.next' --exclude='.env' --exclude='.env.local' --exclude='__pycache__' --exclude='*.pyc' --exclude='*.log' \
     .
 ) | tar -xf - -C "$VERSION_ROOT"
 
@@ -123,42 +152,24 @@ fi
   exit 2
 }
 
-PREVIOUS_VERSION=""
-if [[ -f "$MANIFEST" ]]; then
-  PREVIOUS_VERSION="$("$ACTIVE_PYTHON" - "$MANIFEST" "$VERSION" <<'PY'
-import json, sys
-payload = json.load(open(sys.argv[1], encoding="utf-8"))
-current = str(payload.get("current_version") or "")
-print((payload.get("previous_version") or "") if current == sys.argv[2] else current)
-PY
-)"
-elif [[ -f "$HISTORY" ]]; then
-  PREVIOUS_VERSION="$("$ACTIVE_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("last_version", ""))' "$HISTORY")"
-fi
-
+SKILL_SOURCE="$VERSION_ROOT/skills/wechat-visual-director"
+[[ -f "$SKILL_SOURCE/SKILL.md" ]] || { printf '%s\n' '{"ok":false,"error":{"code":"skill_file_missing"}}'; exit 2; }
+HOST_REGISTRATION="$("$ACTIVE_PYTHON" "$VERSION_ROOT/scripts/sync-workbuddy-skill.py" --register "$HOST_HOME" "$INSTALL_ROOT" "$VERSION")" || {
+  if [[ -z "$HOST_REGISTRATION" ]]; then
+    HOST_REGISTRATION='{"ok":false,"error":{"code":"host_skill_registration_failed"}}'
+  fi
+  printf '%s\n' "$HOST_REGISTRATION"
+  exit 2
+}
+export HOST_REGISTRATION
 cp "$VERSION_ROOT/scripts/persistent-launcher.sh" "$INSTALL_ROOT/visual-director"
 cp "$VERSION_ROOT/scripts/uninstall.sh" "$INSTALL_ROOT/uninstall.sh"
 chmod +x "$INSTALL_ROOT/visual-director" "$INSTALL_ROOT/uninstall.sh" "$VERSION_ROOT/scripts/visual-director.sh"
-printf '%s\n' "$VERSION_ROOT" > "$CURRENT_ROOT_FILE"
-
-SKILL_SOURCE="$VERSION_ROOT/skills/wechat-visual-director"
-[[ -f "$SKILL_SOURCE/SKILL.md" ]] || { printf '%s\n' '{"ok":false,"error":{"code":"skill_file_missing"}}'; exit 2; }
-for SKILL_ROOT in "$HOST_HOME/.codex/skills/wechat-visual-director" "$HOST_HOME/.agents/skills/wechat-visual-director" "$HOST_HOME/.config/opencode/skills/wechat-visual-director"; do
-  rm -rf "$SKILL_ROOT"
-  mkdir -p "$SKILL_ROOT"
-  cp -R "$SKILL_SOURCE/." "$SKILL_ROOT/"
-done
-mkdir -p "$HOST_HOME/.config/opencode/commands"
-printf '%s\n' '---' 'description: 创建、排版或继续处理微信公众号视觉主编任务' '---' '' '加载并使用 `wechat-visual-director` Skill 处理下面的请求。严格遵守 Skill 的人工确认与密钥安全门禁。' '' '$ARGUMENTS' > "$HOST_HOME/.config/opencode/commands/wechat-visual-director.md"
 
 INSTALLED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-WORKBUDDY_STATUS=absent
-if [[ -e "$HOST_HOME/.workbuddy" || -L "$HOST_HOME/.workbuddy" ]]; then
-  WORKBUDDY_STATUS="$("$ACTIVE_PYTHON" "$VERSION_ROOT/scripts/sync-workbuddy-skill.py" "$HOST_HOME" "$INSTALL_ROOT" "$VERSION")" || WORKBUDDY_STATUS=not_synced
-fi
-export WORKBUDDY_STATUS
 "$ACTIVE_PYTHON" - "$MANIFEST" "$HISTORY" "$VERSION" "$PREVIOUS_VERSION" "$INSTALL_ROOT" "$VERSION_ROOT" "$DATA_ROOT" "$CONFIG_FILE" "$RUNTIME_ROOT" "$INSTALLED_AT" "$HOST_HOME" "$RUNTIME_MODE" <<'PY'
-import json, os, sys
+import json, os, sys, tempfile
+from pathlib import Path
 (
     manifest_path, history_path, version, previous_version, install_root,
     version_root, data_root, config_file, runtime_root, installed_at,
@@ -176,17 +187,9 @@ manifest = {
     "launcher": f"{install_root}/visual-director",
     "uninstaller": f"{install_root}/uninstall.sh",
     "runtime_mode": runtime_mode,
-    "host_registration": {
-        "codex_skill_root": f"{host_home}/.codex/skills/wechat-visual-director",
-        "workbuddy_status": os.environ["WORKBUDDY_STATUS"],
-        "generic_skill_root": f"{host_home}/.agents/skills/wechat-visual-director",
-        "opencode_skill_root": f"{host_home}/.config/opencode/skills/wechat-visual-director",
-        "opencode_command": f"{host_home}/.config/opencode/commands/wechat-visual-director.md",
-    },
+    "host_registration": json.loads(os.environ["HOST_REGISTRATION"]),
     "installed_at": installed_at,
 }
-with open(manifest_path, "w", encoding="utf-8") as handle:
-    json.dump(manifest, handle, ensure_ascii=False, indent=2)
 history = {
     "schema_version": "install_history.v0.1",
     "last_version": version,
@@ -194,8 +197,24 @@ history = {
     "last_install_at": installed_at,
     "last_uninstall_at": None,
 }
-with open(history_path, "w", encoding="utf-8") as handle:
-    json.dump(history, handle, ensure_ascii=False, indent=2)
+def write_atomic(path, text):
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8")
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            handle.write(text)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+try:
+    write_atomic(Path(manifest_path), json.dumps(manifest, ensure_ascii=False, indent=2))
+    write_atomic(Path(history_path), json.dumps(history, ensure_ascii=False, indent=2))
+    write_atomic(Path(install_root) / "current-root", version_root + "\n")
+except OSError:
+    print(json.dumps({"ok": False, "error": {"code": "install_metadata_write_failed",
+                      "details": {"backup_root": manifest["host_registration"]["backup_root"]}}}))
+    sys.exit(2)
 PY
 
 PYTHON_VERSION="$("$ACTIVE_PYTHON" -c 'import platform; print(platform.python_version())')"
@@ -208,7 +227,11 @@ import json, os, sys
     migrated_publication, migrated_config, migration_requested,
 ) = sys.argv[1:]
 as_bool = lambda value: value.lower() in {"1", "true", "yes"}
-workbuddy = os.environ["WORKBUDDY_STATUS"]
+registration = json.loads(os.environ["HOST_REGISTRATION"])
+workbuddy = registration["workbuddy_status"]
+warnings = [f"workbuddy_skill_{workbuddy}"] if workbuddy in ("preserved", "not_synced") else []
+if registration["backup_root"]:
+    warnings.extend(["host_skill_local_changes_backed_up", f"host_skill_backup: {registration['backup_root']}"])
 payload = {
     "ok": True,
     "schema_version": "skill_install_result.v0.2",
@@ -224,19 +247,13 @@ payload = {
     "launcher": f"{install_root}/visual-director",
     "uninstaller": f"{install_root}/uninstall.sh",
     "skill_root": f"{host_home}/.agents/skills/wechat-visual-director",
-    "host_registration": {
-        "codex_skill_root": f"{host_home}/.codex/skills/wechat-visual-director",
-        "workbuddy_status": workbuddy,
-        "generic_skill_root": f"{host_home}/.agents/skills/wechat-visual-director",
-        "opencode_skill_root": f"{host_home}/.config/opencode/skills/wechat-visual-director",
-        "opencode_command": f"{host_home}/.config/opencode/commands/wechat-visual-director.md",
-    },
+    "host_registration": registration,
     "dependencies_installed": as_bool(dependencies_installed),
     "runtime_mode": runtime_mode,
     "python_version": python_version,
     "bundled_runtime": runtime_mode == "bundled_python",
     "production_workbench_built": True,
-    "warnings": [f"workbuddy_skill_{workbuddy}"] if workbuddy in ("preserved", "not_synced") else [],
+    "warnings": warnings,
     "migrated": {
         "database": as_bool(migrated_db),
         "image_assets": as_bool(migrated_images),

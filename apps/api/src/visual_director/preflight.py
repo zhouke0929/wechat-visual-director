@@ -5,22 +5,18 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
-from .parser import MarkdownInputError, ParsedArticle, parse_markdown
+from .markdown_images import contains_unbound_image, promote_paragraph_images
+from .markdown_syntax import public_markdown
+from .parser import SOURCE_PARSER_VERSION, MarkdownInputError, ParsedArticle, parse_markdown
 
 
 PreflightStatus = Literal["PASS", "REVIEW", "BLOCK"]
 ResolutionPolicy = Literal["ACKNOWLEDGE", "EDIT_SOURCE", "REPLACE_ASSET", "HARD_BLOCK"]
 
 PREFLIGHT_SCHEMA_VERSION = "preflight_report.v0.1"
-PREFLIGHT_RULESET_VERSION = "preflight_rules.v0.4-background-structure"
+PREFLIGHT_RULESET_VERSION = "preflight_rules.v0.5-source-fidelity"
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
-IMAGE_LINE_RE = re.compile(r"^!\[([^\]]*)]\(([^)]+)\)\s*$")
-INLINE_IMAGE_RE = re.compile(r"(?<![\\`])!\[([^\]]*)]\(([^)]+)\)")
-LINKED_IMAGE_RE = re.compile(r"(?<![\\`])!\[([^\]]*)]\[([^\]]*)]")
-LINK_DEFINITION_RE = re.compile(r"^\s{0,3}\[([^\]]+)]:\s+<?([^\s>]+)>?(?:\s+.+)?$")
-FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
-NON_PARAGRAPH_RE = re.compile(r"^\s*(?:[#>|]|[-*+]\s|\d+[.)、]\s)|^ {4}|^\t")
 SECRET_ASSIGNMENT_RE = re.compile(
     r"(?im)\b(?:WECHAT_APP_SECRET|APP_SECRET|APPSECRET|API_KEY|ACCESS_TOKEN|SECRET_KEY)\b"
     r"\s*[:=]\s*['\"]?([A-Za-z0-9_./+\-=]{12,})"
@@ -78,58 +74,10 @@ def _sha256(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _promote_paragraph_images(markdown: str) -> tuple[str, int]:
-    # Keep persisted block IDs stable by applying this only to new imports.
-    prefix = ""
-    if markdown.startswith("---\n"):
-        closing = markdown.find("\n---\n", 4)
-        if closing < 0:
-            return markdown, 0
-        prefix, markdown = markdown[:closing + 5], markdown[closing + 5:]
-    lines = markdown.split("\n")
-    fence = ""
-    prose: set[int] = set()
-    definitions: dict[str, tuple[int, str]] = {}
-    for index, line in enumerate(lines):
-        marker = FENCE_RE.match(line)
-        if marker:
-            token = marker[1]
-            if not fence:
-                fence = token
-            elif token[0] == fence[0] and len(token) >= len(fence) and not line[marker.end():].strip():
-                fence = ""
-        elif not fence and not NON_PARAGRAPH_RE.match(line):
-            definition = LINK_DEFINITION_RE.fullmatch(line)
-            if definition:
-                definitions.setdefault(" ".join(definition[1].split()).casefold(), (index, definition[2]))
-            elif not line.lstrip().startswith("<!--"):
-                prose.add(index)
-    promoted = 0
-    used: set[int] = set()
-    for index in sorted(prose):
-        line = lines[index]
-        if IMAGE_LINE_RE.fullmatch(line.strip()) or "`" in line:
-            continue
-        def resolve(match: re.Match[str]) -> str:
-            definition = definitions.get(" ".join((match[2] or match[1]).split()).casefold())
-            if definition is None:
-                return match[0]
-            used.add(definition[0])
-            return f"![{match[1]}]({definition[1]})"
-        line = LINKED_IMAGE_RE.sub(resolve, line)
-        lines[index], count = INLINE_IMAGE_RE.subn(lambda match: "\n\n" + match[0] + "\n\n", line)
-        promoted += count
-    for index in used:
-        # A definition might also be used by an ordinary reference link.
-        definition = LINK_DEFINITION_RE.fullmatch(lines[index])
-        label = re.escape(definition[1]) if definition else ""
-        if label and not any(re.search(rf"(?<!\!)\[[^\]]+\]\[{label}\]|(?<!\!)\[{label}\](?![(:])", line, re.I)
-                             for number, line in enumerate(lines) if number != index):
-            lines[index] = ""
-    return prefix + "\n".join(lines), promoted
-
-
-def normalize_markdown(markdown: str, *, promote_images: bool = True) -> tuple[str, tuple[AutoRepair, ...]]:
+def normalize_markdown(
+    markdown: str, *, promote_images: bool = True, source_parser_version: int = SOURCE_PARSER_VERSION,
+    line_numbers: list[int] | None = None,
+) -> tuple[str, tuple[AutoRepair, ...]]:
     """Apply only deterministic, semantics-preserving normalizations."""
 
     repairs: list[AutoRepair] = []
@@ -154,8 +102,10 @@ def normalize_markdown(markdown: str, *, promote_images: bool = True) -> tuple[s
             trimmed_count += 1
         cleaned_lines.append(cleaned)
     normalized = "\n".join(cleaned_lines)
+    if source_parser_version >= 3:
+        normalized = public_markdown(normalized)
     if promote_images:
-        normalized, promoted = _promote_paragraph_images(normalized)
+        normalized, promoted = promote_paragraph_images(normalized, line_numbers=line_numbers)
         if promoted:
             repairs.append(AutoRepair("paragraph_images_promoted", f"已将 {promoted} 张正文图片保留为可补传的独立图块"))
     if trimmed_count:
@@ -169,22 +119,19 @@ def normalize_markdown(markdown: str, *, promote_images: bool = True) -> tuple[s
 
 
 def _title_candidates(
-    normalized_markdown: str,
-    parsed: ParsedArticle | None,
+    parsed: ParsedArticle,
     title_override: str | None,
 ) -> list[tuple[str, str]]:
     candidates: list[tuple[str, str]] = []
     override = (title_override or "").strip()
     if override:
         candidates.append(("override", override))
-    if parsed:
-        frontmatter_title = str(parsed.frontmatter.get("title", "")).strip()
-        if frontmatter_title:
-            candidates.append(("frontmatter", frontmatter_title))
-    body = parsed.body if parsed else normalized_markdown
-    h1 = re.search(r"^#\s+(.+?)\s*$", body, flags=re.MULTILINE)
+    frontmatter_title = str(parsed.frontmatter.get("title", "")).strip()
+    if frontmatter_title:
+        candidates.append(("frontmatter", frontmatter_title))
+    h1 = next((b for b in parsed.blocks if b.type == "heading" and b.level == 1), None)
     if h1:
-        candidates.append(("first_h1", h1.group(1).strip()))
+        candidates.append(("first_h1", str(h1.content).strip()))
     return candidates
 
 
@@ -262,6 +209,17 @@ def _asset_findings(parsed: ParsedArticle) -> list[PreflightFinding]:
 
     for block in parsed.blocks:
         if block.type != "image_reference" or not isinstance(block.content, dict):
+            if contains_unbound_image(block.content):
+                findings.append(
+                    PreflightFinding(
+                        code="unbound_image_reference",
+                        message=f"{block.id} 中的图片无法独立导入，请将每张图改为独立图块：单独一行 ![图注](图片地址)。",
+                        resolution_policy="EDIT_SOURCE",
+                        planning_blocking=True,
+                        draft_blocking=True,
+                        block_id=block.id,
+                    )
+                )
             continue
         source = str(block.content.get("source", "")).strip()
         placeholder = bool(block.content.get("placeholder")) or any(
@@ -330,6 +288,7 @@ def _quality_dimensions(findings: list[dict[str, Any]]) -> dict[str, str]:
         "placeholder_image": "publication_readiness",
         "source_image_requires_import": "publication_readiness",
         "unsafe_image_source": "publication_readiness",
+        "unbound_image_reference": "content_blocks",
     }
     rank = {"pass": 0, "warning": 1, "blocking": 2}
     for finding in findings:
@@ -403,6 +362,12 @@ def project_legacy_preflight(summary: dict[str, Any], *, unplanned: bool) -> boo
     return True
 
 
+def _has_text(value: Any) -> bool:
+    if isinstance(value, list):
+        return any(_has_text(item) for item in value)
+    return isinstance(value, str) and bool(value.strip())
+
+
 def run_preflight(
     markdown: str,
     *,
@@ -410,13 +375,23 @@ def run_preflight(
     requested_article_type: str | None = None,
     promote_images: bool = True,
     legacy_semantics: bool = False,
+    source_parser_version: int = SOURCE_PARSER_VERSION,
 ) -> PreflightResult:
-    normalized, repairs = normalize_markdown(markdown, promote_images=promote_images)
+    if legacy_semantics:
+        source_parser_version = 1
     findings: list[PreflightFinding] = []
     parsed: ParsedArticle | None = None
     source_decisions: dict[str, Any] = {}
 
-    if not normalized.strip():
+    line_numbers: list[int] = []
+    try:
+        normalized, repairs = normalize_markdown(
+            markdown, promote_images=promote_images, source_parser_version=source_parser_version, line_numbers=line_numbers,
+        )
+    except MarkdownInputError as exc:
+        normalized, repairs = "", ()
+        findings.append(PreflightFinding("invalid_markdown", str(exc), "HARD_BLOCK", True, True))
+    if not normalized.strip() and not findings:
         findings.append(
             PreflightFinding(
                 code="empty_body",
@@ -426,7 +401,7 @@ def run_preflight(
                 draft_blocking=True,
             )
         )
-    if SECRET_ASSIGNMENT_RE.search(normalized):
+    if SECRET_ASSIGNMENT_RE.search(markdown):
         findings.append(
             PreflightFinding(
                 code="sensitive_credentials",
@@ -437,9 +412,10 @@ def run_preflight(
             )
         )
 
-    if not findings or all(item.code != "empty_body" for item in findings):
+    if normalized.strip() and not findings:
         try:
-            parsed = parse_markdown(normalized, title_override, legacy_semantics=legacy_semantics)
+            parsed = parse_markdown(normalized, title_override, source_parser_version=source_parser_version,
+                                    line_numbers=line_numbers)
         except MarkdownInputError as exc:
             code = "missing_title" if "缺少标题" in str(exc) else "invalid_markdown"
             findings.append(
@@ -455,7 +431,14 @@ def run_preflight(
     canonical_title: str | None = parsed.title if parsed else None
     title_source: str | None = parsed.title_source if parsed else None
     if parsed:
-        candidates = _title_candidates(normalized, parsed, title_override)
+        if source_parser_version >= 3 and not any(
+            b.type == "image_reference" or (b.type not in {"heading", "thematic_break"} and _has_text(b.content))
+            for b in parsed.blocks
+        ):
+            findings.append(PreflightFinding(
+                "empty_body", "未找到正文，请在标题之外提供文字或原图。", "HARD_BLOCK", True, True,
+            ))
+        candidates = _title_candidates(parsed, title_override)
         distinct_titles = {title for _, title in candidates}
         if len(distinct_titles) > 1:
             source_decisions["title_source_conflict"] = {

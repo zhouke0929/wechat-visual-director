@@ -7,11 +7,12 @@ from typing import Any
 
 import yaml
 
+from .markdown_images import standalone_image
+from .markdown_syntax import MarkdownInputError, fenced_lines, mask_inline_code, public_markdown, table_cells
 from .step_content import explicit_step_title
 
 
-class MarkdownInputError(ValueError):
-    pass
+SOURCE_PARSER_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,9 @@ def _is_reference_list(blocks: list[ContentBlock], items: list[str], *, legacy_s
                                       and all(REFERENCE_ITEM_RE.fullmatch(item.strip()) for item in items))
 
 
-def _ordered_step_continuation(first: str, following: str, content_column: int) -> tuple[str, str] | None:
+def _ordered_step_continuation(
+    first: str, following: str, content_column: int, *, current: bool,
+) -> tuple[str, str] | None:
     """Recognize a marked hard break and one aligned prose continuation."""
     head = first.rstrip(" \t")
     if head.endswith("\\"):
@@ -86,7 +89,7 @@ def _ordered_step_continuation(first: str, following: str, content_column: int) 
         or ORDERED_RE.match(detail)
         or UNORDERED_RE.match(detail)
         or HORIZONTAL_RULE_RE.fullmatch(detail)
-        or IMAGE_LINE_RE.fullmatch(detail)
+        or (standalone_image(detail) if current else IMAGE_LINE_RE.fullmatch(detail))
     ):
         return None
     return head, detail
@@ -119,12 +122,26 @@ def _flush_paragraph(blocks: list[ContentBlock], buffer: list[str]) -> None:
     buffer.clear()
 
 
-def parse_markdown(markdown: str, title_override: str | None = None, *, legacy_semantics: bool = False) -> ParsedArticle:
+def parse_markdown(
+    markdown: str, title_override: str | None = None, *,
+    legacy_semantics: bool = False, source_parser_version: int = SOURCE_PARSER_VERSION,
+    line_numbers: list[int] | None = None,
+) -> ParsedArticle:
     if not markdown.strip():
         raise MarkdownInputError("Markdown 文件为空")
 
-    frontmatter, body = _split_frontmatter(markdown)
-    h1_match = re.search(r"^#\s+(.+?)\s*$", body, flags=re.MULTILINE)
+    # Block IDs are positional. Never regroup existing plans when reopening a task.
+    legacy_semantics = legacy_semantics or source_parser_version < 2
+    current = not legacy_semantics and source_parser_version >= 3
+    source = markdown.replace("\r\n", "\n").lstrip("\ufeff")
+    if current:
+        source = public_markdown(source)
+    frontmatter, body = _split_frontmatter(source)
+    line_offset = source.count("\n") - body.count("\n")
+    lines = body.split("\n") if current else body.splitlines()
+    literals = fenced_lines(lines) if current else set()
+    h1_match = next((m for i, line in enumerate(lines) if i not in literals
+                     and (m := re.match(r"^#\s+(.+?)\s*$", line))), None)
     frontmatter_title = str(frontmatter.get("title", "")).strip()
     override = (title_override or "").strip()
     if override:
@@ -138,13 +155,19 @@ def parse_markdown(markdown: str, title_override: str | None = None, *, legacy_s
 
     blocks: list[ContentBlock] = []
     paragraph: list[str] = []
-    lines = body.splitlines()
     cursor = 0
 
     while cursor < len(lines):
         line = lines[cursor]
         stripped = line.strip()
-        if not stripped or stripped.startswith("<!--"):
+        if cursor in literals:
+            _flush_paragraph(blocks, paragraph)
+            start = cursor
+            while cursor in literals:
+                cursor += 1
+            blocks.append(ContentBlock(f"block-{len(blocks) + 1:03d}", "paragraph", "\n".join(lines[start:cursor])))
+            continue
+        if not stripped or (not current and stripped.startswith("<!--")):
             _flush_paragraph(blocks, paragraph)
             cursor += 1
             continue
@@ -161,16 +184,20 @@ def parse_markdown(markdown: str, title_override: str | None = None, *, legacy_s
             cursor += 1
             continue
 
-        image_reference = IMAGE_LINE_RE.fullmatch(stripped)
+        if current:
+            image_reference = standalone_image(stripped)
+        else:
+            old_image = IMAGE_LINE_RE.fullmatch(stripped)
+            image_reference = old_image.groups() if old_image else None
         if image_reference:
             _flush_paragraph(blocks, paragraph)
-            source = image_reference.group(2).strip()
+            alt, source = (part.strip() for part in image_reference)
             blocks.append(
                 ContentBlock(
                     id=f"block-{len(blocks) + 1:03d}",
                     type="image_reference",
                     content={
-                        "alt": image_reference.group(1).strip(),
+                        "alt": alt,
                         "source": source,
                         "placeholder": "picsum.photos" in source.lower(),
                     },
@@ -210,19 +237,37 @@ def parse_markdown(markdown: str, title_override: str | None = None, *, legacy_s
             _flush_paragraph(blocks, paragraph)
             ordered_list = bool(ordered)
             items: list[str] = []
+            start = cursor
+            canonical = True
             while cursor < len(lines):
                 candidate = ORDERED_RE.match(lines[cursor]) if ordered_list else UNORDERED_RE.match(lines[cursor])
                 if not candidate:
                     break
                 raw_item = candidate.group(1)
+                if current and ordered_list:
+                    prefix = lines[cursor][:candidate.start(1)].strip()
+                    number = prefix[:-1]
+                    if items and number == "1" and not lines[cursor - 1].strip():
+                        break
+                    canonical = canonical and number == str(len(items) + 1)
                 item = raw_item.strip()
                 cursor += 1
                 if ordered_list and cursor < len(lines):
-                    step = _ordered_step_continuation(raw_item, lines[cursor], candidate.start(1))
+                    step = _ordered_step_continuation(raw_item, lines[cursor], candidate.start(1), current=current)
                     if step is not None:
                         item = "\n".join(step)
                         cursor += 1
                 items.append(item)
+                if current and ordered_list:
+                    # Blank lines alone don't restart a numbered sequence.
+                    while cursor < len(lines) and not lines[cursor].strip():
+                        cursor += 1
+            if not canonical:
+                # A generated counter would rewrite the author's numbers. Keep
+                # the entire group as authored text, without guessing its meaning.
+                originals = "\n".join(lines[start:cursor]).strip()
+                blocks.append(ContentBlock(f"block-{len(blocks) + 1:03d}", "paragraph", originals))
+                continue
             blocks.append(
                 ContentBlock(
                     f"block-{len(blocks) + 1:03d}",
@@ -265,13 +310,27 @@ def parse_markdown(markdown: str, title_override: str | None = None, *, legacy_s
         if stripped.startswith("|") and stripped.endswith("|"):
             _flush_paragraph(blocks, paragraph)
             rows: list[list[str]] = []
+            header_line = cursor
             while cursor < len(lines):
                 candidate = lines[cursor].strip()
-                if not (candidate.startswith("|") and candidate.endswith("|")):
-                    break
-                # Remove the two outer delimiters, not a run of empty edge cells.
-                cells = [cell.strip() for cell in candidate[1:-1].split("|")]
-                if not all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
+                if current:
+                    if cursor in literals or not re.search(r"(?<!\\)\|", mask_inline_code(candidate)):
+                        break
+                    number = line_offset + cursor + 1
+                    if line_numbers:
+                        number = line_numbers[number - 1]
+                    cells = table_cells(candidate, number)
+                    if rows and len(cells) != len(rows[0]):
+                        raise MarkdownInputError(
+                            f"第 {number} 行表格有 {len(cells)} 列，表头有 {len(rows[0])} 列，"
+                            "请补齐单元格或将内容中的竖线写成 \\|"
+                        )
+                else:
+                    if not (candidate.startswith("|") and candidate.endswith("|")):
+                        break
+                    cells = [cell.strip() for cell in candidate[1:-1].split("|")]
+                separator = all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells)
+                if not separator or (current and cursor != header_line + 1):
                     rows.append(cells)
                 cursor += 1
             if rows:
@@ -295,6 +354,22 @@ def parse_markdown(markdown: str, title_override: str | None = None, *, legacy_s
         image_reference_count=image_count,
         source_hash=source_hash,
     )
+
+
+def legacy_notes_affect_output(markdown: str, title: str, source_parser_version: int) -> bool:
+    """Detect affected legacy manuscripts without migrating positional edits or plans."""
+    if source_parser_version >= 3 or "<!--" not in markdown:
+        return False
+    try:
+        public = public_markdown(markdown)
+        if public == markdown:
+            return False
+        # Compare like with like: v3 list/table changes are unrelated to notes.
+        original = parse_markdown(markdown, title, source_parser_version=source_parser_version)
+        cleaned = parse_markdown(public, title, source_parser_version=source_parser_version)
+        return original.blocks != cleaned.blocks or original.frontmatter != cleaned.frontmatter
+    except MarkdownInputError:
+        return True
 
 
 def classify_article(parsed: ParsedArticle, requested_type: str | None = None) -> str:

@@ -54,9 +54,9 @@ def test_explicit_step_break_does_not_consume_heading_nested_list_or_unindented_
     assert [(block.type, block.content) for block in article.blocks[1:]] == [
         ("ordered_list", ["**这个没有说明**\\", "**不要吞掉标题**\\"]),
         ("heading", "标题"),
-        ("ordered_list", ["**不要吞掉子项**\\"]),
+        ("paragraph", "3. **不要吞掉子项**\\"),
         ("unordered_list", ["子项"]),
-        ("ordered_list", ["**不要吞掉正文**\\"]),
+        ("paragraph", "4. **不要吞掉正文**\\"),
         ("paragraph", "不在该编号项里的正文。"),
     ]
 

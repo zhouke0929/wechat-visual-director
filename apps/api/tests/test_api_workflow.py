@@ -875,6 +875,28 @@ def test_publication_draft_metadata_autosaves_without_changing_task_version(tmp_
         assert events[-1]["event_type"] == "publication_draft_autosaved"
 
 
+def test_publication_metadata_rejects_stale_editor_without_overwriting_or_echo(tmp_path: Path) -> None:
+    with TestClient(create_app(str(tmp_path / "metadata-conflict.db"))) as client:
+        task = client.post("/api/v1/article-tasks", files={
+            "markdown_file": ("note.md", "# 记录\n\n正文。".encode(), "text/markdown")
+        }).json()["task"]
+        url = f'/api/v1/article-tasks/{task["id"]}'
+        original = task["publication_draft_metadata"]
+        first = dict(original, author="林一")
+        second = dict(original, digest="尚未确认的摘要")
+        endpoint = url + "/publication-draft"
+        for _ in range(2):
+            response = client.patch(endpoint, json=dict(first, expected_metadata=original))
+            assert response.status_code == 200 and response.json()["metadata"] == first
+        conflict = client.patch(endpoint, json=dict(second, expected_metadata=original))
+        assert conflict.status_code == 409
+        assert conflict.json()["error"]["code"] == "metadata_conflict"
+        assert "林一" not in conflict.text and "尚未确认" not in conflict.text
+        assert client.get(url).json()["task"]["publication_draft_metadata"] == first
+        revised = dict(first, digest=second["digest"])
+        assert client.patch(endpoint, json=dict(revised, expected_metadata=first)).json()["metadata"] == revised
+
+
 def test_create_task_rejects_hard_block_and_planner_rejects_heading_jump(tmp_path: Path) -> None:
     app = create_app(str(tmp_path / "preflight-gates.db"))
     with TestClient(app) as client:

@@ -87,8 +87,8 @@ def render_preview(
             if block.type == "heading" and block.level == 2:
                 section_index += 1
             field = bind_foundation_block(parsed, block_index, section_index, opening, basic_roles=basic_roles)
-            if field is None and block.type == "heading" and block.level == 1:
-                continue
+            # H1 is already in the hero. Its after-anchor image still belongs
+            # in the article body, as do images after a component's last block.
             if field is not None:
                 body.append(foundation.block(field))
         if len(body) > editor_start:
