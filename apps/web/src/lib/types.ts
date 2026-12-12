@@ -419,6 +419,7 @@ export type ImageSlotPlan = {
 };
 
 export type ImageCandidate = {
+  source_status?: "current" | "source_changed";
   id: string;
   image_slot_id: string;
   candidate_index: number;
@@ -492,10 +493,13 @@ export type ImageSlotState = {
 };
 
 export type ImageSlotReview = ImageSlotPlan & {
+  source_status?: "current" | "source_changed";
+  current_source_fingerprint?: string;
   state: ImageSlotState;
 };
 
 export type ImageSlotList = {
+  content_revision?: number;
   task_id: string;
   plan_id: string;
   provider_mode: ImageProviderMode;

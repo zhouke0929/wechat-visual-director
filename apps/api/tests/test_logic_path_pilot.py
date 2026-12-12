@@ -16,6 +16,7 @@ import uvicorn
 from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 
+from host_fixture import bind_brief
 from test_api_workflow import _png_bytes
 from visual_director.brief_compiler import apply_visual_system, visual_system_configuration, visual_system_variant
 from visual_director.component_catalog import CORE_THEME_COMPONENTS, VISUAL_SYSTEM_ORDER
@@ -158,7 +159,7 @@ def _prepare_task(client: TestClient, theme: str, *, plain_variant: bool = False
         "facts_locked": True,
     }
     generate = {"mode": "start", "expected_task_version": cover.json()["task"]["version"]}
-    generate.update(planner="host_agent", editorial_brief=brief)
+    generate.update(planner="host_agent", editorial_brief=bind_brief(client, url, brief))
     generated = client.post(f"{url}/generate-plans", json=generate)
     assert generated.status_code == 202, generated.text
     metadata = generated.json()["planner_metadata"]

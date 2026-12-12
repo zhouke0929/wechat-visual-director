@@ -49,6 +49,7 @@ class PlanAlreadyExistsError(VersionConflictError):
 # authorizes listing in the workbench and delivery of a review link.
 _HAS_PLAN = "EXISTS (SELECT 1 FROM plans WHERE plans.task_id = tasks.id)"
 _TASK_SELECT = f"SELECT tasks.*, {_HAS_PLAN} AS has_plan FROM tasks"
+_ImageSourceCheck = Callable[[dict[str, Any]], object]
 
 
 class MetadataConflictError(VersionConflictError):
@@ -847,6 +848,28 @@ class Repository:
             self.connection.commit()
             return task
 
+    def intact_source_assets(self, task_id: str) -> dict[str, dict[str, Any]]:
+        """An earlier upload receipt doesn't guarantee that its local bytes still exist."""
+        with self.lock:
+            rows = self.connection.execute(
+                """SELECT id, block_id, output_filename, output_sha256 FROM preflight_asset_replacements
+                   WHERE task_id = ? AND asset_role = 'body_image'""", (task_id,),
+            ).fetchall()
+        return {
+            row["block_id"]: {"id": row["id"], "output_sha256": row["output_sha256"]}
+            for row in rows if self._source_file_intact(row["output_filename"], row["output_sha256"])
+        }
+
+    def _source_file_intact(self, filename: str, digest: str, size: int | None = None) -> bool:
+        path = self.image_asset_dir / Path(filename).name
+        try:
+            if path.is_symlink() or not path.is_file() or (size is not None and path.stat().st_size != size):
+                return False
+            with path.open("rb") as stream:
+                return hashlib.file_digest(stream, "sha256").hexdigest() == digest
+        except OSError:
+            return False
+
     def replace_preflight_asset(
         self,
         *,
@@ -860,6 +883,7 @@ class Repository:
         width: int,
         height: int,
         replaced_by: str,
+        check_source: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         task = self.get_task(task_id)
         if task["version"] != expected_version:
@@ -886,8 +910,8 @@ class Repository:
         asset_id = str(uuid.uuid4())
         filename = f"preflight-{asset_id}{extension}"
         target = self.image_asset_dir / filename
-        target.write_bytes(content)
         output_sha256 = hashlib.sha256(content).hexdigest()
+        previous_evidence = finding.get("resolution_evidence") or {}
         now = utc_now()
         original_source = None
         if isinstance(finding.get("details"), dict):
@@ -912,11 +936,26 @@ class Repository:
         try:
             with self.lock, self.connection:
                 self.connection.execute("BEGIN IMMEDIATE")
-                self.assert_task_editable(task_id)
+                current = self._editable_task(task_id)
+                if current["version"] != expected_version:
+                    raise VersionConflictError("任务已被更新，请刷新后重试")
+                if check_source is not None:
+                    check_source(current)
                 previous = self.connection.execute(
-                    "SELECT output_filename, output_sha256 FROM preflight_asset_replacements WHERE task_id = ? AND asset_key = ?",
+                    """SELECT id, output_filename, output_sha256 FROM preflight_asset_replacements
+                       WHERE task_id = ? AND asset_key = ?""",
                     (task_id, asset_key),
                 ).fetchone()
+                # Reuse only this occurrence, and only if its evidence and actual
+                # file still agree. Reuploading must also repair missing assets.
+                if (
+                    asset_role == "body_image" and previous
+                    and previous["id"] == previous_evidence.get("asset_id")
+                    and previous["output_sha256"] == previous_evidence.get("output_sha256") == output_sha256
+                    and self._source_file_intact(previous["output_filename"], output_sha256, len(content))
+                ):
+                    return current
+                target.write_bytes(content)
                 if previous:
                     previous_filename = str(previous["output_filename"])
                     self.connection.execute(
@@ -971,12 +1010,14 @@ class Repository:
                     },
                     now,
                 )
+                # A second writer can commit another replacement during cleanup.
+                committed_task = self.get_task(task_id)
         except Exception:
             target.unlink(missing_ok=True)
             raise
         if previous_filename:
             self.retry_asset_cleanup()
-        return self.get_task(task_id)
+        return committed_task
 
     @_serialized_read
     def list_preflight_asset_replacements(self, task_id: str) -> list[dict[str, Any]]:
@@ -1057,7 +1098,8 @@ class Repository:
         }
 
     def save_first_plan(
-        self, task_id: str, expected_version: int, plan: dict[str, Any], document: str
+        self, task_id: str, expected_version: int, plan: dict[str, Any], document: str,
+        *, check_source: Callable[[dict], None] | None = None,
     ) -> dict[str, Any]:
         """Insert once, never replace. A single transaction protects existing editorial assets."""
         now = utc_now()
@@ -1073,6 +1115,8 @@ class Repository:
                 if current["review_path"]:
                     raise PlanAlreadyExistsError("已有可编辑方案；请继续当前成稿，不得重新提交首轮规划")
                 raise VersionConflictError("任务已被更新，请读取最新上下文后重试")
+            if check_source is not None:
+                check_source(self.get_task(task_id))
             state = self.connection.execute(
                 "SELECT input_summary_json, progress_json FROM tasks WHERE id = ?", (task_id,),
             ).fetchone()
@@ -1769,6 +1813,7 @@ class Repository:
         machine_checks: dict[str, Any],
         raw_content: bytes | None = None,
         auto_select: bool = False,
+        check_source: _ImageSourceCheck | None = None,
     ) -> dict[str, Any]:
         state = self.get_image_slot_state(task_id, plan_id, image_slot_id)
         if state["image_revision"] != expected_image_revision:
@@ -1791,7 +1836,7 @@ class Repository:
         try:
             with self.lock, self.connection:
                 self.connection.execute("BEGIN IMMEDIATE")
-                self._check_image_write(task_id, plan_id, image_slot_id, expected_image_revision)
+                self._check_image_write(task_id, plan_id, image_slot_id, expected_image_revision, check_source)
                 self.connection.execute(
                     """INSERT INTO image_candidates
                     (id, task_id, plan_id, image_slot_id, candidate_index, provider, model,
@@ -1849,11 +1894,19 @@ class Repository:
             raise
         return self.get_image_slot_state(task_id, plan_id, image_slot_id)
 
-    def _check_image_write(self, task_id: str, plan_id: str, slot_id: str, expected_revision: int) -> None:
-        # Uploads can start before another worker changes a selection or freezes.
-        self.assert_task_editable(task_id)
+    def _check_image_write(
+        self, task_id: str, plan_id: str, slot_id: str, expected_revision: int,
+        check_source: _ImageSourceCheck | None,
+    ) -> None:
+        # A text autosave does not advance the slot revision. Recheck its source
+        # under BEGIN IMMEDIATE, along with the selection and publication lock.
+        task = self._editable_task(task_id)
+        if task["selected_plan_id"] != plan_id:
+            raise VersionConflictError("当前方案已变化，请刷新配图后再试。")
         if self.get_image_slot_state(task_id, plan_id, slot_id)["image_revision"] != expected_revision:
             raise VersionConflictError("图片槽已被更新，请刷新后重试")
+        if check_source is not None:
+            check_source(task)
 
     def mark_image_slot_failed(
         self,
@@ -1863,6 +1916,7 @@ class Repository:
         image_slot_id: str,
         expected_image_revision: int,
         error: dict[str, Any],
+        check_source: _ImageSourceCheck | None = None,
     ) -> dict[str, Any]:
         state = self.get_image_slot_state(task_id, plan_id, image_slot_id)
         if state["image_revision"] != expected_image_revision:
@@ -1875,7 +1929,7 @@ class Repository:
         }
         with self.lock, self.connection:
             self.connection.execute("BEGIN IMMEDIATE")
-            self._check_image_write(task_id, plan_id, image_slot_id, expected_image_revision)
+            self._check_image_write(task_id, plan_id, image_slot_id, expected_image_revision, check_source)
             self.connection.execute(
                 """UPDATE image_slot_states
                 SET status = 'failed', image_revision = image_revision + 1,
@@ -1905,6 +1959,7 @@ class Repository:
         expected_image_revision: int,
         decision: str,
         candidate_id: str | None = None,
+        check_source: _ImageSourceCheck | None = None,
     ) -> dict[str, Any]:
         state = self.get_image_slot_state(task_id, plan_id, image_slot_id)
         if state["image_revision"] != expected_image_revision:
@@ -1919,7 +1974,7 @@ class Repository:
         selected = candidate_id if decision == "accepted" else None
         with self.lock, self.connection:
             self.connection.execute("BEGIN IMMEDIATE")
-            self._check_image_write(task_id, plan_id, image_slot_id, expected_image_revision)
+            self._check_image_write(task_id, plan_id, image_slot_id, expected_image_revision, check_source)
             if decision == "accepted":
                 self.connection.execute(
                     """UPDATE image_candidates SET human_decision = 'rejected', updated_at = ?

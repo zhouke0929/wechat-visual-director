@@ -64,7 +64,9 @@ def _prepare(client, *, add_slot=False, with_concept=True):
     if with_concept:
         brief["cover_concept"] = CONCEPT
     brief["article"].update(narrative=NARRATIVE, reader_task=READER_TASK)
-    brief["article"]["article_type"] = client.get(url + "/editorial-brief/context").json()["context"]["planner_input"]["requested_article_type"]
+    context = client.get(url + "/editorial-brief/context").json()["context"]
+    brief["article"]["article_type"] = context["planner_input"]["requested_article_type"]
+    brief["source_binding"] = context["source_binding"]
     planned = client.post(url + "/generate-plans", json={"mode": "start", "expected_task_version": task["version"],
                                                         "editorial_brief": brief})
     assert planned.status_code == 202, planned.text

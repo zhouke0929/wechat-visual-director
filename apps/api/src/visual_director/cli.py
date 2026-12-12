@@ -12,6 +12,7 @@ import time
 import uuid
 import webbrowser
 from datetime import UTC, datetime
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Sequence
 from urllib.error import HTTPError, URLError
@@ -436,10 +437,22 @@ def _multipart_image_import(
     host_name: str,
     host_model: str,
 ) -> tuple[bytes, str]:
+    fields = {
+        "request_id": request_id, "expected_plan_revision": str(expected_plan_revision),
+        "host_name": host_name, "host_model": host_model,
+    }
+    if expected_image_revision is not None:
+        fields["expected_image_revision"] = str(expected_image_revision)
+    if expected_cover_candidate_count is not None:
+        fields["expected_cover_candidate_count"] = str(expected_cover_candidate_count)
+    return _multipart_image(fields, path.name, path.read_bytes())
+
+
+def _multipart_image(fields: dict[str, str], filename: str, content: bytes) -> tuple[bytes, str]:
     boundary = f"----visual-director-{uuid.uuid4().hex}"
     chunks: list[bytes] = []
 
-    def field(name: str, value: str) -> None:
+    for name, value in fields.items():
         chunks.extend(
             [
                 f"--{boundary}\r\n".encode(),
@@ -449,29 +462,21 @@ def _multipart_image_import(
             ]
         )
 
-    field("request_id", request_id)
-    field("expected_plan_revision", str(expected_plan_revision))
-    if expected_image_revision is not None:
-        field("expected_image_revision", str(expected_image_revision))
-    if expected_cover_candidate_count is not None:
-        field("expected_cover_candidate_count", str(expected_cover_candidate_count))
-    field("host_name", host_name)
-    field("host_model", host_model)
     content_types = {
         ".png": "image/png",
         ".jpg": "image/jpeg",
         ".jpeg": "image/jpeg",
         ".webp": "image/webp",
     }
-    content_type = content_types.get(path.suffix.lower(), "application/octet-stream")
+    content_type = content_types.get(Path(filename).suffix.lower(), "application/octet-stream")
     chunks.extend(
         [
             f"--{boundary}\r\n".encode(),
             (
-                f'Content-Disposition: form-data; name="image_file"; filename="{path.name}"\r\n'
+                f'Content-Disposition: form-data; name="image_file"; filename="{filename}"\r\n'
                 f"Content-Type: {content_type}\r\n\r\n"
             ).encode("utf-8"),
-            path.read_bytes(),
+            content,
             b"\r\n",
             f"--{boundary}--\r\n".encode(),
         ]
@@ -1168,6 +1173,94 @@ def _task_context(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _upload_source(args: argparse.Namespace, slot: dict[str, Any], value: str, version: int) -> str:
+    # Only explicit CLI arguments are files. Never resolve an article's src, even relative to the manuscript.
+    path = Path(value)
+    suffix = path.suffix.lower()
+    if value.replace("\\", "/").startswith("//") or "://" in value or suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
+        raise CliError("invalid_source_file", "请提供本地 PNG、JPEG 或 WebP 文件。")
+    try:
+        if not path.is_file():
+            raise FileNotFoundError
+        with path.open("rb") as stream:
+            content = stream.read(10 * 1024 * 1024 + 1)
+    except OSError as exc:
+        raise CliError("invalid_source_file", "原图不存在或无法读取。") from exc
+    if len(content) > 10 * 1024 * 1024:
+        raise CliError("image_too_large", "单张图片不能超过 10MB。")
+    fields = {"block_id": slot["block_id"], "source_binding": args.source_binding,
+              "expected_task_version": str(version)}
+    body, boundary = _multipart_image(fields, "source" + suffix, content)
+    try:
+        receipt = _request_json(
+            "POST", f"{args.api_base.rstrip('/')}/article-tasks/{args.task_id}"
+            f"/preflight/findings/{slot['finding_code']}/replace-asset",
+            body=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}, timeout=30,
+        )
+    except (OSError, HTTPException) as exc:
+        raise CliError("service_unavailable", "未收到完整的原图回执。") from exc
+    same = receipt.get("asset_id") == slot.get("asset_id")
+    if (receipt.get("task_id") != args.task_id or receipt.get("block_id") != slot["block_id"]
+            or not receipt.get("asset_id") or receipt.get("sha256") != hashlib.sha256(content).hexdigest()
+            or receipt.get("version") != version + (0 if same else 1)):
+        raise CliError("invalid_service_response", "原图回执与本次操作不符。")
+    return "unchanged" if same else "replaced" if slot.get("asset_id") else "imported"
+
+
+def _import_sources(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    current = _task_context(args)
+    context = current["context"]
+    version = args.expected_task_version
+    slots = context.get("source_images")
+    if not isinstance(slots, list) or not all(
+        isinstance(s, dict) and isinstance(s.get("block_id"), str)
+        and s.get("finding_code") in ("source_image_requires_import", "placeholder_image") for s in slots
+    ):
+        raise CliError("core_workflow_mismatch", "当前服务缺少原图清单，请核对工作台版本。", exit_code=3)
+    if (current["task_id"] != args.task_id or current["expected_task_version"] != version
+            or not args.source_binding or context.get("source_binding") != args.source_binding):
+        raise CliError("version_conflict", "任务或原稿已变化，请重新读取 task context 并核对图位。", exit_code=5)
+    supplied = dict(args.source)
+    known = {s["block_id"] for s in slots}
+    if len(supplied) != len(args.source) or len(known) != len(slots) or not supplied.keys() <= known:
+        raise CliError("invalid_source_mapping", "图位重复或不属于当前原稿，未导入任何图片。", exit_code=5)
+
+    items = []
+    refresh = False
+    for slot in slots:
+        block_id = slot["block_id"]
+        item = {"block_id": block_id}
+        if block_id not in supplied:
+            item["status"] = "already_present" if slot.get("asset_id") else "missing"
+        elif refresh:
+            item.update(status="failed", code="not_attempted", message="请先重新核对任务。")
+        else:
+            try:
+                item["status"] = _upload_source(args, slot, supplied[block_id], version)
+                if item["status"] != "unchanged":
+                    version += 1
+            except CliError as exc:
+                # Continue only after definite per-file failures, never after an uncertain write.
+                refresh = exc.code not in {"invalid_source_file", "empty_image", "image_too_large",
+                                           "image_too_small", "invalid_image", "unsupported_image_type"}
+                item.update(status="failed", code=exc.code,
+                            message="请重新读取 task context 并核对原图。" if refresh else exc.message)
+        items.append(item)
+    statuses = [item["status"] for item in items]
+    summary = {key: statuses.count(key) for key in ("failed", "missing", "unchanged", "already_present")}
+    summary.update(discovered=len(items), succeeded=len(supplied) - summary["failed"])
+    ok = not (summary["missing"] or summary["failed"])
+    result = {
+        "ok": ok, "schema_version": "task_source_import_result.v0.1", "task_id": args.task_id,
+        "expected_task_version": version, "items": items, "summary": summary,
+        "next_action": "refresh_context" if refresh else "continue_task" if ok else "verify_source_images",
+    }
+    if not ok:
+        message = "已停止导入，请重新核对任务。" if refresh else "仍有原图待处理，请按图位补传。"
+        result["error"] = {"code": "source_import_incomplete", "message": message, "retryable": False}
+    return result, 0 if ok else 5
+
+
 def _load_editorial_brief(path_value: str, *, label: str = "EditorialBrief") -> tuple[Path, dict[str, Any]]:
     path = Path(path_value).expanduser().resolve()
     if not path.is_file():
@@ -1656,6 +1749,14 @@ def build_parser() -> argparse.ArgumentParser:
     context.add_argument("task_id")
     context.add_argument("--json", action="store_true", dest="json_output")
 
+    sources = task_subparsers.add_parser("import-sources", help="按原稿图位批量导入明确提供的本地原图")
+    _add_connection_args(sources)
+    sources.add_argument("task_id")
+    sources.add_argument("--source-binding", required=True)
+    sources.add_argument("--expected-task-version", required=True, type=int)
+    sources.add_argument("--source", nargs=2, action="append", metavar=("BLOCK_ID", "FILE"), required=True)
+    sources.add_argument("--json", action="store_true", dest="json_output")
+
     plan = task_subparsers.add_parser("plan", help="使用宿主 Agent 生成的 EditorialBrief 生成方案")
     _add_connection_args(plan)
     plan.add_argument("task_id")
@@ -1736,6 +1837,8 @@ def run(argv: Sequence[str] | None = None) -> int:
             payload, exit_code = _task_status(args), 0
         elif args.command == "task" and args.task_command == "context":
             payload, exit_code = _task_context(args), 0
+        elif args.command == "task" and args.task_command == "import-sources":
+            payload, exit_code = _import_sources(args)
         elif args.command == "task" and args.task_command == "plan":
             payload, exit_code = _plan_task(args), 0
         elif args.command == "task" and args.task_command == "open":

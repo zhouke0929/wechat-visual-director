@@ -189,6 +189,7 @@ class ImageSlotPlan(BaseModel):
     image_slot_id: str = Field(pattern=r"^image-slot-\d{3}$")
     anchor_block_id: str = Field(pattern=r"^block-\d{3}$")
     source_block_ids: list[str] = Field(min_length=1)
+    source_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     placement: str = Field(default="after_anchor", pattern=r"^after_anchor$")
     purpose: str = Field(pattern=r"^(atmosphere|structured_infographic)$")
     required: bool = False
@@ -435,6 +436,8 @@ def validate_plan_for_article(plan: dict[str, Any], parsed: ParsedArticle) -> di
                 raise ValueError(f"图片短标签未逐字绑定事实锚点：{display_label}")
     validated = contract.model_dump(mode="json")
     for image in validated["image_slots"]:
+        if image["source_fingerprint"] is None:
+            del image["source_fingerprint"]
         if not image["fact_bindings"]["source_cardinality_changed"]:
             del image["fact_bindings"]["source_cardinality_changed"]
     return validated

@@ -26,6 +26,11 @@ class PublicFixtureHandler(QuietHandler):
     def do_GET(self):
         if self.path == "/health":
             content = json.dumps({"status": "ok", "application_version": (ROOT / "VERSION").read_text().strip()}).encode()
+        elif urlsplit(self.path).path == "/api/v1/article-tasks":
+            content = json.dumps({
+                "schema_version": "article_task_page.v0.1", "items": [], "page": 1, "page_size": 4,
+                "total": 0, "total_pages": 1, "has_next": False, "has_previous": False,
+            }).encode()
         elif urlsplit(self.path).path == "/api/v1/theme-gallery":
             payload = json.loads((ROOT / "site/data/themes.json").read_text(encoding="utf-8"))
             if getattr(self.server, "with_unavailable_fixture", False):
@@ -186,16 +191,16 @@ def main():
                 page.goto(f"http://127.0.0.1:{args.web_port}", wait_until="networkidle")
                 assert brand.bounding_box() == gallery_brand, "homepage and catalog share the same brand header"
                 assert nav.locator("[aria-current]").count() == 0
-                page.get_by_role("button", name="我想创作新主题").click()
+                page.get_by_role("button", name="创作新主题", exact=True).click()
                 visible_prompt = page.locator("#agent-writing-prompt").input_value()
-                assert "一整套新的主题" in visible_prompt
+                assert "一整套新主题" in visible_prompt and "不只替换配色" in visible_prompt
                 page.get_by_role("button", name="复制给 Agent 的指令").click()
                 copied_prompt = page.evaluate("navigator.clipboard.readText()")
                 assert copied_prompt == visible_prompt, "clipboard differs from visible theme instructions"
                 assert "组件参考图" in copied_prompt
-                assert page.locator(".agent-start-next").is_visible()
+                assert page.locator(".brief-note").is_visible()
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "home prompt horizontal overflow"
-                page.locator(".agent-start").screenshot(path=str(output / f"home-theme-{width}.png"))
+                page.locator(".brief-paper").screenshot(path=str(output / f"home-theme-{width}.png"))
                 checks.append(f"workbench {width}: compact catalog, filters, first-screen preview, all components, home prompt")
                 if args.with_unavailable_fixture:
                     page.goto(f"http://127.0.0.1:{args.web_port}/theme-gallery", wait_until="networkidle")

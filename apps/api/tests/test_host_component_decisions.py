@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from host_fixture import bind_brief
 from visual_director.brief_errors import BriefDecisionError
 from visual_director.brief_compiler import compile_editorial_brief_recommended
 from visual_director.parser import parse_markdown
@@ -71,6 +72,7 @@ def test_rejected_component_choice_is_not_saved_until_agent_revises_it(tmp_path)
                           component_intent="comparison_card", visual_priority="high", reasoning="对照两种方式。")
         plain = dict(comparison, source_block_ids=["block-003"], component_intent="plain", semantic_role="plain_narrative")
         brief.update(image_intents=[], sections=[comparison, plain])
+        brief = bind_brief(client, url, brief)
         payload = {"mode": "start", "expected_task_version": task["version"], "editorial_brief": brief}
         rejected = client.post(url + "/generate-plans", json=payload)
         assert rejected.status_code == 422, rejected.text

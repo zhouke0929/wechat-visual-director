@@ -1,17 +1,19 @@
 "use client";
 
 import Link from "@/lib/router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowIcon } from "@/components/icons";
 import { StatusPill } from "@/components/status-pill";
 import { WorkspacePageIntro } from "@/components/workspace-page";
 import { WorkbenchHeader } from "@/components/workbench-header";
 import { deleteTasks, listTasks } from "@/lib/api";
 import { clearTaskEdits } from "@/lib/local-edits";
+import { useWorkbenchReturn } from "@/lib/use-workbench-return";
 import type { Task } from "@/lib/types";
 import styles from "./tasks.module.css";
 
 const TASK_PAGE_SIZE = 8;
+type TaskHistory = { search: string; searchInput: string; taskPage: number; scrollY: number };
 
 const articleLabels: Record<string, string> = {
   data_policy: "数据与规则解读",
@@ -21,7 +23,8 @@ const articleLabels: Record<string, string> = {
 };
 
 export default function RecentTasksPage() {
-  useEffect(() => { window.scrollTo(0, 0); }, []);
+  const [saved] = useState<TaskHistory | undefined>(() => window.history.state?.taskHistory);
+  const restoreY = useRef<number | null>(saved?.scrollY ?? 0);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
   const [taskError, setTaskError] = useState("");
@@ -30,19 +33,24 @@ export default function RecentTasksPage() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [taskNotice, setTaskNotice] = useState("");
-  const [taskPage, setTaskPage] = useState(1);
+  const [taskPage, setTaskPage] = useState(saved?.taskPage ?? 1);
   const [taskTotal, setTaskTotal] = useState(0);
   const [taskTotalPages, setTaskTotalPages] = useState(1);
-  const [searchInput, setSearchInput] = useState("");
-  const [search, setSearch] = useState("");
+  const [searchInput, setSearchInput] = useState(saved?.searchInput ?? "");
+  const [search, setSearch] = useState(saved?.search ?? "");
   const loadSequence = useRef(0);
 
-  const loadTaskPage = useCallback(async (page: number) => {
+  const loadTaskPage = useCallback(async (page: number, background = false) => {
     const sequence = ++loadSequence.current;
-    setLoading(true);
+    if (!background) setLoading(true);
     try {
       const result = await listTasks(page, TASK_PAGE_SIZE, search);
       if (sequence !== loadSequence.current) return;
+      // Another window may have removed the last page while this one was away.
+      if (page > result.total_pages) {
+        setTaskPage(result.total_pages);
+        return;
+      }
       setTasks(result.items);
       setTaskPage(result.page);
       setTaskTotal(result.total);
@@ -51,14 +59,37 @@ export default function RecentTasksPage() {
     } catch (reason) {
       if (sequence !== loadSequence.current) return;
       setTaskError(reason instanceof Error ? reason.message : "读取历史任务失败");
-    } finally {
-      if (sequence === loadSequence.current) setLoading(false);
     }
+    setLoading(false);
   }, [search]);
 
   useEffect(() => {
     void loadTaskPage(taskPage);
   }, [loadTaskPage, taskPage]);
+
+  useWorkbenchReturn(() => {
+    if (!manageTasks) void loadTaskPage(taskPage, true);
+  });
+
+  // Restore only once, after the rows and pagination make the old offset reachable.
+  useLayoutEffect(() => {
+    if (loading || taskError || restoreY.current === null) return;
+    window.scrollTo(0, restoreY.current);
+    restoreY.current = null;
+  }, [loading, taskError]);
+
+  function rememberHistory() {
+    const taskHistory: TaskHistory = { search, searchInput, taskPage, scrollY: window.scrollY };
+    window.history.replaceState({ ...window.history.state, taskHistory }, "");
+  }
+
+  function startManageMode() {
+    // A late background response must not move rows under a pending deletion.
+    ++loadSequence.current;
+    setManageTasks(true);
+    setTaskNotice("");
+    setTaskError("");
+  }
 
   useEffect(() => {
     if (!confirmDelete) return undefined;
@@ -127,7 +158,7 @@ export default function RecentTasksPage() {
       <WorkbenchHeader current="/tasks" />
       <WorkspacePageIntro eyebrow="RECENT BRIEFS" title="最近任务" titleId="recent-title" description="打开已有文章，继续编辑与审核。">
         {taskTotal > 0 && !manageTasks ? (
-          <button className="workspace-button" type="button" onClick={() => { setManageTasks(true); setTaskNotice(""); setTaskError(""); }}>
+          <button className="workspace-button" type="button" disabled={loading} onClick={startManageMode}>
             管理历史任务
           </button>
         ) : null}
@@ -214,7 +245,7 @@ export default function RecentTasksPage() {
                 {rowContent}
               </button>
             ) : (
-              <Link className="task-row" href={`/tasks/${task.id}`} key={task.id}>{rowContent}</Link>
+              <Link className="task-row" href={`/tasks/${task.id}`} key={task.id} onClick={rememberHistory}>{rowContent}</Link>
             );
           })}
         </div>

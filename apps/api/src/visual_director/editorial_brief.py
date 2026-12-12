@@ -10,7 +10,9 @@ from .brief_errors import BriefDecisionError
 from .component_list_bindings import full_list_bindings, LIST_SIZE_LIMITS
 from .cover_concept import CoverConcept, validate_cover_concept
 from .infographic_limits import MAX_INFOGRAPHIC_NODES, supports_node_count
-from .image_intent import normalize_source_copy, readable_node_copy, source_bound_label, structured_relationship
+from .image_intent import (
+    normalize_source_copy, readable_node_copy, source_bound_label, structured_relationship, unsafe_node_excerpt,
+)
 from .parser import ContentBlock, ParsedArticle
 
 
@@ -300,6 +302,17 @@ def infographic_fact_list(intent: ImageIntent, blocks: dict[str, ContentBlock], 
     if len(lists) != 1:
         raise BriefDecisionError(path + ".source_block_ids", "配图引用含多份可能的事实列表，请只引用目标列表或给出能唯一定位的完整标签。")
     chosen = lists[0]
+    # Resolve the source first. Filtering ambiguous lists by label safety
+    # would silently move a proposal to a different list.
+    unsafe = [i for i, (label, item) in enumerate(zip(labels, chosen.content))
+              if unsafe_node_excerpt(str(item), label)]
+    if unsafe:
+        positions = "、".join(str(i + 1) for i in unsafe)
+        raise BriefDecisionError(
+            f"{path}.display_labels[{unsafe[0]}]",
+            f"请核对 {chosen.id} 第 {positions} 项：短句可能丢失否定、适用范围、时间或数量。"
+            "保留完整条件和单位，优先用原句；32 字内说不清就取消此图，保留正文。",
+        )
     if not labels and (len(chosen.content) == 5 or not readable_node_copy([normalize_source_copy(v) for v in chosen.content])):
         raise BriefDecisionError(path + ".display_labels", "五节点或长句需要宿主逐项选取保留原义的原文标签，不能自动截取；也可取消此图。")
     try:

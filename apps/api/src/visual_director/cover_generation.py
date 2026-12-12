@@ -5,7 +5,9 @@ from typing import Any
 
 from .cover_concept import TITLE_THEME_FALLBACK
 from .cover_geometry import COVER_MASTER_RATIO, HEADLINE_SIZE_LABEL, MASTER_SIZE_LABEL
+from .image_intent import image_source_fingerprint, scene_source_changed
 from .image_provider import ImageProviderError, build_cover_prompt
+from .parser import ParsedArticle
 from .publication import hash_json, sha256_text
 from .visual_dna import resolve_article_image_direction
 
@@ -24,16 +26,22 @@ def title_theme_cover_brief(task: dict, plan: dict) -> dict[str, Any]:
     }
 
 
-def build_cover_brief(task: dict, plan: dict, *, reuse_sources: list[dict]) -> dict[str, Any]:
+def build_cover_brief(task: dict, plan: dict, *, reuse_sources: list[dict],
+                      parsed: ParsedArticle | None = None) -> dict[str, Any]:
     metadata = plan.get("editorial_brief_metadata") or {}
     concept = plan.get("cover_concept")
     if concept:
         # Source quotes establish identity locally. Only the scene is a drawing instruction.
         scene = concept["scene"]
     else:
-        slots = plan.get("image_slots") or []
-        subjects = [(s.get("purpose"), str((s.get("visual_intent") or {}).get("subject") or "").strip())
-                    for s in slots]
+        subjects = []
+        for slot in plan.get("image_slots") or []:
+            # A cover without its own concept may borrow a scene, but never
+            # one whose body generation is blocked by a changed source.
+            if slot.get("purpose") == "atmosphere" and slot.get("source_fingerprint"):
+                if parsed is None or scene_source_changed(slot, image_source_fingerprint(parsed, slot)):
+                    continue
+            subjects.append((slot.get("purpose"), str((slot.get("visual_intent") or {}).get("subject") or "").strip()))
         scene = (next((s for p, s in subjects if s and p == "atmosphere"), "")
                  or next((s for p, s in subjects if s and p != "structured_infographic"), ""))
     stamp = int(plan.get("cover_concept_revision") or (1 if concept else 0))

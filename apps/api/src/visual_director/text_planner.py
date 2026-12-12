@@ -10,7 +10,7 @@ from .component_opportunities import component_opportunity_diagnostics
 
 
 TEXT_PLANNER_PROMPT_VERSION = "text_planner.v0.14-cover-concept"
-HOST_AGENT_PROMPT_VERSION = "host_agent_editorial_brief.v0.12-cover-concept"
+HOST_AGENT_PROMPT_VERSION = "host_agent_editorial_brief.v0.14-infographic-copy"
 
 EDITORIAL_BRIEF_OUTPUT_RULES = [
     "输出必须是合法 JSON 对象，不要使用 Markdown 代码块。",
@@ -36,7 +36,7 @@ EDITORIAL_BRIEF_OUTPUT_RULES = [
     "图片意图只能为 optional 或 recommended；不得把品牌 CTA 送入图片生成。",
     "读完全稿后，若能从正文找到这篇独有的发现、动作或反差，用可选 cover_concept 单独保存封面构思：source_refs 摘取对应块中的连续原句，scene 描述一幅不用文字、数字或 Logo 也能表达它的具体画面。主题另管画风。即使正文全用原图也可提供；没有合适依据可省略，不要求作者确认，也不代表立即生图。",
     "structured_infographic 只在图能帮助读者理解顺序或关系时推荐；绑定完整的 2–5 项原文列表，不截取子集，不得从普通段落编造列表。",
-    "为结构信息图在 display_labels 中按列表顺序逐项选连续原文短语。看图能读懂动作、对象及必要条件，不增删否定或数字；已有完整短句可原样用。优先简短，单项最多32字，无法忠实表达则不推荐该图。氛围图不用此字段。",
+    "结构信息图的 display_labels 按列表原序逐项选连续原文短句，每项最多32字。只读图题和标签再对照原句，核对动作和对象、否定、适用范围、时间、数字与单位，分清结果与增量；不得靠阅读目标补条件。拿不准就用完整原句，仍有歧义或放不下就不推荐此图。氛围图不用此字段。",
     "每个图片意图先说明 visual_role 与 learning_objective，再选择 layout_family；信息结构必须来自原文关系，不能为了好看虚构时间、对比或层级。",
     "atmosphere 使用 semantic_scene；结构信息图可使用 linear_progression、binary_comparison、comparison_matrix、hierarchical_layers、hub_spoke、structural_breakdown、timeline 或 pathway。",
     "若原文只有 OCR 长段落，保持 plain 或按需要选择 atmosphere；确有证据语义时才使用 evidence_callout，不要伪造列表结构或证据身份。",
@@ -132,15 +132,22 @@ def _structure_advice(request: "TextPlannerRequest", opportunities: dict[str, An
     }]
 
 
-def build_host_agent_planner_context(request: "TextPlannerRequest") -> dict[str, Any]:
+def build_host_agent_planner_context(request: "TextPlannerRequest", *, source_binding: str) -> dict[str, Any]:
     """Return a provider-neutral contract for an already configured host Agent."""
+    schema = EditorialBrief.model_json_schema()
+    schema["properties"]["source_binding"] = {"type": "string", "const": source_binding}
+    schema["required"].append("source_binding")
     return {
         "schema_version": "host_agent_planner_context.v0.1",
         "prompt_version": HOST_AGENT_PROMPT_VERSION,
         "task": "基于 planner_input 生成微信公众号视觉主编 EditorialBrief，只返回一个 JSON 对象。",
         "planner_input": build_text_planner_payload(request),
-        "json_schema": EditorialBrief.model_json_schema(),
-        "output_rules": EDITORIAL_BRIEF_OUTPUT_RULES,
+        "source_binding": source_binding,
+        "json_schema": schema,
+        "output_rules": [
+            "将本次上下文的 source_binding 原样放在 JSON 根级，只为本次读到的原稿规划。",
+            *EDITORIAL_BRIEF_OUTPUT_RULES,
+        ],
         "execution_hint": {
             "subagent_optional": True,
             "same_agent_supported": True,

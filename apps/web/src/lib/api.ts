@@ -595,13 +595,14 @@ export async function generateImageCandidate(
   imageSlotId: string,
   expectedImageRevision: number,
   mode: "start" | "regenerate",
+  reuseSceneForSource?: string,
 ): Promise<void> {
   const response = await fetch(
     `${API_BASE}/article-tasks/${taskId}/plans/${planId}/image-slots/${imageSlotId}/generate`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode, expected_image_revision: expectedImageRevision }),
+      body: JSON.stringify({ mode, expected_image_revision: expectedImageRevision, reuse_scene_for_source: reuseSceneForSource }),
     },
   );
   await parseResponse(response);

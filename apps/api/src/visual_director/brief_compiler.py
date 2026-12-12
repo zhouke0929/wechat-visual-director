@@ -27,7 +27,7 @@ from .editorial_brief import (
 from .parser import ContentBlock, ParsedArticle
 from .official_component_recipes import capture_component_recipes
 from .reading_rules import capture_reading_overrides
-from .image_intent import build_visual_intent
+from .image_intent import build_visual_intent, image_source_fingerprint
 from .plan_envelope import article_strong_limit, plan_envelope
 from .plan_schema import validate_plan_for_article
 from .visual_dna import resolve_article_image_direction
@@ -278,6 +278,7 @@ def _compile_images(brief: EditorialBrief, parsed: ParsedArticle) -> list[dict[s
                 },
             }
         )
+        result[-1]["source_fingerprint"] = image_source_fingerprint(parsed, result[-1])
     return result
 
 

@@ -4,11 +4,39 @@ import copy
 import re
 from typing import Any
 
+from .infographic_overlay import current_list_copy
+from .parser import ParsedArticle
+from .publication import hash_json
 from .visual_dna import (
     IMAGE_STYLE_MANIFESTS,
     compatibility_score,
     resolve_article_image_direction,
 )
+
+
+def image_source_fingerprint(parsed: ParsedArticle, slot: dict[str, Any]) -> str:
+    """Only the declared sources and any inherited infographic heading affect this slot."""
+    refs = set(slot["source_block_ids"])
+    evidence = [
+        [b.id, b.type, b.level, b.content]
+        for b in parsed.blocks if b.id in refs
+    ]
+    if any(kind == "heading" and level == 1 for _, kind, level, _ in evidence):
+        evidence.append(["title", parsed.title])
+    bindings = slot.get("fact_bindings") or {}
+    if slot["purpose"] == "structured_infographic" and not bindings.get("title_ref"):
+        # Numbering or emphasis may be absent from the displayed title. The
+        # prompt alone cannot prove that the original heading is unchanged.
+        title, _ = current_list_copy(parsed, bindings)
+        evidence.append(["inherited_heading", title])
+    return hash_json(evidence)
+
+
+def scene_source_changed(slot: dict[str, Any], fingerprint: str) -> bool:
+    # Unlike a list of infographic labels, a scene cannot be rebound to edited
+    # prose without an editorial decision. Historical plans may lack a digest.
+    return (slot.get("purpose") == "atmosphere" and slot.get("source_fingerprint") is not None
+            and slot["source_fingerprint"] != fingerprint)
 
 
 LAYOUT_FAMILIES = {
@@ -93,7 +121,9 @@ def normalize_source_copy(value: str, *, legacy_replay: bool = False) -> str:
 def strip_structural_title_prefix(value: str, *, legacy_replay: bool = False) -> str:
     """Remove authoring scaffolds while preserving the semantic source suffix."""
     source = normalize_source_copy(value, legacy_replay=legacy_replay)[:160]
-    if not legacy_replay and re.match(r"\d+[.．/—\-:]\s*\d", source):
+    if not legacy_replay and re.match(
+        r"\d+\s*[.．/—–\-:：、]\s*\d|[一二三四五六七八九十]+、\s*[一二三四五六七八九十]", source
+    ):
         return source  # Decimal amounts, ratios, times and ranges are not chapter numbers.
     cleaned = _STRUCTURAL_TITLE_PREFIX_RE.sub("", source, count=1).strip()
     return cleaned or source
@@ -224,6 +254,36 @@ MAX_NODE_COPY = 32  # Whole phrases only; never slice text to fit the canvas.
 def source_bound_label(label: str, item: str, *, legacy_replay: bool = False) -> bool:
     label = label.strip()
     return 0 < len(label) <= MAX_NODE_COPY and label in normalize_source_copy(item, legacy_replay=legacy_replay)
+
+
+# A copy guard, not a planner: no layout decisions or replacement text. Protect
+# an entire qualified clause rather than trying to enumerate every possible unit.
+_QUALIFIED_CLAUSE = re.compile(
+    r"\d|[%％‰≤≥]|[零〇一二两三四五六七八九十百千万亿半](?:年|月|天|日|时|点|小时|分|秒|周|次|人|元|折|个|倍|成|万|亿)"
+    r"|勿|禁止|严禁|未(?!来)|无[需须]|不得|免于|除外|例外|除非|否则|方可|才可|才能"
+    r"|仅|只[限有在对]|^限|限于|限时|截至|截止|至少|至多|最多|最晚|最早"
+    r"|周[一二三四五六日天末]|工作日|节假日|每天|每日|上午|下午|晚上"
+)
+_CLAUSE_BREAK = re.compile(r"[。！？；;]|(?<!\d)[，,：:]|[，,：:](?!\d)")
+
+
+def unsafe_node_excerpt(item: str, label: str) -> bool:
+    """Reject missing evidence or a cut through a fact; the host judges meaning."""
+    source = normalize_source_copy(item)
+    label = label.strip()
+    if not label or label not in source:
+        return True
+    if label == source:
+        return False
+    for part in _CLAUSE_BREAK.split(source):
+        clause = part.strip()
+        if clause in label:
+            continue
+        # A bare 不 in a different explanation (e.g. 不确定性) is not
+        # evidence that the selected phrase negates an action.
+        if _QUALIFIED_CLAUSE.search(clause) or ("不" in clause and label in clause):
+            return True
+    return False
 
 
 def extract_display_label(value: str, *, budget: int = 14) -> str:
@@ -455,6 +515,10 @@ def structured_relationship(role: str | None, layout: str | None, count: int) ->
             else _RELATION_LAYOUTS[role][0]), role
 
 
+def infographic_reading_goal(title: str, role: str) -> str:
+    return f"帮助读者看懂“{_clean(title, limit=80)}”中的{_ROLE_LABELS[role]}，并按原文复述关键节点。"
+
+
 def build_visual_intent(
     *,
     purpose: str,
@@ -486,10 +550,9 @@ def build_visual_intent(
             layout_family, visual_role = infer_structured_layout(clean_subject, anchors)
         else:
             layout_family, visual_role = structured_relationship(requested_visual_role, requested_layout_family, len(anchors))
-        objective_subject = _clean(title or clean_subject, limit=80)
         learning_objective = _clean(
             requested_learning_objective
-            or f"帮助读者看懂“{objective_subject}”中的{_ROLE_LABELS[visual_role]}，并按原文复述关键节点。",
+            or infographic_reading_goal(title or clean_subject, visual_role),
             limit=180,
         )
         composition = {

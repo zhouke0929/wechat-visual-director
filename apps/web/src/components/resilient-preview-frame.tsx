@@ -38,6 +38,7 @@ type EditableSurface = "box" | "inline";
 type EditorCallbacks = {
   onDraft?: (target: PreviewEditTarget, content: EditableContentValue) => () => void;
   onEditingChange?: (editing: boolean) => void;
+  onCompositionChange?: (composing: boolean) => void;
   onSave?: (target: PreviewEditTarget, content: EditableContentValue) => Promise<void>;
   onSaveStateChange?: (state: InlineSaveState, message?: string) => void;
 };
@@ -516,12 +517,14 @@ function installInlineEditor(document: Document, editorDocument: ContentEditorDo
   const onCompositionStart = (event: CompositionEvent) => {
     composing = inputGroup(event);
     if (!composing) return;
+    callbacks.onCompositionChange?.(true);
     window.clearTimeout(timers.get(composing.key));
     timers.delete(composing.key);
   };
   const onCompositionEnd = (event: CompositionEvent) => {
     const group = inputGroup(event);
     composing = undefined;
+    callbacks.onCompositionChange?.(false);
     if (group) scheduleSave(group);
   };
   const onInput = (event: Event) => {
@@ -572,6 +575,7 @@ function installInlineEditor(document: Document, editorDocument: ContentEditorDo
     timers.forEach((timer) => window.clearTimeout(timer));
     timers.clear();
     queued.forEach(runSave);
+    if (composing) callbacks.onCompositionChange?.(false);
     callbacks.onEditingChange?.(false);
     disposed = true;
     document.removeEventListener("focusin", onFocusIn);
@@ -679,6 +683,7 @@ export function ResilientPreviewFrame({
   flushEditsRef,
   onDraft,
   onEditingChange,
+  onCompositionChange,
   onProofLoaded,
   onSave,
   onSaveStateChange,
@@ -707,6 +712,7 @@ export function ResilientPreviewFrame({
   editorDocumentRef.current = editorDocument;
   callbacksRef.current = {
     onDraft,
+    onCompositionChange,
     onEditingChange: (editing) => {
       editingRef.current = editing;
       if (!editing) captureFrameScroll();

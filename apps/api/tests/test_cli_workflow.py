@@ -58,6 +58,7 @@ def test_cli_from_new_manuscript_to_one_reviewable_draft(tmp_path, monkeypatch, 
         assert task("context", task_id)["expected_task_version"] == version
         assert task("list")["total"] == 0 and not opened
         brief_file.write_text(json.dumps({
+            "source_binding": context["context"]["source_binding"],
             "schema_version": "editorial_brief.v0.1",
             "article": {"article_type": context["context"]["planner_input"]["requested_article_type"],
                         "audience": ["读者"], "reader_task": "阅读街角观察", "narrative": "保留自然叙述。"},

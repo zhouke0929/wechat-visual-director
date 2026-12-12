@@ -8,6 +8,7 @@ from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from host_fixture import bind_brief
 from test_agent_image_authority import authored_brief
 from visual_director.main import create_app
 from visual_director.parser import parse_markdown
@@ -126,7 +127,7 @@ def test_legacy_note_checks_preserve_block_ids_but_stop_unsafe_delivery(tmp_path
         brief = authored_brief([])
         brief["article"]["article_type"] = task["article_type"]
         start = client.post(url + "/generate-plans", json={
-            "mode": "start", "planner": "host_agent", "editorial_brief": brief,
+            "mode": "start", "planner": "host_agent", "editorial_brief": bind_brief(client, url, brief),
             "expected_task_version": task["version"],
         })
         assert start.status_code == 202, start.text
@@ -168,6 +169,7 @@ def test_public_text_survives_agent_edit_preview_clipboard_and_freeze(tmp_path):
         context = client.get(f"{url}/editorial-brief/context")
         brief = authored_brief([])
         brief["article"]["article_type"] = task["article_type"]
+        brief["source_binding"] = context.json()["context"]["source_binding"]
         started = client.post(f"{url}/generate-plans", json={
             "mode": "start", "planner": "host_agent", "editorial_brief": brief,
             "expected_task_version": uploaded.json()["task"]["version"],

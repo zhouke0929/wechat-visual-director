@@ -6,6 +6,7 @@ import json
 from fastapi.testclient import TestClient
 import pytest
 
+from host_fixture import bind_brief
 from visual_director.brief_compiler import compile_editorial_brief_recommended
 from visual_director.brief_errors import BriefDecisionError
 from visual_director.main import create_app
@@ -58,7 +59,7 @@ def test_real_content_editor_never_commits_a_missing_list_item(tmp_path,kind,ok)
             ("list.md", article(original).encode(), "text/markdown")}).json()["task"]
         api = "/api/v1/article-tasks/" + task["id"]
         response = client.post(api + "/generate-plans", json={"mode":"start", "expected_task_version":task["version"],
-                               "editorial_brief":brief(kind), "planner":"host_agent"})
+                               "editorial_brief": bind_brief(client, api, brief(kind)), "planner":"host_agent"})
         assert response.status_code == 202, response.text
         if ok:
             plan, = client.get(api + "/plans").json()["plans"]

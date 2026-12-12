@@ -20,7 +20,7 @@ from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 
 from .cover_concept import TITLE_THEME_FALLBACK
 from .cover_geometry import COVER_FRAMING_EN, COVER_FRAMING_ZH, COVER_MASTER_RATIO, SAFE_HEIGHT_PERCENT, WECHAT_COVER_MASTER_SIZE
-from .image_intent import build_visual_grammar, readable_node_copy, resolve_display_copy
+from .image_intent import build_visual_grammar, readable_node_copy, resolve_display_copy, unsafe_node_excerpt
 from .infographic_limits import supports_node_count
 from .preview_profiles import REVIEW_PROFILES
 from .visual_dna import image_style_recipe
@@ -121,6 +121,9 @@ def _infographic_copy(intent: dict[str, Any], title: str, items: list[str]) -> t
     title, labels = resolve_display_copy(intent, title, items)
     if not readable_node_copy(labels):
         raise ImageProviderError("infographic_copy_too_long", "节点没有适合上图的短句，可重新规划此图、上传或跳过。",
+                                 retryable=False, http_status=422)
+    if any(unsafe_node_excerpt(item, label) for item, label in zip(items, labels, strict=True)):
+        raise ImageProviderError("infographic_copy_incomplete", "图中文字可能漏掉原文条件，可重排配图、上传或跳过。",
                                  retryable=False, http_status=422)
     return title, labels
 

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from host_fixture import bind_brief
 from pydantic import ValidationError
 
 from visual_director.brief_compiler import compile_editorial_brief, compile_editorial_brief_variants
@@ -1141,7 +1142,7 @@ article_type: tutorial_steps
                 "mode": "start",
                 "planner": "host_agent",
                 "expected_task_version": created["version"],
-                "editorial_brief": host_brief,
+                "editorial_brief": {**host_brief, "source_binding": context_payload["context"]["source_binding"]},
                 "host_model": "configured-by-host",
             },
         )
@@ -1276,7 +1277,7 @@ def test_first_pass_night_market_labels_survive_both_generation_routes_and_edits
         parsed=parsed, article_type="tutorial_steps", history_window=5, recent_summaries=[], brand_config={},
     )).model_dump(mode="json")
     ordered = next(block for block in parsed.blocks if block.type == "ordered_list")
-    labels = ["这里为什么值得逛", "产生交流的停留区", "继续探索周边店铺或下次再来的线索"]
+    labels = ["入口是否能在十秒内说明“这里为什么值得逛”", "产生交流的停留区", "继续探索周边店铺或下次再来的线索"]
     labels += [item.rstrip("。") for item in extra_items]
     brief["image_intents"] = [{
         "anchor_block_id": ordered.id, "source_block_ids": [ordered.id],
@@ -1286,6 +1287,10 @@ def test_first_pass_night_market_labels_survive_both_generation_routes_and_edits
         "forbidden_elements": ["qr_code", "logo"],
     }]
     provider = CaptureProvider()
+    truncated = copy.deepcopy(brief)
+    truncated["image_intents"][0]["display_labels"][0] = "这里为什么值得逛"
+    with pytest.raises(ValueError, match=r"display_labels\[0\]"):
+        normalize_editorial_brief_for_article(truncated, parsed)
     with TestClient(create_app(str(tmp_path / "night-market.db"), image_provider=provider)) as client:
         task = client.post("/api/v1/article-tasks", files={
             "markdown_file": ("night-market.md", markdown.encode(), "text/markdown"),
@@ -1293,7 +1298,7 @@ def test_first_pass_night_market_labels_survive_both_generation_routes_and_edits
         url = f'/api/v1/article-tasks/{task["id"]}'
         generation = client.post(f"{url}/generate-plans", json={
             "mode": "start", "planner": "host_agent", "expected_task_version": task["version"],
-            "editorial_brief": brief,
+            "editorial_brief": bind_brief(client, url, brief),
         }).json()
         assert not generation["planner_metadata"]["fallback_used"]
         plan = client.get(f"{url}/plans").json()["plans"][0]
@@ -1365,7 +1370,7 @@ def test_invalid_host_agent_brief_returns_the_same_task_for_revision(tmp_path: P
                 "mode": "start",
                 "planner": "host_agent",
                 "expected_task_version": task["version"],
-                "editorial_brief": {"unexpected": True},
+                "editorial_brief": bind_brief(client, f'/api/v1/article-tasks/{task["id"]}', {"unexpected": True}),
             },
         )
         assert generated.status_code == 422

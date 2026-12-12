@@ -89,6 +89,7 @@ def main() -> None:
             intent["forbidden_elements"] = list(dict.fromkeys(["text_in_model_image", *intent["forbidden_elements"]]))[:6]
         task = checked(api.post("/api/v1/article-tasks", files={"markdown_file": (sample.name, sample.read_bytes(), "text/markdown")}))["task"]
         task_path = f'/api/v1/article-tasks/{task["id"]}'
+        brief["source_binding"] = checked(api.get(task_path + "/editorial-brief/context"))["context"]["source_binding"]
         checked(api.post(task_path + "/generate-plans", json={"mode": "start", "expected_task_version": task["version"], "planner": "host_agent", "editorial_brief": brief, "host_model": "public_showcase_fixture"}))
         task = checked(api.get(task_path))["task"]
         plan = checked(api.get(task_path + "/plans"))["plans"][0]

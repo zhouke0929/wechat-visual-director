@@ -28,7 +28,7 @@ export function HostImageEntry({ taskId, assetType }: { taskId: string; assetTyp
     setCopying(true);
     try {
       await navigator.clipboard.writeText(prompt);
-      setStatus("已复制，回到 Agent 对话发送。生成后刷新本页查看待审核候选。");
+      setStatus("已复制，回到 Agent 对话发送。");
     } catch {
       setStatus("已选中指令，请手动复制到 Agent 对话。");
       requestAnimationFrame(() => {
@@ -80,7 +80,7 @@ export function HostImageEntry({ taskId, assetType }: { taskId: string; assetTyp
             </div>
             <button className="host-image-copy" disabled={copying} onClick={() => void copy()} type="button">{copying ? "正在复制…" : `复制${label}指令`}</button>
             {status ? <p className="host-image-status" role="status">{status}</p> : null}
-            <p className="host-image-footnote">需 Agent 支持生图。生成后刷新本页，审核采用图片。</p>
+            <p className="host-image-footnote">需 Agent 支持生图。生成后切回工作台，审核并选择图片。</p>
           </section>
         </dialog>, document.body,
       ) : null}

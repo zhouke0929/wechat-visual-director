@@ -8,6 +8,7 @@ from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from host_fixture import bind_brief
 from visual_director.brief_compiler import apply_visual_system, compile_editorial_brief
 from visual_director.main import create_app
 from visual_director.parser import parse_markdown
@@ -57,7 +58,7 @@ def test_reopen_switch_edit_freeze_and_continue_keep_task_semantics(tmp_path, ve
             repo.save_first_plan(tid, task_version, plan, render_preview(article, plan, brand_profile=app.state.brand_profile))
         else:
             response = client.post(f"{url}/generate-plans", json={"planner": "host_agent", "mode": "start", "expected_task_version": task_version,
-                                                                   "editorial_brief": brief})
+                                                                   "editorial_brief": bind_brief(client, url, brief)})
             assert response.status_code == 202, response.text
         pid = client.get(url).json()["task"]["selected_plan_id"]
         plan_url = f"{url}/plans/{pid}"

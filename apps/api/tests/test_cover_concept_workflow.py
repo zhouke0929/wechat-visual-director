@@ -3,6 +3,7 @@ import json
 
 from fastapi.testclient import TestClient
 
+from host_fixture import bind_brief
 from test_api_workflow import _png_bytes
 from test_cover_concept_contract import make_brief
 from visual_director import cli
@@ -30,7 +31,7 @@ def setup_article(c, case, *, with_concept):
     assert up.status_code == 200, up.text
     brief = make_brief(**({"cover_concept": concept} if with_concept else {}))
     result = c.post(url+"/generate-plans", json={"mode":"start", "expected_task_version":up.json()["task"]["version"],
-                                               "editorial_brief":brief})
+                                               "editorial_brief": bind_brief(c, url, brief)})
     assert result.status_code == 202, result.text
     accepted = result.json()["accepted_decisions"]
     assert accepted["images"] == []

@@ -217,7 +217,7 @@ export function CoverReviewPanel({ busy, review, refreshFailed = false, onGenera
             {review.candidates.map((candidate) => {
               const displayTransform = savedDisplayTransform(candidate);
               return (
-                <article className={candidate.selected ? "selected" : ""} key={candidate.id}>
+                <article className={candidate.selected ? "selected" : ""} key={candidate.id} id={`cover-candidate-${candidate.id}`} tabIndex={-1}>
                   <div className="cover-crop-frame">
                     <img alt={`封面候选 ${candidate.candidate_index}`} src={absoluteApiUrl(candidate.content_url)} />
                     <div className="cover-display-area" style={displayAreaStyle(displayTransform)}><i>封面显示区</i></div>

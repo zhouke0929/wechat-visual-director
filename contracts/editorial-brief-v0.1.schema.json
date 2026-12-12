@@ -407,6 +407,11 @@
   },
   "additionalProperties": false,
   "properties": {
+    "source_binding": {
+      "type": "string",
+      "pattern": "^source-v1:[0-9a-f]{32}$",
+      "description": "仅离线样稿可省略；向工作台首次交稿时必须原样带回本次 context.source_binding，以 context.json_schema 为准。"
+    },
     "schema_version": {
       "const": "editorial_brief.v0.1",
       "title": "Schema Version",

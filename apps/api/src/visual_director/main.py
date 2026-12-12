@@ -47,7 +47,7 @@ from .cover_geometry import (
 )
 from .brand import brand_asset_path, load_brand_profile, public_brand_profile
 from .blind_review import BLIND_REVIEW_DIMENSIONS, BlindReviewDataset, load_blind_review_dataset
-from .parser import SOURCE_PARSER_VERSION, classify_article, legacy_notes_affect_output, parse_markdown
+from .parser import SOURCE_PARSER_VERSION, ParsedArticle, classify_article, legacy_notes_affect_output, parse_markdown
 from .preflight import PREFLIGHT_RULESET_VERSION, PREFLIGHT_SCHEMA_VERSION, blocks_draft, blocks_planning, run_preflight
 from .image_provider import (
     DEFAULT_AGNES_ENDPOINT,
@@ -91,10 +91,13 @@ from .ocr_verifier import verify_locked_copy, verify_no_text
 from .image_intent import (
     apply_theme_to_image_slot,
     build_art_direction_snapshot,
+    image_source_fingerprint,
     readable_node_copy,
+    infographic_reading_goal,
     rebind_visual_grammar,
     evaluate_theme_compatibility,
     resolve_display_copy,
+    scene_source_changed,
 )
 from .plan_schema import rebind_component_lists, validate_plan_for_article
 from .renderer import render_preview
@@ -155,6 +158,9 @@ from .repository import (
 )
 from .software_update import SoftwareUpdate
 from .version import TASK_WORKFLOW_CONTRACT_VERSION, application_version, runtime_identity
+
+
+SCENE_SOURCE_CHANGED = "配图构思引用的正文已变化。可恢复原文、上传新图或跳过；已有图片仍可自行选择。"
 
 
 class IgnoreSoftwareUpdateRequest(BaseModel):
@@ -221,6 +227,7 @@ class UndoPlanRequest(BaseModel):
 class GenerateImageRequest(BaseModel):
     mode: str = Field(pattern="^(start|regenerate)$")
     expected_image_revision: int = Field(ge=1)
+    reuse_scene_for_source: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class GenerateCoverRequest(BaseModel):
@@ -510,6 +517,29 @@ def _public_publication_revision(revision: dict[str, Any], *, suggested_draft_sl
     }
 
 
+def _host_source_binding(task: dict[str, Any], parsed: ParsedArticle) -> str:
+    # Not an authorization token. Bind the host's reading to this task and its
+    # effective text, including saved edits that don't change the Markdown hash.
+    digest = hash_json([task["id"], task["article_type"], parsed.source_hash, parsed.title,
+                        [[b.id, b.type, b.level, b.content] for b in parsed.blocks]])
+    return "source-v1:" + digest[:32]
+
+
+def _source_image_inventory(parsed: ParsedArticle, report: dict[str, Any]) -> list[dict[str, Any]]:
+    """One entry per occurrence, never a path for the server or CLI to open."""
+    by_block = {
+        f["block_id"]: f for f in report.get("findings", [])
+        if f.get("code") in {"source_image_requires_import", "placeholder_image"}
+        and f.get("block_id") and f.get("resolution_policy") == "REPLACE_ASSET"
+    }
+    items = []
+    for block in parsed.blocks:
+        if block.type != "image_reference" or block.id not in by_block:
+            continue
+        items.append({"block_id": block.id, "finding_code": by_block[block.id]["code"]})
+    return items
+
+
 def _brief_error(task_id: str, expected_version: int | None, issues: list[dict[str, str]]) -> JSONResponse:
     return _error(422, "host_brief_invalid", "首轮规划未保存：请根据 issues 修订原规划并提交到同一任务。",
                   details={"task_id": task_id, "expected_task_version": expected_version,
@@ -692,7 +722,8 @@ def create_app(
         parsed = source_article(task)
         return apply_content_edits(parsed, task.get("content_edits"))
 
-    def rebind_edited_plan(plan: dict[str, Any], parsed: Any, *, previous_article: Any = None) -> dict[str, Any]:
+    def rebind_edited_plan(plan: dict[str, Any], parsed: Any, *, previous_article: Any = None,
+                           current_plan: dict[str, Any] | None = None) -> dict[str, Any]:
         """Retain exactly the source selected by this plan after an operator edits it."""
         rebound = copy.deepcopy(plan)
         rebind_component_lists(rebound, parsed)
@@ -717,10 +748,39 @@ def create_app(
             return str(value).strip() if not isinstance(value, list) else None
 
         for image_slot in rebound.get("image_slots") or []:
+            fingerprint = image_source_fingerprint(parsed, image_slot)
+            if not image_slot.get("source_fingerprint"):
+                # Leave an old slot and its outstanding request untouched until
+                # one of its actual inputs changes. Bind to the pre-edit source.
+                if previous_article is not None:
+                    before = image_source_fingerprint(previous_article, image_slot)
+                    if before != fingerprint:
+                        image_slot["source_fingerprint"] = before
+                elif current_plan is not None:
+                    # Restoring an older layout must not discard that first binding.
+                    previous = next((s for s in current_plan["image_slots"] if all(
+                        s[k] == image_slot[k] for k in ("image_slot_id", "purpose", "source_block_ids")
+                    )), None)
+                    if previous and previous.get("source_fingerprint"):
+                        image_slot["source_fingerprint"] = previous["source_fingerprint"]
             if image_slot.get("purpose") != "structured_infographic":
                 continue
+            if image_slot.get("source_fingerprint"):
+                image_slot["source_fingerprint"] = fingerprint
             bindings = image_slot.get("fact_bindings") or {}
-            if (image_slot.get("visual_intent") or {}).get("intent_version") == "image_visual_intent.v4":
+            visual_intent = image_slot.setdefault("visual_intent", {})
+            legacy = visual_intent.get("intent_version") != "image_visual_intent.v4"
+            title_ref = bindings.get("title_ref")
+            if title_ref and previous_article is not None:
+                current_title = resolve_reference(title_ref, blocks)
+                old_title = resolve_reference(title_ref, previous_blocks)
+                if current_title and old_title and current_title != old_title:
+                    if legacy:
+                        visual_intent["subject"] = current_title[:160]
+                    role = visual_intent.get("visual_role")
+                    if role and visual_intent.get("learning_objective") == infographic_reading_goal(old_title, role):
+                        visual_intent["learning_objective"] = infographic_reading_goal(current_title, role)
+            if not legacy:
                 refs = bindings.get("item_refs") or []
                 source = blocks.get(refs[0].partition(":item:")[0]) if refs else None
                 if source and source.type in {"ordered_list", "unordered_list"} and len(source.content) != len(refs):
@@ -734,13 +794,8 @@ def create_app(
             ]
             if not anchors:
                 continue
-            visual_intent = image_slot.setdefault("visual_intent", {})
             prior_facts = None
-            if previous_article is not None and visual_intent.get("intent_version") != "image_visual_intent.v4":
-                title_ref = bindings.get("title_ref")
-                current_title = resolve_reference(title_ref, blocks)
-                if current_title and current_title != resolve_reference(title_ref, previous_blocks):
-                    visual_intent["subject"] = current_title[:160]
+            if previous_article is not None and legacy:
                 prior_facts = [resolve_reference(ref, previous_blocks) or "" for ref in bindings.get("item_refs") or []]
             rebind_visual_grammar(visual_intent, anchors, previous_source=prior_facts)
         if "basic_roles" in rebound:
@@ -753,6 +808,8 @@ def create_app(
         checks = candidate.get("machine_checks") or {}
         intent = slot["visual_intent"]
         try:
+            if checks.get("source_fingerprint") and checks["source_fingerprint"] != image_source_fingerprint(parsed, slot):
+                return True
             if manual_source := checks.get("manual_source_sha256"):
                 title, rows = current_list_copy(parsed, slot["fact_bindings"])
                 return manual_source != hash_json([title, *rows])
@@ -789,12 +846,15 @@ def create_app(
             return _error(409, "metadata_conflict", str(exc), retryable=False)
         return _error(409, "version_conflict", str(exc), retryable=True)
 
-    def ensure_preflight_report(task_id: str) -> dict[str, Any]:
-        return repository.ensure_preflight_report(task_id, lambda task: run_preflight(
+    def preflight_for_task(task: dict[str, Any]) -> dict[str, Any]:
+        return run_preflight(
             task["normalized_markdown"] or task["markdown"],
             title_override=task["title"], requested_article_type=task["article_type"],
             promote_images=False, source_parser_version=source_version(task),
-        ).report.to_dict())
+        ).report.to_dict()
+
+    def ensure_preflight_report(task_id: str) -> dict[str, Any]:
+        return repository.ensure_preflight_report(task_id, preflight_for_task)
 
     image_mismatch = "正文图片的位置、数量或来源与当前稿件不符。请在主题选择中点击「更新主题渲染」，若没有此按钮，可切换主题后再切回。"
 
@@ -987,6 +1047,8 @@ def create_app(
                     and ((slot.get("fact_bindings") or {}).get("source_cardinality_changed") or
                          not readable_node_copy((intent.get("visual_grammar") or {}).get("display_labels") or []))
                 )
+                if slot.get("purpose") == "atmosphere":
+                    unrenderable = scene_source_changed(slot, image_source_fingerprint(parsed, slot))
                 if unrenderable and state["decision"] not in {"accepted", "replaced", "skipped"}:
                     omit_unusable_suggestions = True
                 if not body_only and not unrenderable and state["decision"] not in {"accepted", "replaced", "skipped"}:
@@ -2147,6 +2209,8 @@ def create_app(
             idempotency_key=idempotency_key,
             request_hash=request_hash if idempotency_key else None,
         )
+        if idempotency_replayed and not task["input_summary"].get("preflight_report"):
+            task["input_summary"]["preflight_report"] = preflight_for_task(task)
         return {
             "task": _public_task(task),
             "input_summary": task["input_summary"],
@@ -2233,6 +2297,8 @@ def create_app(
             return _error(422, "invalid_operator", "请选择有效的操作身份")
         repository.assert_task_editable(task_id)
         task = repository.get_task(task_id)
+        if not task["selected_plan_id"]:
+            return _error(409, "plan_not_selected", "请先生成并选定视觉方案")
         base_parsed = source_article(task)
         edits = copy.deepcopy(task["content_edits"])
         title = task["title"]
@@ -2751,18 +2817,31 @@ def create_app(
 
     @app.post("/api/v1/article-tasks/{task_id}/preflight/findings/{finding_code}/replace-asset")
     async def replace_preflight_asset(
+        request: Request,
         task_id: str,
         finding_code: str,
         expected_task_version: int = Form(...),
         image_file: UploadFile = File(...),
         block_id: str | None = Form(None),
+        source_binding: str | None = Form(None),
         operator_id: str = Header("operator", alias="X-Operator-Id"),
     ) -> Any:
         repository.assert_task_editable(task_id)
+        if not source_binding and "source_binding" in await request.form():
+            return _error(422, "invalid_source_binding", "请从 task context 读取原稿标识。")
         ensure_preflight_report(task_id)
         if operator_id not in {"operator", "product_owner"}:
             return _error(422, "invalid_operator", "请选择有效的确认身份")
-        content = await image_file.read()
+
+        def verify_source(latest: dict[str, Any]) -> None:
+            parsed = parsed_task_article(latest)
+            if _host_source_binding(latest, parsed) != source_binding:
+                raise VersionConflictError("原稿已变化，请重新读取任务并核对原图位置。")
+            inventory = _source_image_inventory(parsed, latest["input_summary"]["preflight_report"])
+            if not any(s["block_id"] == block_id and s["finding_code"] == finding_code for s in inventory):
+                raise ValueError("此位置不是当前任务的原稿图片。")
+
+        content = await image_file.read(10 * 1024 * 1024 + 1)
         if not content:
             return _error(422, "empty_image", "上传图片为空")
         if len(content) > 10 * 1024 * 1024:
@@ -2773,7 +2852,9 @@ def create_app(
             with Image.open(BytesIO(content)) as image:
                 width, height = image.size
                 image_format = (image.format or "").upper()
-        except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+                if image_format in {"PNG", "JPEG", "WEBP"}:
+                    image.load()  # verify() alone does not decode a truncated JPEG or corrupt pixel stream.
+        except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Image.DecompressionBombError):
             return _error(422, "invalid_image", "上传文件不是有效图片")
         if width < 480 or height < 240:
             return _error(
@@ -2802,9 +2883,18 @@ def create_app(
                 width=width,
                 height=height,
                 replaced_by=operator_id,
+                check_source=verify_source if source_binding is not None else None,
             )
         except ValueError as exc:
             return _error(422, "finding_not_replaceable", str(exc))
+        if source_binding is not None:
+            # A batch must advance from our own committed version, not a later
+            # task_detail() read that could silently absorb another editor's update.
+            finding = next(f for f in task["input_summary"]["preflight_report"]["findings"]
+                           if f["code"] == finding_code and f.get("block_id") == block_id)
+            evidence = finding["resolution_evidence"]
+            return {"task_id": task_id, "version": task["version"], "block_id": block_id,
+                    "asset_id": evidence["asset_id"], "sha256": evidence["output_sha256"]}
         return task_detail(task_id)
 
     @app.post("/api/v1/article-tasks/{task_id}/generate-plans", status_code=202)
@@ -2817,10 +2907,7 @@ def create_app(
             raise VersionConflictError("任务已被更新，请读取最新上下文后重试")
         # Validation of a first brief must not advance task status or write to
         # a legacy task. Compute a missing preflight report in memory only.
-        preflight_report = current["input_summary"].get("preflight_report") or run_preflight(
-            current["normalized_markdown"] or current["markdown"], title_override=current["title"],
-            requested_article_type=current["article_type"], promote_images=False, source_parser_version=source_version(current),
-        ).report.to_dict()
+        preflight_report = current["input_summary"].get("preflight_report") or preflight_for_task(current)
         pending = [f for f in preflight_report.get("findings", []) if blocks_planning(f)]
         if preflight_report.get("status") == "BLOCK" or pending:
             return _error(409, "preflight_confirmation_required", "存在必须在生成方案前解决的 Markdown 结构问题",
@@ -2832,7 +2919,14 @@ def create_app(
             recent_summaries=recent, brand_config=public_brand_profile(app.state.brand_profile),
         )
         try:
-            result = adopt_host_agent_editorial_brief(payload.editorial_brief, request, host_model=payload.host_model)
+            brief = payload.editorial_brief.copy()
+            binding = _host_source_binding(current, parsed)
+            if brief.pop("source_binding", None) != binding:
+                raise BriefDecisionError(
+                    "source_binding", "原稿标识缺失或与本任务不符。请重新读取本任务的 task context，"
+                    "按当前原稿重新规划并带回 context.source_binding，不要只替换旧规划的标识。",
+                )
+            result = adopt_host_agent_editorial_brief(brief, request, host_model=payload.host_model)
             plan = compile_editorial_brief_recommended(parsed, result.brief, request.history_window, recent)
         except BriefDecisionError as exc:
             return _brief_error(task_id, current["version"],
@@ -2853,8 +2947,14 @@ def create_app(
         }
         plan["planner_metadata"] = metadata
         document = render_preview(parsed, plan, brand_profile=app.state.brand_profile)
+
+        def verify_source(latest: dict) -> None:
+            if _host_source_binding(latest, parsed_task_article(latest)) != binding:
+                raise VersionConflictError("原稿已变化，请重新读取本任务的 task context 并按新原稿规划。")
+
         try:
-            saved = repository.save_first_plan(task_id, payload.expected_task_version, plan, document)
+            saved = repository.save_first_plan(task_id, payload.expected_task_version, plan, document,
+                                               check_source=verify_source)
         except PlanAlreadyExistsError as exc:
             return _error(409, "plan_already_exists", str(exc),
                           details={"task_id": task_id, "review_path": f"/tasks/{task_id}"})
@@ -2878,6 +2978,14 @@ def create_app(
     def get_editorial_brief_context(task_id: str) -> dict[str, Any]:
         task = repository.get_task(task_id)
         parsed = parsed_task_article(task)
+        source_images = _source_image_inventory(
+            parsed, task["input_summary"].get("preflight_report") or preflight_for_task(task),
+        )
+        if source_images:
+            available = repository.intact_source_assets(task_id)
+            for slot in source_images:
+                asset = available.get(slot["block_id"], {})
+                slot.update(asset_id=asset.get("id"), sha256=asset.get("output_sha256"))
         recent_summaries = repository.list_recent_component_summaries(
             task["account_id"],
             task["history_window"],
@@ -2893,7 +3001,10 @@ def create_app(
         return {
             "task_id": task_id,
             "expected_task_version": task["version"],
-            "context": build_host_agent_planner_context(request),
+            "context": {
+                **build_host_agent_planner_context(request, source_binding=_host_source_binding(task, parsed)),
+                "source_images": source_images,
+            },
         }
 
 
@@ -3174,7 +3285,7 @@ def create_app(
         task = repository.get_task(task_id)
         parsed = parsed_task_article(task)
         try:
-            restored = validate_plan_for_article(rebind_edited_plan(restored, parsed), parsed)
+            restored = validate_plan_for_article(rebind_edited_plan(restored, parsed, current_plan=current), parsed)
         except ValueError as exc:
             return _error(422, "revision_incompatible_with_content", f"当前正文与待撤回的排版不兼容：{exc}")
         document = render_preview(parsed, restored, brand_profile=app.state.brand_profile)
@@ -3219,7 +3330,7 @@ def create_app(
         task = repository.get_task(task_id)
         parsed = parsed_task_article(task)
         try:
-            restored = validate_plan_for_article(rebind_edited_plan(restored, parsed), parsed)
+            restored = validate_plan_for_article(rebind_edited_plan(restored, parsed, current_plan=current), parsed)
         except ValueError as exc:
             return _error(422, "revision_incompatible_with_content", f"当前正文与历史排版不兼容：{exc}")
         document = render_preview(parsed, restored, brand_profile=app.state.brand_profile)
@@ -3256,25 +3367,35 @@ def create_app(
             "updated_at": task["updated_at"],
         }
 
-    def image_slot_for_plan(task_id: str, plan_id: str, image_slot_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
-        task = repository.get_task(task_id)
-        if task["selected_plan_id"] != plan_id:
+    def image_inputs(task_id: str, plan_id: str, *, body: bool = True) -> tuple[dict, dict, dict]:
+        # An autosave can rebind a slot without changing the plan revision. Read
+        # the source and its plan together, then release the lock before generation.
+        snapshot = repository.delivery_snapshot(task_id)
+        plan = snapshot.plan
+        if not plan or plan["id"] != plan_id:
             raise VersionConflictError("只有当前选中的方案可以生成或修改图片")
-        plan = repository.get_plan(task_id, plan_id)
+        states = {s["image_slot_id"]: s for s in snapshot.states}
+        slots = plan.get("image_slots", [])
+        if body and any(s["image_slot_id"] not in states for s in slots):
+            repository.ensure_image_slot_states(task_id, plan_id, slots)
+            states = {s["image_slot_id"]: s for s in repository.list_image_slot_states(task_id, plan_id)}
+        return snapshot.task, plan, states
+
+    def image_slot_for_plan(task_id: str, plan_id: str, image_slot_id: str) -> tuple[dict, dict, dict, dict]:
+        task, plan, states = image_inputs(task_id, plan_id)
         image_slot = next(
             (item for item in plan.get("image_slots", []) if item["image_slot_id"] == image_slot_id),
             None,
         )
         if image_slot is None:
             raise NotFoundError("图片槽不存在")
-        repository.ensure_image_slot_states(task_id, plan_id, plan.get("image_slots", []))
-        return plan, image_slot
+        return task, plan, states, image_slot
 
     def host_image_generation_context(
-        task_id: str,
-        plan_id: str,
+        task: dict,
+        plan: dict,
+        states: dict,
         *,
-        plan_snapshot: dict[str, Any] | None = None,
         asset_type: str = "body_image",
     ) -> dict[str, Any]:
         """Compile theme-bound image requests for a capable host Agent.
@@ -3286,26 +3407,18 @@ def create_app(
         the result by itself: import keeps the original art-direction snapshot and
         lets the normal compatibility review compare it with the current theme.
         """
-        task = repository.get_task(task_id)
-        if task["selected_plan_id"] != plan_id:
-            raise VersionConflictError("只有当前选中的方案可以准备宿主 Agent 配图")
+        task_id, plan_id = task["id"], plan["id"]
         if asset_type not in {"body_image", "cover", "all"}:
             raise ValueError("未知的宿主生图资产类型")
-        plan = plan_snapshot or repository.get_plan(task_id, plan_id)
         visual_system = plan.get("visual_system") or plan.get("style_mode")
         recent_summaries = repository.list_recent_component_summaries(
             task["account_id"],
             task["history_window"],
         )
-        parsed = None
+        parsed = parsed_task_article(task)
         requests: list[dict[str, Any]] = []
         blocked_targets: list[dict[str, Any]] = []
         if asset_type in {"body_image", "all"}:
-            repository.ensure_image_slot_states(task_id, plan_id, plan.get("image_slots", []))
-            states = {
-                item["image_slot_id"]: item
-                for item in repository.list_image_slot_states(task_id, plan_id)
-            }
             image_slots = list(plan.get("image_slots", []))
             if not image_slots:
                 blocked_targets.append(
@@ -3317,6 +3430,13 @@ def create_app(
                 )
             for image_slot in image_slots:
                 state = states[image_slot["image_slot_id"]]
+                source_fingerprint = image_source_fingerprint(parsed, image_slot)
+                if scene_source_changed(image_slot, source_fingerprint):
+                    blocked_targets.append({
+                        "asset_type": "body_image", "image_slot_id": image_slot["image_slot_id"],
+                        "reason": "image_slot_content_changed", "message": SCENE_SOURCE_CHANGED,
+                    })
+                    continue
                 model_candidate_count = sum(
                     1
                     for candidate in state.get("candidates", [])
@@ -3333,8 +3453,6 @@ def create_app(
                 infographic_title: str | None = None
                 infographic_items: list[str] | None = None
                 if image_slot["purpose"] == "structured_infographic":
-                    if parsed is None:
-                        parsed = parsed_task_article(task)
                     try:
                         infographic_title, infographic_items = resolve_overlay_copy(
                             parsed, image_slot["fact_bindings"],
@@ -3380,6 +3498,8 @@ def create_app(
                         str(plan.get("revision") or 1),
                         str(state["image_revision"]),
                         prompt_sha256,
+                        # Preserve pre-upgrade requests for unchanged legacy slots.
+                        *([source_fingerprint] if image_slot.get("source_fingerprint") else []),
                     ]
                 )
                 request_id = hashlib.sha256(request_seed.encode("utf-8")).hexdigest()[:24]
@@ -3391,6 +3511,7 @@ def create_app(
                         "purpose": image_slot["purpose"],
                         "aspect_ratio": image_slot["aspect_ratio"],
                         "anchor_block_id": image_slot["anchor_block_id"],
+                        "source_fingerprint": source_fingerprint,
                         "reason": image_slot["reason"],
                         "prompt": prompt,
                         "prompt_sha256": prompt_sha256,
@@ -3405,7 +3526,7 @@ def create_app(
                 )
 
         if asset_type in {"cover", "all"}:
-            brief = build_cover_brief(task, plan, reuse_sources=[])
+            brief = build_cover_brief(task, plan, reuse_sources=[], parsed=parsed)
             issue = cover_source_issue(task, plan)
             if issue:
                 blocked_targets.append({"asset_type": "cover", "reason": "cover_source_changed", "message": issue})
@@ -3462,7 +3583,9 @@ def create_app(
             if (not issue or fallback_revisions(task, current_plan) != fallback_stamp
                     or title_theme_cover_brief(task, current_plan) != original):
                 raise VersionConflictError("生成期间标题、原文、封面构思或主题已变化，请刷新后重试。")
-        elif issue or not same_cover_semantics(original, build_cover_brief(task, current_plan, reuse_sources=[])):
+        elif issue or not same_cover_semantics(
+            original, build_cover_brief(task, current_plan, reuse_sources=[], parsed=parsed_task_article(task)),
+        ):
             raise VersionConflictError(issue or "封面构思已变化，请按当前构思重新生成。")
         if len(repository.list_cover_candidates(task_id, plan_id)) != count:
             raise VersionConflictError("封面候选已变化，请刷新后再试。")
@@ -3504,7 +3627,7 @@ def create_app(
                         "content_url": candidate["content_url"],
                     }
                 )
-        brief = build_cover_brief(task, plan, reuse_sources=reuse_sources)
+        brief = build_cover_brief(task, plan, reuse_sources=reuse_sources, parsed=parsed_task_article(task))
         source_status = None
         if plan.get("cover_concept") is not None:
             source_status = "source_changed" if cover_source_issue(task, plan) else "current"
@@ -3563,7 +3686,7 @@ def create_app(
             fallback_stamp = fallback_revisions(task, plan)
             receipt = {"cover_generation_basis": TITLE_THEME_FALLBACK, "generated_title_sha256": sha256_text(task["title"])}
         else:
-            brief = build_cover_brief(task, plan, reuse_sources=[])
+            brief = build_cover_brief(task, plan, reuse_sources=[], parsed=parsed_task_article(task))
             receipt = concept_receipt(brief)
 
         def recheck_generation() -> None:
@@ -3871,34 +3994,39 @@ def create_app(
 
     @app.get("/api/v1/article-tasks/{task_id}/plans/{plan_id}/image-slots")
     def list_image_slots(task_id: str, plan_id: str) -> dict[str, Any]:
-        task = repository.get_task(task_id)
-        if task["selected_plan_id"] != plan_id:
-            raise VersionConflictError("只有当前选中的方案可以进入配图确认")
-        plan = repository.get_plan(task_id, plan_id)
-        repository.ensure_image_slot_states(task_id, plan_id, plan.get("image_slots", []))
-        states = {item["image_slot_id"]: item for item in repository.list_image_slot_states(task_id, plan_id)}
+        task, plan, states = image_inputs(task_id, plan_id)
         visual_system = plan.get("visual_system") or plan.get("style_mode")
-        for state in states.values():
-            state["candidates"] = [
-                {
-                    **candidate,
-                    "theme_compatibility": evaluate_theme_compatibility(
-                        candidate.get("machine_checks", {}).get("art_direction_snapshot"),
-                        visual_system,
-                    ),
-                }
-                for candidate in state.get("candidates", [])
-            ]
+        parsed = parsed_task_article(task)
+        items = []
+        for slot in plan.get("image_slots", []):
+            state = states[slot["image_slot_id"]]
+            fingerprint = image_source_fingerprint(parsed, slot)
+            for candidate in state.get("candidates", []):
+                checks = candidate.get("machine_checks") or {}
+                candidate["theme_compatibility"] = evaluate_theme_compatibility(
+                    checks.get("art_direction_snapshot"), visual_system,
+                )
+                if infographic_candidate_stale(parsed, slot, candidate):
+                    candidate["source_status"] = "source_changed"
+                elif checks.get("source_fingerprint"):
+                    candidate["source_status"] = (
+                        "current" if checks["source_fingerprint"] == fingerprint else "source_changed"
+                    )
+            item = {**slot, "state": state}
+            if slot.get("source_fingerprint"):
+                changed = scene_source_changed(slot, fingerprint) or slot["fact_bindings"].get("source_cardinality_changed")
+                item["source_status"] = "source_changed" if changed else "current"
+                if changed and slot["purpose"] == "atmosphere":
+                    item["current_source_fingerprint"] = fingerprint
+            items.append(item)
         return {
             "task_id": task_id,
             "plan_id": plan_id,
             "provider_mode": app.state.image_provider.provider,
             "real_generation_available": real_image_generation_available(),
             "visual_system": visual_system,
-            "items": [
-                {**slot, "state": states[slot["image_slot_id"]]}
-                for slot in plan.get("image_slots", [])
-            ],
+            "content_revision": int((task.get("content_edits") or {}).get("revision") or 0),
+            "items": items,
         }
 
     @app.get("/api/v1/article-tasks/{task_id}/plans/{plan_id}/host-image-context")
@@ -3908,7 +4036,8 @@ def create_app(
         asset_type: str = Query(default="body_image", pattern="^(body_image|cover|all)$"),
     ) -> dict[str, Any]:
         repository.assert_task_editable(task_id)
-        return host_image_generation_context(task_id, plan_id, asset_type=asset_type)
+        inputs = image_inputs(task_id, plan_id, body=asset_type != "cover")
+        return host_image_generation_context(*inputs, asset_type=asset_type)
 
     @app.post(
         "/api/v1/article-tasks/{task_id}/plans/{plan_id}/cover-candidates/host-import"
@@ -3946,8 +4075,9 @@ def create_app(
                 },
             )
 
-        generation_brief = build_cover_brief(task, generation_plan, reuse_sources=[])
-        current_brief = build_cover_brief(task, current_plan, reuse_sources=[])
+        parsed = parsed_task_article(task)
+        generation_brief = build_cover_brief(task, generation_plan, reuse_sources=[], parsed=parsed)
+        current_brief = build_cover_brief(task, current_plan, reuse_sources=[], parsed=parsed)
         if not same_cover_semantics(generation_brief, current_brief) or cover_source_issue(task, current_plan):
             return _error(
                 409,
@@ -4055,6 +4185,15 @@ def create_app(
             ),
         }
 
+    def check_image_snapshot(task: dict, plan_id: str, slot_id: str, fingerprint: str) -> dict:
+        # Runs inside the candidate transaction. Do not use image_slot_for_plan:
+        # its ensure_image_slot_states() commits. A theme change alone is safe.
+        current_plan = repository.get_plan(task["id"], plan_id)
+        slot = next((s for s in current_plan["image_slots"] if s["image_slot_id"] == slot_id), None)
+        if slot is None or image_source_fingerprint(parsed_task_article(task), slot) != fingerprint:
+            raise VersionConflictError("这张配图对应的原文已变化，请核对当前内容后再试。")
+        return current_plan
+
     @app.post(
         "/api/v1/article-tasks/{task_id}/plans/{plan_id}/image-slots/{image_slot_id}/host-import"
     )
@@ -4070,7 +4209,7 @@ def create_app(
         image_file: UploadFile = File(...),
     ) -> Any:
         repository.assert_task_editable(task_id)
-        plan, image_slot = image_slot_for_plan(task_id, plan_id, image_slot_id)
+        task, plan, states, image_slot = image_slot_for_plan(task_id, plan_id, image_slot_id)
         current_plan_revision = int(plan.get("revision") or 1)
         try:
             generation_plan = (
@@ -4089,11 +4228,9 @@ def create_app(
                 },
             )
         if expected_plan_revision != current_plan_revision:
-            # A historical layout revision predates any later text autosaves.
-            # Keep its visual direction, but recompute bound facts against current copy.
-            # If those facts changed since generation, the prompt-derived ID won't match.
+            # Keep historical visual direction but verify against the current source.
             generation_plan = rebind_edited_plan(
-                generation_plan, parsed_task_article(repository.get_task(task_id))
+                generation_plan, parsed_task_article(task), current_plan=plan,
             )
         generation_slot = next(
             (
@@ -4108,6 +4245,7 @@ def create_app(
             "purpose",
             "aspect_ratio",
             "anchor_block_id",
+            "source_block_ids",
             "reason",
             "fact_bindings",
             "visual_intent",
@@ -4126,7 +4264,7 @@ def create_app(
                     "current_plan_revision": current_plan_revision,
                 },
             )
-        current_state = repository.get_image_slot_state(task_id, plan_id, image_slot_id)
+        current_state = states[image_slot_id]
         if int(current_state["image_revision"]) != expected_image_revision:
             return _error(
                 409,
@@ -4138,12 +4276,7 @@ def create_app(
                     "current_image_revision": int(current_state["image_revision"]),
                 },
             )
-        context = host_image_generation_context(
-            task_id,
-            plan_id,
-            plan_snapshot=generation_plan,
-            asset_type="body_image",
-        )
+        context = host_image_generation_context(task, {**generation_plan, "image_slots": [generation_slot]}, states)
         host_request = next(
             (
                 item
@@ -4191,14 +4324,13 @@ def create_app(
         actual_ratio = width / height
         ratio_valid = abs(actual_ratio - expected_ratio) / expected_ratio <= 0.08
         generated_visual_system = generation_plan.get("visual_system") or generation_plan.get("style_mode")
-        current_visual_system = plan.get("visual_system") or plan.get("style_mode")
         themed_generation_slot = apply_theme_to_image_slot(
             generation_slot,
             generated_visual_system,
             article_type=str(generation_plan.get("article_type") or "viewpoint_trend"),
             recent_summaries=repository.list_recent_component_summaries(
-                repository.get_task(task_id)["account_id"],
-                repository.get_task(task_id)["history_window"],
+                task["account_id"],
+                task["history_window"],
             ),
             art_direction=generation_plan.get("image_art_direction"),
         )
@@ -4206,10 +4338,6 @@ def create_app(
             visual_system=generated_visual_system,
             visual_intent=themed_generation_slot["visual_intent"],
             plan_revision=expected_plan_revision,
-        )
-        theme_compatibility = evaluate_theme_compatibility(
-            art_direction_snapshot,
-            current_visual_system,
         )
         locked_copy = list(host_request.get("locked_copy") or [])
         text_consistency = (
@@ -4222,12 +4350,27 @@ def create_app(
         )
         safe_host_name = re.sub(r"[^A-Za-z0-9._-]+", "_", host_name.strip())[:80] or "host_agent"
         safe_host_model = re.sub(r"[\r\n\t]+", " ", host_model.strip())[:160] or "host_managed"
+        receipt = {
+            "schema_version": "host_image_generation_receipt.v0.1",
+            "request_id": request_id,
+            "host_name": safe_host_name,
+            "host_model": safe_host_model,
+            "prompt_sha256": host_request["prompt_sha256"],
+            "generated_plan_revision": expected_plan_revision,
+        }
+
+        def recheck_on_import(current: dict) -> None:
+            nonlocal plan
+            plan = check_image_snapshot(current, plan_id, image_slot_id, host_request["source_fingerprint"])
+            receipt["imported_plan_revision"] = int(plan.get("revision") or 1)
+
         updated = repository.add_image_candidate(
             task_id=task_id,
             plan_id=plan_id,
             image_slot_id=image_slot_id,
             expected_image_revision=expected_image_revision,
             provider="host_agent",
+            check_source=recheck_on_import,
             model=safe_host_model,
             provider_prompt=str(host_request["prompt"]),
             content=content,
@@ -4252,18 +4395,12 @@ def create_app(
                 "locked_copy": locked_copy,
                 "bound_source_sha256": host_request.get("bound_source_sha256"),
                 "text_consistency": text_consistency,
-                "host_generation": {
-                    "schema_version": "host_image_generation_receipt.v0.1",
-                    "request_id": request_id,
-                    "host_name": safe_host_name,
-                    "host_model": safe_host_model,
-                    "prompt_sha256": host_request["prompt_sha256"],
-                    "generated_plan_revision": expected_plan_revision,
-                    "imported_plan_revision": current_plan_revision,
-                },
+                "source_fingerprint": host_request["source_fingerprint"],
+                "host_generation": receipt,
             },
             raw_content=content,
         )
+        current_visual_system = plan.get("visual_system") or plan.get("style_mode")
         return {
             "image_slot": updated,
             "provider_mode": app.state.image_provider.provider,
@@ -4272,7 +4409,7 @@ def create_app(
                 "host_name": safe_host_name,
                 "host_model": safe_host_model,
             },
-            "theme_compatibility": theme_compatibility,
+            "theme_compatibility": evaluate_theme_compatibility(art_direction_snapshot, current_visual_system),
             "review_notice": (
                 "图片已作为候选插入，但生成时主题与当前主题不同，请根据兼容度人工确认。"
                 if generated_visual_system != current_visual_system
@@ -4288,12 +4425,23 @@ def create_app(
         payload: GenerateImageRequest,
     ) -> Any:
         repository.assert_task_editable(task_id)
-        plan, image_slot = image_slot_for_plan(task_id, plan_id, image_slot_id)
+        task, plan, states, image_slot = image_slot_for_plan(task_id, plan_id, image_slot_id)
+        state = states[image_slot_id]
+        if state["image_revision"] != payload.expected_image_revision:
+            raise VersionConflictError("图片槽已被更新，请刷新后重试")
+        parsed = parsed_task_article(task)
+        source_fingerprint = image_source_fingerprint(parsed, image_slot)
+        # Only a deliberate workbench action can reuse the previous scene, and
+        # only for the exact saved text shown when the author chose that action.
+        reuse = payload.reuse_scene_for_source
+        if reuse is not None and (image_slot["purpose"] != "atmosphere" or reuse != source_fingerprint):
+            raise VersionConflictError("这处正文又有修改，请按当前内容选择配图。")
+        if scene_source_changed(image_slot, source_fingerprint) and reuse is None:
+            return _error(409, "image_slot_content_changed", SCENE_SOURCE_CHANGED)
         unavailable = image_generation_unavailable()
         if unavailable is not None:
             return unavailable
         visual_system = plan.get("visual_system") or plan.get("style_mode")
-        task = repository.get_task(task_id)
         recent_summaries = repository.list_recent_component_summaries(
             task["account_id"],
             task["history_window"],
@@ -4310,13 +4458,15 @@ def create_app(
             visual_intent=generation_slot["visual_intent"],
             plan_revision=int(plan.get("revision") or 1),
         )
-        state = repository.get_image_slot_state(task_id, plan_id, image_slot_id)
+
+        def recheck_generation(current: dict) -> None:
+            check_image_snapshot(current, plan_id, image_slot_id, source_fingerprint)
+
         try:
             locked_copy: list[str] = []
             infographic_title: str | None = None
             infographic_items: list[str] | None = None
             if image_slot["purpose"] == "structured_infographic":
-                parsed = parsed_task_article(task)
                 infographic_title, infographic_items = resolve_overlay_copy(
                     parsed,
                     image_slot["fact_bindings"],
@@ -4385,6 +4535,7 @@ def create_app(
                 )
         except InfographicOverlayError as error:
             failed_state = repository.mark_image_slot_failed(
+                check_source=recheck_generation,
                 task_id=task_id,
                 plan_id=plan_id,
                 image_slot_id=image_slot_id,
@@ -4406,6 +4557,7 @@ def create_app(
             )
         except ImageProviderError as error:
             failed_state = repository.mark_image_slot_failed(
+                check_source=recheck_generation,
                 task_id=task_id,
                 plan_id=plan_id,
                 image_slot_id=image_slot_id,
@@ -4438,6 +4590,7 @@ def create_app(
             image_slot_id=image_slot_id,
             expected_image_revision=payload.expected_image_revision,
             provider=generated.provider,
+            check_source=recheck_generation,
             model=generated.model,
             provider_prompt=generated.prompt,
             content=generated.content,
@@ -4448,6 +4601,7 @@ def create_app(
             latency_ms=generated.latency_ms,
             machine_checks={
                 **generated.machine_checks,
+                "source_fingerprint": source_fingerprint,
                 "art_direction_snapshot": generated.machine_checks.get(
                     "art_direction_snapshot",
                     art_direction_snapshot,
@@ -4468,7 +4622,7 @@ def create_app(
         payload: ImageDecisionRequest,
     ) -> dict[str, Any]:
         repository.assert_task_editable(task_id)
-        _, image_slot = image_slot_for_plan(task_id, plan_id, image_slot_id)
+        task, _, _, image_slot = image_slot_for_plan(task_id, plan_id, image_slot_id)
         candidate = repository.get_image_candidate(candidate_id)
         if (
             candidate["task_id"] != task_id
@@ -4476,8 +4630,9 @@ def create_app(
             or candidate["image_slot_id"] != image_slot_id
         ):
             return _error(404, "image_candidate_not_found", "图片候选不存在")
+        parsed = parsed_task_article(task)
         if image_slot["purpose"] == "structured_infographic":
-            if infographic_candidate_stale(parsed_task_article(repository.get_task(task_id)), image_slot, candidate):
+            if infographic_candidate_stale(parsed, image_slot, candidate):
                 return _error(409, "image_slot_content_changed", "当前正文与这张候选图的来源不一致，请换图或跳过。")
             text_check = candidate["machine_checks"].get("text_consistency", {})
             if text_check.get("status") != "passed" and not payload.text_verified:
@@ -4486,6 +4641,7 @@ def create_app(
                     "image_text_verification_required",
                     "自动 OCR 未能证明图片文字与原文完全一致，请逐项人工核对后再确认。",
                 )
+        source_fingerprint = image_source_fingerprint(parsed, image_slot)
         updated = repository.decide_image_slot(
             task_id=task_id,
             plan_id=plan_id,
@@ -4493,6 +4649,7 @@ def create_app(
             expected_image_revision=payload.expected_image_revision,
             decision="accepted",
             candidate_id=candidate_id,
+            check_source=lambda current: check_image_snapshot(current, plan_id, image_slot_id, source_fingerprint),
         )
         return {"image_slot": updated}
 
@@ -4523,7 +4680,9 @@ def create_app(
         image_file: UploadFile = File(...),
     ) -> Any:
         repository.assert_task_editable(task_id)
-        _, image_slot = image_slot_for_plan(task_id, plan_id, image_slot_id)
+        task, _, _, image_slot = image_slot_for_plan(task_id, plan_id, image_slot_id)
+        parsed = parsed_task_article(task)
+        source_fingerprint = image_source_fingerprint(parsed, image_slot)
         content = await image_file.read()
         if len(content) > 8 * 1024 * 1024:
             return _error(413, "image_too_large", "替换图片不能超过 8MB")
@@ -4546,9 +4705,9 @@ def create_app(
         expected_ratio = 4 / 3 if image_slot["aspect_ratio"] == "4:3" else 16 / 9
         actual_ratio = width / height
         ratio_valid = abs(actual_ratio - expected_ratio) / expected_ratio <= 0.08
-        source_check = {}
+        source_check = {"source_fingerprint": source_fingerprint}
         if image_slot["purpose"] == "structured_infographic" and image_slot["visual_intent"].get("intent_version") == "image_visual_intent.v4":
-            title, rows = current_list_copy(parsed_task_article(repository.get_task(task_id)), image_slot["fact_bindings"])
+            title, rows = current_list_copy(parsed, image_slot["fact_bindings"])
             source_check["manual_source_sha256"] = hash_json([title, *rows])
         updated = repository.add_image_candidate(
             task_id=task_id,
@@ -4574,6 +4733,7 @@ def create_app(
                 "person_risk": "unknown",
             },
             auto_select=True,
+            check_source=lambda current: check_image_snapshot(current, plan_id, image_slot_id, source_fingerprint),
         )
         return {"image_slot": updated}
 

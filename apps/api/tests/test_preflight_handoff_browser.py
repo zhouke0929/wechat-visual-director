@@ -34,7 +34,9 @@ def test_no_chapter_handoff_and_two_missing_source_images(tmp_path, monkeypatch)
             template = dist.parents[2] / "samples/showcase/brief-01-campus-project-portfolio.json"
             brief = json.loads(template.read_text(encoding="utf-8"))
             brief.update(sections=[], image_intents=[])
-            brief["article"]["article_type"] = client.get(url + "/editorial-brief/context").json()["context"]["planner_input"]["requested_article_type"]
+            context = client.get(url + "/editorial-brief/context").json()["context"]
+            brief["article"]["article_type"] = context["planner_input"]["requested_article_type"]
+            brief["source_binding"] = context["source_binding"]
             submit = client.post(url + "/generate-plans", json={
                 "mode": "start", "expected_task_version": task["version"], "editorial_brief": brief,
             })

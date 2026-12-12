@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type RefObject } from "react";
 import { absoluteApiUrl, getTask, PublicationMetadataConflict } from "@/lib/api";
 import { listLocalEdits, localEditPrefix, newEditId } from "@/lib/local-edits";
 import { ArticlePreviewViewport } from "@/components/article-preview-viewport";
@@ -17,6 +17,12 @@ import type {
 
 type BlockerTarget = "cover" | "images" | "source-images";
 
+export interface PublicationSync {
+  isDirty: () => boolean;
+  current: () => PublicationMetadata;
+  accept: (metadata: PublicationMetadata) => void;
+}
+
 type PublicationPanelProps = {
   busy: string;
   copyFallbackAvailable?: boolean;
@@ -25,6 +31,7 @@ type PublicationPanelProps = {
   publisher: WechatPublisherStatus | null;
   readiness: PublicationReadiness | null;
   revision: PublicationRevision | null;
+  syncRef?: RefObject<PublicationSync | null>;
   task: Task;
   onAutosave: (metadata: PublicationMetadata, expected: PublicationMetadata) => Promise<PublicationMetadata>;
   onContinueEditing: () => Promise<void>;
@@ -112,6 +119,7 @@ export function PublicationPanel({
   publisher,
   readiness,
   revision,
+  syncRef,
   task,
   onAutosave,
   onContinueEditing,
@@ -139,6 +147,21 @@ export function PublicationPanel({
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const fieldsRef = useRef<HTMLDetailsElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
+
+  useImperativeHandle(syncRef, () => {
+    // A → B → A can look clean while B is still in flight or its ACK was lost.
+    const isDirty = () => saving.current !== null || uncertain.current !== null
+      || !sameDraft(confirmed.current, latest.current);
+    return {
+      isDirty,
+      current: () => confirmed.current,
+      accept(next: PublicationMetadata) {
+        if (isDirty() || sameDraft(confirmed.current, next)) return;
+        confirmed.current = latest.current = next;
+        setMetadata(next);
+      },
+    };
+  }, []);
 
   useEffect(() => {
     if (!detailsRef.current || !fieldsRef.current) return;

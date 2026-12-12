@@ -15,6 +15,7 @@ import uvicorn
 from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 
+from host_fixture import bind_brief
 from midnight_theme_fixture import midnight_manifest
 from test_api_workflow import _png_bytes
 from test_logic_path_pilot import _WechatTransportFixture
@@ -202,7 +203,7 @@ def _prepare_task(client: TestClient, theme: str) -> tuple[str, dict, list]:
     }
     generated = client.post(f"{task_url}/generate-plans", json={
         "mode": "start", "expected_task_version": cover.json()["task"]["version"],
-        "planner": "host_agent", "editorial_brief": brief,
+        "planner": "host_agent", "editorial_brief": bind_brief(client, task_url, brief),
     })
     assert generated.status_code == 202, generated.text
     assert generated.json()["planner_metadata"]["planner_call_count"] == 0

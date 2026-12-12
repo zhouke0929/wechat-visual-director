@@ -6,6 +6,13 @@ Tests of editorial judgment should supply their own brief instead.
 """
 
 
+def bind_brief(client, task_url, brief):
+    """Author a fixture for this exact task, before attempting submission."""
+    response = client.get(f"{task_url}/editorial-brief/context")
+    response.raise_for_status()
+    return {**brief, "source_binding": response.json()["context"]["source_binding"]}
+
+
 def submit_fixture(client, task_url, version):
     response = client.get(f"{task_url}/editorial-brief/context")
     response.raise_for_status()
@@ -14,6 +21,7 @@ def submit_fixture(client, task_url, version):
     steps = next((b for b in blocks if b["type"] == "ordered_list"), None)
     scene = next((b for b in blocks if b["type"] == "paragraph"), blocks[0])
     brief = {
+        "source_binding": response.json()["context"]["source_binding"],
         "schema_version": "editorial_brief.v0.1",
         "article": {"article_type": context["requested_article_type"], "audience": ["编辑"],
                     "reader_task": "核对文章的完整交付流程", "narrative": "按原稿顺序呈现信息与操作。"},

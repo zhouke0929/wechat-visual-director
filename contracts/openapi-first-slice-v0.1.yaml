@@ -120,7 +120,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/TaskId'
       responses:
-        '200': {description: 宿主规划上下文}
+        '200': {description: 宿主规划上下文，含原稿标识 context.source_binding 和按图位排列的 context.source_images}
         '404': {$ref: '#/components/responses/NotFound'}
 
   /article-tasks/{task_id}/generate-plans:
@@ -827,6 +827,11 @@ components:
         editorial_brief:
           type: object
           description: 由宿主根据当前上下文中的 EditorialBrief Schema 编写。
+          required: [source_binding]
+          properties:
+            source_binding:
+              type: string
+              description: 原样带回本次读取的 context.source_binding。缺失或不符时重新读稿规划。
 
     PlanGenerationAccepted:
       type: object
@@ -1114,6 +1119,7 @@ components:
           minItems: 1
           items: {type: string, pattern: '^block-[0-9]{3}$'}
         placement: {type: string, const: after_anchor}
+        source_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
         purpose:
           type: string
           enum: [atmosphere, structured_infographic]
@@ -1136,6 +1142,7 @@ components:
         text_risk: {type: string}
         logo_risk: {type: string}
         person_risk: {type: string}
+        source_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
         art_direction_snapshot:
           $ref: '#/components/schemas/ImageArtDirectionSnapshot'
 
@@ -1199,6 +1206,7 @@ components:
       properties:
         id: {type: string, format: uuid}
         image_slot_id: {type: string}
+        source_status: {type: string, enum: [current, source_changed]}
         candidate_index: {type: integer, minimum: 1}
         provider:
           type: string
@@ -1254,11 +1262,14 @@ components:
           required: [state]
           properties:
             state: {$ref: '#/components/schemas/ImageSlotState'}
+            source_status: {type: string, enum: [current, source_changed]}
+            current_source_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
 
     ImageSlotListResponse:
       type: object
       required: [task_id, plan_id, provider_mode, items]
       properties:
+        content_revision: {type: integer, minimum: 0}
         task_id: {type: string, format: uuid}
         plan_id: {type: string, format: uuid}
         provider_mode:
@@ -1278,6 +1289,10 @@ components:
           type: string
           enum: [start, regenerate]
         expected_image_revision: {type: integer, minimum: 1}
+        reuse_scene_for_source:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: 仅作者明确选择按原构思生成氛围图时，传入配图页返回的 current_source_fingerprint。不可自动填入。
 
     ImageDecisionRequest:
       type: object

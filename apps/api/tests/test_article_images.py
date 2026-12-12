@@ -11,6 +11,7 @@ from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from host_fixture import bind_brief
 from test_agent_image_authority import authored_brief
 from visual_director.brief_errors import BriefDecisionError
 from visual_director.editorial_brief import normalize_editorial_brief_for_article
@@ -147,7 +148,7 @@ def illustrated(tmp_path):
         brief["article"]["article_type"] = task["article_type"]
         started = client.post(f"{url}/generate-plans", json={
             "mode": "start", "expected_task_version": task["version"], "planner": "host_agent",
-            "editorial_brief": brief,
+            "editorial_brief": bind_brief(client, url, brief),
         })
         assert started.status_code == 202, started.text
         plan, = client.get(url + "/plans").json()["plans"]

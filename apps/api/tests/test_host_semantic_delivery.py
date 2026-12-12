@@ -6,6 +6,7 @@ from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 import pytest
 
+from host_fixture import bind_brief
 from visual_director.editorial_brief import EditorialBrief
 from visual_director.main import create_app
 
@@ -34,7 +35,7 @@ def submit(client, url, version, **overrides):
     brief = json.loads((ROOT / "samples/showcase/brief-01-campus-project-portfolio.json").read_text(encoding="utf-8"))
     brief.update({"sections": [], "image_intents": [], **overrides})
     return client.post(url+"/generate-plans", json={"mode": "start", "planner": "host_agent",
-                       "expected_task_version": version, "editorial_brief": brief})
+                       "expected_task_version": version, "editorial_brief": bind_brief(client, url, brief)})
 
 
 def test_opening_and_list_decision_survives_theme_and_delivery(tmp_path):
@@ -81,8 +82,19 @@ def test_bad_basic_binding_is_repairable_without_creating_a_plan(tmp_path, roles
         assert fixed.status_code == 202 and fixed.json()["accepted_decisions"]["basic_roles"] == {}
 
 
-def test_published_brief_schema_matches_live_host_contract():
+def test_published_brief_schema_supports_offline_examples_and_bound_live_contract(tmp_path):
+    from jsonschema import Draft202012Validator
+
     schema = json.loads((ROOT / "contracts/editorial-brief-v0.1.schema.json").read_text(encoding="utf-8"))
+    with TestClient(create_app(str(tmp_path / "schema.db"))) as client:
+        url, _ = new_task(client)
+        context = client.get(url + "/editorial-brief/context").json()["context"]
+    live = context["json_schema"]
+    binding = context["source_binding"]
+    Draft202012Validator(schema["properties"].pop("source_binding")).validate(binding)
+    assert live["properties"].pop("source_binding") == {"type": "string", "const": binding}
+    live["required"].remove("source_binding")
+    assert live == EditorialBrief.model_json_schema()
     assert {k:v for k,v in schema.items() if k not in {"$id","$schema"}} == EditorialBrief.model_json_schema()
 
 

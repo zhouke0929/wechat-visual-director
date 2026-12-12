@@ -307,8 +307,11 @@ def test_comparison_repeats_bind_disjoint_fields_in_source_order(blur_task, live
         "markdown_file": {"name": "pair.md", "mimeType": "text/markdown", "buffer": md.encode()},
     }).json()["task"]
     url = f'{api}/{task["id"]}'
+    context = page.request.get(url + "/editorial-brief/context")
+    assert context.ok, context.text()
     ids = ["block-003", "block-004"]
     brief = authored_brief([])
+    brief["source_binding"] = context.json()["context"]["source_binding"]
     brief["sections"] = [dict(component_intent="comparison_card", source_block_ids=ids, semantic_role="comparison",
                               visual_priority="high", reasoning="并列展示这两次实验的结果。")]
     generated = page.request.post(url + "/generate-plans", data={

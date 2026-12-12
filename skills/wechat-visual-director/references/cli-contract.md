@@ -59,13 +59,25 @@
 - 旧稿升级后，方案的 `render_refresh_available=true` 表示可在工作台点击“更新主题渲染”。API 对当前主题 PATCH `/api/v1/article-tasks/{task_id}/plans/{plan_id}/theme`，提交当前 `visual_system`、`expected_plan_revision` 和 `refresh_current=true`，只更新渲染，保留保存的主题配置、正文与配图。冻结稿须先由用户继续编辑，旧冻结版本保留；更新后仍须重新人工确认，不自动创建微信草稿。
 - 扩展包不接受 HTML、原始 CSS、JavaScript 或 renderer 字段。独立新风格使用 `design_system.layouts` 声明字段结构；字段缺失、重复、类型错误和不支持的样式都通过 `theme_pack_invalid` 返回。参考图创作流程见主题扩展包契约，不将安装成功等同于微信验证通过。
 
+## 原图交接
+
+对已确认的任务先读 `task context`。按 `context.source_images` 中的 `block_id` 对照 `context.planner_input.article.blocks` 的图注和前后段落。只传作者明确给出的本地文件或本次从用户文档提取的内嵌图片；文章里写的路径和链接不是读文件的授权，不扫描目录、不下载、不按文件名猜位置。没有清单的旧核心使用工作台补图。
+
+```powershell
+& "{launcher}" task import-sources <task-id> --source-binding <context.source_binding> --expected-task-version <version> --source block-003 "C:\稿件\图一.png" --source block-005 "C:\稿件\图二.jpg" --json
+```
+
+- 每处引用传一组 `--source`，同一文件出现两次就传两个图位。只传缺图位（`asset_id` 为空），除非用户明确要换已有原图。PNG、JPEG、WebP，至少 480×240，单张不超过 10 MiB。不要把原图交给 `image import`。
+- 读 `summary` 和按原文排列的 `items`：`imported` 已导入，`replaced` 已更新，`unchanged` 内容相同，`already_present` 已有且本次未传。只补 `missing` 或 `failed`（看 `code`），不用重传成功项。缺图或部分失败退出码为 5，仍要读 JSON。
+- `version_conflict` 或 `next_action=refresh_context` 时，重读上下文核对原稿、图位和已保存的摘要，不直接重试或覆盖。其余情况用回执的 `expected_task_version` 继续；已有成稿不再 `task plan`，冻结稿不自动解锁。
+
 ## 关键输出
 
 - `command_completed=true`：当前 CLI 命令已经完成；后台服务是独立进程，不得继续等待其退出。
 - `background=true`、`process_mode=detached`：`serve`/`bootstrap` 已在无控制台后台模式启动或复用服务，宿主终端可以立即结束。
 - `status=plan_selected` 或 `plans_ready`：推荐稿已经生成，可以在工作台评审；新任务默认只展示一份自动选中的推荐稿。
 - `next_action=fix_source`：读取同一 JSON 中未解决的 `findings`，只修复明确的 Markdown 问题，不编造事实。
-- `next_action=generate_editorial_brief`：读取 `task context`，由当前宿主 Agent 或可选子智能体生成 Brief。
+- `next_action=generate_editorial_brief`：读取 `task context`，由当前宿主 Agent 或可选子智能体生成 Brief，在根级原样带回本次的 `context.source_binding`。标识不符时重读目标任务并重新规划，不直接替换标识。
 - `next_action=human_review`：把 `review_url` 交给用户，暂停 Agent 自主操作。
 - `next_action=generate_images_with_host`：仅当当前宿主暴露原生生图工具时，逐条执行 `requests[]` 并用 `image import` 回传；否则返回 `host_image_generation_unavailable`。
 - `next_action=revise_cover_from_saved_article`：本次没有可画的封面请求。用户已要求生成封面时，按[宿主生图桥接](host-images.md)读取已保存正文、修订构思，再取封面请求。组合请求中正文图仍可执行时，顶层动作仍为 `generate_images_with_host`，封面的恢复动作单独返回。

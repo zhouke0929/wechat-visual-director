@@ -19,7 +19,13 @@ export function navigate(href: string) {
     window.location.assign(target.href);
     return;
   }
-  window.history.pushState({}, "", `${target.pathname}${target.search}${target.hash}`);
+  // Only the direct list → article → list trip should carry a search back.
+  const from = currentPathname();
+  const to = target.pathname.replace(/\/+$/, "");
+  const article = /^\/tasks\/[^/]+$/;
+  const roundTrip = (from === "/tasks" && article.test(to)) || (article.test(from) && to === "/tasks");
+  const taskHistory = roundTrip && window.history.state?.taskHistory;
+  window.history.pushState(taskHistory ? { taskHistory } : {}, "", `${target.pathname}${target.search}${target.hash}`);
   window.dispatchEvent(new Event(NAVIGATION_EVENT));
 }
 

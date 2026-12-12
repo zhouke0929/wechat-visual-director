@@ -102,7 +102,9 @@ def test_edited_node_count_does_not_redraw_retarget_or_block_unillustrated_deliv
         task = created.json()["task"]
         url = f'/api/v1/article-tasks/{task["id"]}'
         brief = authored_brief([IMAGE])
-        brief["article"]["article_type"] = client.get(f"{url}/editorial-brief/context").json()["context"]["planner_input"]["requested_article_type"]
+        context = client.get(f"{url}/editorial-brief/context").json()["context"]
+        brief["article"]["article_type"] = context["planner_input"]["requested_article_type"]
+        brief["source_binding"] = context["source_binding"]
         started = client.post(f"{url}/generate-plans", json={"mode": "start", "expected_task_version": task["version"],
                              "planner": "host_agent", "host_model": "integration-fixture", "editorial_brief": brief})
         assert started.status_code == 202, started.text
@@ -182,7 +184,9 @@ def test_legacy_slot_only_rebinds_actually_edited_copy_not_its_neighbors(tmp_pat
         task = client.post("/api/v1/article-tasks", files={"markdown_file": ("old.md", md.encode(), "text/markdown")}).json()["task"]
         url = f'/api/v1/article-tasks/{task["id"]}'
         brief = authored_brief([{**IMAGE, "source_block_ids": ["block-003", "block-004"], "display_labels": ["招生章程", "课程结构"]}])
-        brief["article"]["article_type"] = client.get(f"{url}/editorial-brief/context").json()["context"]["planner_input"]["requested_article_type"]
+        context = client.get(f"{url}/editorial-brief/context").json()["context"]
+        brief["article"]["article_type"] = context["planner_input"]["requested_article_type"]
+        brief["source_binding"] = context["source_binding"]
         submitted = client.post(f"{url}/generate-plans", json={"mode": "start", "expected_task_version": task["version"],
                                 "planner": "host_agent", "editorial_brief": brief})
         assert submitted.status_code == 202, submitted.text
