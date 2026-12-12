@@ -82,10 +82,36 @@ bootstrap() {
     --api-base "$VISUAL_DIRECTOR_API_BASE" --web-base "$WEB_BASE"
 }
 
-bootstrap > "$TEMP_ROOT/bootstrap.json"
+# Exercise the documented no-argument entry with the system Bash, not Homebrew.
+# Serve the candidate archive locally; only redirect the bootstrap target/port
+# after checking that the installer really passed no optional arguments.
+TEST_ARCHIVE="$ARCHIVE_PATH" TEST_ROOT="$ROOT" TEST_INSTALL="$INSTALL_ROOT" \
+  /bin/bash -s > "$TEMP_ROOT/bootstrap.json" <<'BASH'
+set -euo pipefail
+curl() {
+  if [[ "$#" == 2 && "$2" == */main/VERSION ]]; then
+    cat "$TEST_ROOT/VERSION"
+    return
+  fi
+  while [[ "$#" -gt 3 ]]; do shift; done
+  [[ "$#" == 3 && "$2" == -o ]] || return 2
+  case "$1" in
+    */"${TEST_ARCHIVE##*/}") cp "$TEST_ARCHIVE" "$3" ;;
+    */"${TEST_ARCHIVE##*/}.sha256") cp "$TEST_ARCHIVE.sha256" "$3" ;;
+    *) return 2 ;;
+  esac
+}
+bash() {
+  [[ "$#" == 1 && "$1" == */scripts/bootstrap.sh ]] || return 2
+  /bin/bash "$1" --install-root "$TEST_INSTALL" --host-home "$HOME" \
+    --api-base "$VISUAL_DIRECTOR_API_BASE" --web-base "$VISUAL_DIRECTOR_WEB_BASE"
+}
+source "$TEST_ROOT/scripts/install-release.sh"
+BASH
 "$PACKAGE_PYTHON" - "$TEMP_ROOT/bootstrap.json" <<'PY'
 import json, sys
 payload = json.load(open(sys.argv[1], encoding="utf-8"))
+assert payload["install_source"] == "github_release", payload
 assert payload["ok"] is True, payload
 assert payload["first_install"] is True, payload
 assert payload["runtime_mode"] == "bundled_python", payload
