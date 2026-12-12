@@ -1,7 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { MessageIcon } from "@/components/icons";
 
-export function HostImageEntry({ taskId, assetType }: { taskId: string; assetType: "body" | "cover" }) {
+type HostImageEntryProps = { taskId: string } & (
+  | { assetType: "body"; primary?: never }
+  | { assetType: "cover"; primary: boolean }
+);
+
+export function HostImageEntry({ taskId, assetType, primary }: HostImageEntryProps) {
   const [status, setStatus] = useState("");
   const [open, setOpen] = useState(false);
   const [copying, setCopying] = useState(false);
@@ -11,10 +17,11 @@ export function HostImageEntry({ taskId, assetType }: { taskId: string; assetTyp
   const descriptionId = useId();
   const promptId = useId();
   const label = assetType === "cover" ? "封面" : "正文配图";
+  const action = assetType === "cover" ? "让 Agent 生成" : "让 Agent 配图";
   const coverRequest = assetType === "cover"
     ? "\n如果封面引用的原句已变，我希望按现在的正文重新构思，再取新的封面请求生成候选。"
     : "";
-  const prompt = `请用 wechat-visual-director 继续已有任务 ${taskId}。\n工作台：${window.location.origin}/tasks/${taskId}\n\n我确认使用当前主题，请先核对任务状态，再检查当前对话是否有可调用的原生生图工具；有则按 image context 返回的绑定请求生成${label}并导入为待审核候选，保留已采用的图片。${coverRequest}\n\n没有则说明可用替代方式，不自动使用收费 API。不新建文章，不自动采用图片或创建公众号草稿。`;
+  const prompt = open ? `请用 wechat-visual-director 继续已有任务 ${taskId}。\n工作台：${window.location.origin}/tasks/${taskId}\n\n我确认使用当前主题，请先核对任务状态，再检查当前对话是否有可调用的原生生图工具；有则按 image context 返回的绑定请求生成${label}并导入为待审核候选，保留已采用的图片。${coverRequest}\n\n没有则说明可用替代方式，不自动使用收费 API。不新建文章，不自动采用图片或创建公众号草稿。` : "";
 
   useEffect(() => {
     if (!open) return;
@@ -42,20 +49,16 @@ export function HostImageEntry({ taskId, assetType }: { taskId: string; assetTyp
 
   return (
     <>
-      <header className="host-image-toolbar">
-        <h3>{assetType === "cover" ? "封面准备" : "正文配图"}</h3>
-        <button
-          aria-haspopup="dialog"
-          className="host-image-trigger"
-          onClick={() => { setStatus(""); setOpen(true); }}
-          type="button"
-        >
-          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 20 20" fill="none">
-            <path d="M11 3H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7M11 9l6-6M13 3h4v4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          {assetType === "cover" ? "让 Agent 生成" : "让 Agent 配图"}
-        </button>
-      </header>
+      <button
+        type="button"
+        className={assetType === "body" ? "host-image-action" : `workspace-button media-choice${primary ? " media-primary" : ""}`}
+        aria-haspopup="dialog"
+        aria-label={action}
+        onClick={() => { setStatus(""); setOpen(true); }}
+      >
+        <MessageIcon width={16} height={16} />
+        {action}
+      </button>
       {open ? createPortal(
         <dialog
           aria-describedby={descriptionId}

@@ -8,7 +8,6 @@ import { BackIcon } from "@/components/icons";
 import { LocalSettingsLink } from "@/components/software-update";
 import { ImageReviewPanel } from "@/components/image-review-panel";
 import { CoverReviewPanel } from "@/components/cover-review-panel";
-import { HostImageEntry } from "@/components/host-image-entry";
 import { ThemeQuickPick } from "@/components/theme-quick-pick";
 import { pendingSourceImages, SourceImageImports } from "@/components/source-image-imports";
 import { PublicationPanel, type PublicationSync } from "@/components/publication-panel";
@@ -625,7 +624,7 @@ export default function TaskReviewPage() {
         return;
       }
       setCoverReview(await generateCoverCandidate(task, plan.id));
-      setNotice("已生成 1080×864 封面原图，可在候选卡片中调整 2.35:1 头图显示区。");
+      setNotice("已生成一张候选，点「采用」即可设为封面。");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "生成封面候选失败");
     } finally {
@@ -654,9 +653,9 @@ export default function TaskReviewPage() {
     try {
       setCoverReview(await useThemeFallbackCover(detail.task, plan.id));
       await load();
-      setNotice("已跳过生图并采用本地主题保底封面，可继续进入草稿交付。");
+      setNotice("已采用主题封面。");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "使用主题保底封面失败");
+      setError(reason instanceof Error ? reason.message : "使用主题封面失败");
     } finally {
       setCoverBusy("");
     }
@@ -669,7 +668,7 @@ export default function TaskReviewPage() {
     try {
       await selectCoverCandidate(detail.task, plan.id, candidate.id);
       await load();
-      setNotice("封面已进入受控发布资产，发布检查已同步更新。");
+      setNotice("已采用这张封面。");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "采用封面失败");
     } finally {
@@ -711,7 +710,7 @@ export default function TaskReviewPage() {
     try {
       await replacePreflightAsset(detail.task, finding.code, finding.block_id, file);
       await load();
-      setNotice("人工封面已上传并进入受控发布资产。");
+      setNotice("已将上传的图片设为封面。");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "上传封面失败");
     } finally {
@@ -1254,7 +1253,6 @@ export default function TaskReviewPage() {
                   {activePlanSelected && activeEditorTab === "images" ? (
                     <SourceImageImports busyBlockId={sourceImageBusy} missing={missingSourceImages} onImport={handleSourceImageImport} />
                   ) : null}
-                  {activePlanSelected && activeEditorTab !== "themes" ? <HostImageEntry key={`${taskId}:${activeEditorTab}`} taskId={taskId} assetType={activeEditorTab === "cover" ? "cover" : "body"} /> : null}
                   {activeEditorTab === "themes" ? null : !activePlanSelected ? (
                     <div className="image-locked-panel">
                       <span>EDITORIAL DESK LOCKED</span>
@@ -1266,6 +1264,7 @@ export default function TaskReviewPage() {
                     </div>
                   ) : activeEditorTab === "images" ? (
                     <ImageReviewPanel
+                      taskId={taskId}
                       passive={returnedImages.current === imageReview}
                       busy={imageBusy}
                       onAccept={(slot, candidate, textVerified) =>
@@ -1281,6 +1280,7 @@ export default function TaskReviewPage() {
                   ) : (
                     <>
                       <CoverReviewPanel
+                        taskId={taskId}
                         busy={coverBusy}
                         refreshFailed={coverRefreshFailed}
                         onGenerate={() => handleCoverGenerate(activePlan)}

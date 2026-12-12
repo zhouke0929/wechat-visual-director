@@ -331,8 +331,8 @@ def test_metadata_after_cover_change_uses_current_version_and_keeps_old_copy_sep
     page, pw, url = publication_page
     original = page.request.get(url).json()["task"]
     page.get_by_role("tab", name="文章封面").click()
-    page.get_by_role("button", name="跳过生图，使用主题保底封面").click()
-    pw.expect(page.get_by_text("已跳过生图并采用本地主题保底封面", exact=False)).to_be_visible()
+    page.get_by_role("button", name="直接使用主题封面").click()
+    pw.expect(page.get_by_text("已采用主题封面", exact=False)).to_be_visible()
     task = page.request.get(url).json()["task"]
     assert task["version"] > original["version"]
     author, _, _ = _edit_metadata(page)
@@ -344,8 +344,8 @@ def test_metadata_after_cover_change_uses_current_version_and_keeps_old_copy_sep
     # The author changes the cover again before choosing what to do with the copy.
     page.get_by_label("展开发布详情").click()
     page.get_by_role("tab", name="文章封面").click()
-    page.get_by_role("button", name="跳过生图，使用主题保底封面").click()
-    pw.expect(page.get_by_text("已跳过生图并采用本地主题保底封面", exact=False)).to_be_visible()
+    page.get_by_role("button", name="直接使用主题封面").click()
+    pw.expect(page.get_by_text("已采用主题封面", exact=False)).to_be_visible()
     page.reload(wait_until="networkidle")
     pw.expect(page.get_by_text(f"旧版副本 · 第 {task['version']} 版", exact=False)).to_be_visible()
     pw.expect(author).to_have_value("")

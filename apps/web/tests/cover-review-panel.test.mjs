@@ -20,6 +20,7 @@ after(async () => { await vite?.close(); });
 
 function panel(candidates, status, workspace = {}, busy = "") {
   return renderToStaticMarkup(createElement(CoverReviewPanel, {
+    taskId: "fixture",
     busy,
     review: {
       real_generation_available: true,
@@ -58,12 +59,12 @@ test("changed evidence gives one desk notice without blocking generation or cand
   assert.equal(html.split(changedNotice).length - 1, 1);
   assert.ok(html.indexOf(changedNotice) < html.indexOf(selected));
   for (const card of items) assert.doesNotMatch(card, cardWarnings);
-  assert.doesNotMatch(button(html, "生成封面"), / disabled|Agent/);
-  assert.match(button(html, "生成封面"), /根据当前标题和主题生成/);
-  assert.doesNotMatch(button(html, "主题保底封面"), / disabled/);
+  assert.doesNotMatch(button(html, "用 API 生成"), / disabled|Agent/);
+  assert.match(button(html, "用 API 生成"), /aria-description="根据当前标题和主题生成"/);
+  assert.doesNotMatch(button(html, "主题封面"), / disabled/);
   assert.match(selected, /--cover-display-width:50%/);
   assert.doesNotMatch(button(selected, "调整封面显示区"), / disabled/);
-  assert.match(button(selected, "当前封面"), / disabled/);
+  assert.match(button(selected, "已采用"), / disabled/);
   for (const card of [alternative, reused]) {
     assert.doesNotMatch(button(card, ">采用</button>"), / disabled/);
   }
@@ -82,33 +83,44 @@ test("previous concepts and different themes do not annotate cards or imply a bo
     assert.doesNotMatch(card, cardWarnings);
     assert.doesNotMatch(button(card, ">采用</button>"), / disabled/);
   }
-  assert.doesNotMatch(button(html, "生成封面"), / disabled/);
-  assert.match(button(html, "生成封面"), /根据文章内容和当前主题生成/);
+  assert.doesNotMatch(button(html, "用 API 生成"), / disabled/);
+  assert.match(button(html, "用 API 生成"), /aria-description="根据文章内容和当前主题生成"/);
 });
 
 test("changed source without an existing cover shows the fallback action without a warning", () => {
   const html = panel([], "source_changed");
   assert.ok(!html.includes(changedNotice));
-  assert.doesNotMatch(button(html, "生成封面"), / disabled|Agent/);
-  assert.match(button(html, "生成封面"), /根据当前标题和主题生成/);
-  assert.doesNotMatch(button(html, "主题保底封面"), / disabled/);
+  assert.doesNotMatch(button(html, "用 API 生成"), / disabled|Agent/);
+  assert.match(button(html, "用 API 生成"), /aria-description="根据当前标题和主题生成"/);
+  assert.doesNotMatch(button(html, "主题封面"), / disabled/);
 });
 
 test("a pending operation keeps generation disabled, even with a configured provider", () => {
   for (const status of ["current", "source_changed"]) {
     assert.match(button(panel([], status, {}, "generate"), "生成中…"), / disabled/);
-    assert.match(button(panel([], status, {}, "upload"), "生成封面"), / disabled/);
+    assert.match(button(panel([], status, {}, "upload"), "用 API 生成"), / disabled/);
   }
 });
 
 test("a selected cover outside the candidate sheet counts, even without a generation provider", () => {
   const html = panel([], "source_changed", {
     real_generation_available: false,
-    selected_cover: { output_sha256: "fixture-cover" },
+    selected_cover: { content_url: "/uploaded-cover.png", output_sha256: "fixture-cover" },
   });
   assert.equal(html.split(changedNotice).length - 1, 1);
-  assert.match(button(html, "工作台生图未配置"), / disabled/);
+  assert.match(html, /class="cover-current"/);
+  assert.equal(html.match(/<img\b[^>]*src="[^"]*uploaded-cover.png"/g)?.length, 2);
+  assert.doesNotMatch(html, /工作台生图未配置|cover-contact-sheet|人工兜底|受控资产|用 API 生成/);
+  assert.doesNotMatch(button(html, "让 Agent 生成"), / disabled/);
+  assert.match(html, /上传并采用/);
   assert.doesNotMatch(html, /需先更新封面构思/);
+});
+
+test("an empty cover desk offers actions, not a warning or a disabled generator", () => {
+  const html = panel([], "source_changed", { real_generation_available: false });
+  assert.doesNotMatch(html, /cover-current|cover-contact-sheet|工作台生图未配置|正文有改动|用 API 生成/);
+  assert.doesNotMatch(button(html, "让 Agent 生成"), / disabled/);
+  assert.ok(html.indexOf("让 Agent 生成") < html.indexOf("上传并采用"));
 });
 
 test("workspaces without receipts, including uploads and reused images, get no guessed warnings", () => {
@@ -117,5 +129,5 @@ test("workspaces without receipts, including uploads and reused images, get no g
     { source_type: "accepted_body_image" }, { cover_concept_status: "unknown" },
   ]);
   assert.doesNotMatch(html, cardWarnings);
-  assert.doesNotMatch(button(html, "生成封面"), / disabled/);
+  assert.doesNotMatch(button(html, "用 API 生成"), / disabled/);
 });

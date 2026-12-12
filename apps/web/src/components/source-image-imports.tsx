@@ -33,7 +33,7 @@ export function SourceImageImports({ missing, busyBlockId, onImport }: Props) {
               <strong>{title}</strong><span>待导入</span>
             </div>
             {filename ? <p>{filename}</p> : null}
-            <label className={`image-upload-button${busyBlockId ? " disabled" : ""}`}>
+            <label className={`workspace-button image-upload-button${busyBlockId ? " disabled" : ""}`}>
               {busyBlockId === finding.block_id ? "上传中…" : "上传原图"}
               <input
                 accept="image/png,image/jpeg,image/webp"

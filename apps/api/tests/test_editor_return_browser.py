@@ -184,7 +184,7 @@ def test_return_locates_new_candidate_without_accepting_it(local_images, blur_ta
     images = page.get_by_role("tab", name="配图审核")
     if already_reviewing:
         images.click()
-        first_action = page.get_by_role("button", name="本篇不配图", exact=True).first
+        first_action = page.get_by_role("button", name="跳过此处", exact=True).first
         first_action.focus()
     proof = page.frame_locator("iframe.preview-frame").locator("body").element_handle()
     peer = other_editor(page)

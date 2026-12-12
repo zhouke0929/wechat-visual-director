@@ -2,11 +2,14 @@
 
 import { useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
-import { createPortal } from "react-dom";
+import { MediaCandidate, MediaDialog } from "@/components/media-review";
+import { HostImageEntry } from "@/components/host-image-entry";
+import { ImageIcon, UploadIcon } from "@/components/icons";
 import { absoluteApiUrl } from "@/lib/api";
 import type { CoverCandidate, CoverReuseSource, CoverWorkspace } from "@/lib/types";
 
 type Props = {
+  taskId: string;
   busy: string;
   review: CoverWorkspace | null;
   refreshFailed?: boolean;
@@ -24,10 +27,10 @@ type Props = {
 const sourceLabels: Record<CoverCandidate["source_type"], string> = {
   ai_generated: "AI 生成",
   host_generated: "AI 生成",
-  accepted_body_image: "正文配图复用",
-  controlled_source_image: "原稿图片复用",
-  theme_fallback: "主题保底封面",
-  custom_crop: "人工裁切封面",
+  accepted_body_image: "正文配图",
+  controlled_source_image: "原稿图片",
+  theme_fallback: "主题封面",
+  custom_crop: "已调整显示区",
 };
 
 const DEFAULT_CROP_SCALE = 1;
@@ -65,7 +68,30 @@ function displayAreaStyle(transform: CoverDisplayTransform) {
   } as CSSProperties;
 }
 
-export function CoverReviewPanel({ busy, review, refreshFailed = false, onGenerate, onFallback, onCrop, onReuse, onSelect, onUpload }: Props) {
+function CurrentCover({ cover }: { cover: NonNullable<CoverWorkspace["selected_cover"]> }) {
+  // This is the saved file, not the 5:4 candidate. WeChat chooses its own thumbnail crop.
+  const url = absoluteApiUrl(cover.content_url);
+  return (
+    <section className="cover-current" aria-label="当前封面">
+      <header>
+        <h3>当前封面</h3>
+        <span>居中预览，实际裁切以微信为准</span>
+      </header>
+      <div className="cover-current-pair">
+        <figure>
+          <img className="cover-current-wide" src={url} alt="当前封面横版预览" />
+          <figcaption>横版 · 2.35:1</figcaption>
+        </figure>
+        <figure>
+          <img className="cover-current-square" src={url} alt="当前封面方形预览" />
+          <figcaption>方形 · 1:1</figcaption>
+        </figure>
+      </div>
+    </section>
+  );
+}
+
+export function CoverReviewPanel({ taskId, busy, review, refreshFailed = false, onGenerate, onFallback, onCrop, onReuse, onSelect, onUpload }: Props) {
   const [cropCandidate, setCropCandidate] = useState<CoverCandidate | null>(null);
   const [cropScale, setCropScale] = useState(DEFAULT_CROP_SCALE);
   const [cropOffset, setCropOffset] = useState({ x: 0, y: 0 });
@@ -142,168 +168,179 @@ export function CoverReviewPanel({ busy, review, refreshFailed = false, onGenera
     }
   }
 
-  if (!review) return <div className="cover-loading">正在读取封面工作台…</div>;
+  const agent = <HostImageEntry taskId={taskId} assetType="cover" primary={!review?.real_generation_available} />;
+  if (!review) return (
+    <div className="cover-loading">
+      <p role="status">正在读取封面…</p>
+      <div className="cover-actions-grid">{agent}</div>
+    </div>
+  );
   const sourceChanged = review.cover_source_status === "source_changed";
   const notice = refreshFailed ? "封面信息未能刷新，请重新打开封面区。"
     : sourceChanged && (review.selected_cover || review.candidates.length > 0)
       ? "正文有改动，可以看看封面是否还合适。" : null;
   return (
     <section className="cover-desk" aria-label="封面规划与选择">
+      {review.selected_cover && <CurrentCover cover={review.selected_cover} />}
       {notice && <p className="cover-source-notice" role="status">{notice}</p>}
-      <div className="cover-brief-ticket">
-        <span>阅读目标</span>
-        <strong>{review.cover_brief.reader_task}</strong>
-      </div>
+      <section className="cover-choices">
+        <header>
+          <h3>{review.selected_cover ? "更换封面" : "选择封面"}</h3>
+          <button className="cover-theme-action" disabled={Boolean(busy)} onClick={onFallback} type="button">
+            {busy === "fallback" ? "正在制作…" : "直接使用主题封面"}
+          </button>
+        </header>
+        <div className="cover-actions-grid">
+          {review.real_generation_available && (
+            <button
+              className="workspace-button media-choice media-primary"
+              aria-description={sourceChanged ? "根据当前标题和主题生成" : "根据文章内容和当前主题生成"}
+              disabled={Boolean(busy)}
+              onClick={onGenerate}
+              type="button"
+            >
+              <ImageIcon width={16} height={16} />
+              {busy === "generate" ? "生成中…" : "用 API 生成"}
+            </button>
+          )}
+          {agent}
+          <label className={`workspace-button media-choice${busy ? " disabled" : ""}`}>
+            <input
+              className="visually-hidden"
+              aria-label="上传并采用"
+              accept="image/png,image/jpeg,image/webp"
+              disabled={Boolean(busy)}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void onUpload(file);
+                event.currentTarget.value = "";
+              }}
+              type="file"
+            />
+            <UploadIcon width={16} height={16} />
+            {busy === "upload" ? "上传中…" : "上传并采用"}
+          </label>
+        </div>
+      </section>
 
-      <div className="cover-actions-grid">
-        <button disabled={!review.real_generation_available || Boolean(busy)} onClick={onGenerate} type="button">
-          <span>01</span>
-          <strong>
-            {!review.real_generation_available
-              ? "工作台生图未配置"
-              : busy === "generate" ? "生成中…" : "生成封面"}
-          </strong>
-          <small>
-            {!review.real_generation_available
-              ? "可请 Agent 生图，或上传封面"
-              : sourceChanged
-                ? "根据当前标题和主题生成"
-                : "根据文章内容和当前主题生成"}
-          </small>
-        </button>
-        <label className={busy ? "disabled" : ""}>
-          <input
-            accept="image/png,image/jpeg,image/webp"
-            disabled={Boolean(busy)}
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) void onUpload(file);
-              event.currentTarget.value = "";
-            }}
-            type="file"
-          />
-          <span>02</span><strong>{busy === "upload" ? "上传中…" : "上传自己的封面"}</strong><small>人工兜底 · 自动进入受控资产</small>
-        </label>
-        <button disabled={Boolean(busy)} onClick={onFallback} type="button">
-          <span>03</span>
-          <strong>{busy === "fallback" ? "正在制作…" : "跳过生图，使用主题保底封面"}</strong>
-          <small>不调用模型 · 无需准备图片 · 自动采用</small>
-        </button>
-      </div>
-
-      {review.reuse_sources.length ? (
+      {review.reuse_sources.length > 0 && (
         <section className="cover-source-strip">
-          <header><strong>从正文中挑选</strong><span>完整保留正文原图，用柔化背景适配 5:4</span></header>
+          <header><h3>从正文中挑选</h3><span>点击图片加入候选</span></header>
           <div>
-            {review.reuse_sources.map((source) => (
-              <button disabled={Boolean(busy)} key={`${source.source_type}:${source.source_id}`} onClick={() => void onReuse(source)} type="button">
-                <img alt={source.label} src={absoluteApiUrl(source.content_url)} />
-                <span>{source.label}</span>
+            {review.reuse_sources.map((source, index) => (
+              <button disabled={Boolean(busy)} key={source.source_type + source.source_id} onClick={() => void onReuse(source)} type="button">
+                <img alt={`${source.source_type === "controlled_source_image" ? "原稿图片" : "正文配图"} ${index + 1}`} src={absoluteApiUrl(source.content_url)} />
               </button>
             ))}
           </div>
         </section>
-      ) : (
-        <p className="cover-source-empty">采纳一张正文配图后，这里会出现“复用为封面”的候选入口。</p>
       )}
 
-      <section className="cover-contact-sheet">
-        <header>
-          <strong>封面候选</strong>
-          <span>{review.candidates.length ? `${review.candidates.length} 张 5:4 原图 · 可调整 2.35:1 头图范围` : "尚未生成候选"}</span>
-        </header>
-        {review.candidates.length ? (
-          <div>
+      {review.candidates.length > 0 && (
+        <section className="cover-contact-sheet">
+          <header>
+            <h3>封面候选</h3>
+            <span>{review.candidates.length} 张 · 采用后才会成为封面</span>
+          </header>
+          <div className="candidate-contact-sheet">
             {review.candidates.map((candidate) => {
               const displayTransform = savedDisplayTransform(candidate);
               return (
-                <article className={candidate.selected ? "selected" : ""} key={candidate.id} id={`cover-candidate-${candidate.id}`} tabIndex={-1}>
-                  <div className="cover-crop-frame">
-                    <img alt={`封面候选 ${candidate.candidate_index}`} src={absoluteApiUrl(candidate.content_url)} />
-                    <div className="cover-display-area" style={displayAreaStyle(displayTransform)}><i>封面显示区</i></div>
-                  </div>
-                  <p><span>{String(candidate.candidate_index).padStart(2, "0")}</span><strong>{sourceLabels[candidate.source_type]}</strong></p>
+                <MediaCandidate
+                  key={candidate.id}
+                  id={`cover-candidate-${candidate.id}`}
+                  selected={candidate.selected}
+                  index={candidate.candidate_index}
+                  label={sourceLabels[candidate.source_type]}
+                  preview={
+                    <div className="cover-crop-frame">
+                      <img alt={`封面候选 ${candidate.candidate_index}`} src={absoluteApiUrl(candidate.content_url)} />
+                      <div className="cover-display-area" style={displayAreaStyle(displayTransform)}><i>封面显示区</i></div>
+                    </div>
+                  }
+                >
                   <div className="cover-candidate-actions">
-                    <button disabled={Boolean(busy)} onClick={() => openCrop(candidate)} type="button">调整封面显示区</button>
+                    <button className="workspace-button" aria-haspopup="dialog" disabled={Boolean(busy)} onClick={() => openCrop(candidate)} type="button">调整封面显示区</button>
                     <button
+                      className="workspace-button workspace-button-primary"
                       disabled={candidate.selected || Boolean(busy)}
                       onClick={() => void onSelect(candidate)}
                       type="button"
                     >
                       {candidate.selected
-                        ? "当前封面"
+                        ? "已采用"
                         : busy === `select:${candidate.id}`
                           ? "采用中…"
                           : "采用"}
                     </button>
                   </div>
-                </article>
+                </MediaCandidate>
               );
             })}
           </div>
-        ) : <p>可生成 AI 候选、复用正文图片、直接上传，或一键使用主题保底封面。</p>}
-      </section>
+        </section>
+      )}
 
-      {cropCandidate && typeof document !== "undefined" ? createPortal((
-        <div className="cover-crop-dialog" role="dialog" aria-modal="true" aria-label="调整封面显示区">
-          <button className="cover-crop-backdrop" onClick={() => setCropCandidate(null)} type="button" aria-label="关闭封面显示区窗口" />
-          <section className="cover-crop-sheet">
-            <header>
-              <div><span>COVER DISPLAY / 2.35:1</span><h3>在原图中调整公众号头图的显示范围</h3></div>
-              <button disabled={Boolean(busy)} onClick={() => setCropCandidate(null)} type="button">关闭</button>
-            </header>
-            <div className="cover-crop-workspace">
-              <div className="cover-crop-viewport" onWheel={zoomWithWheel}>
-                <img
-                  alt="封面裁切预览"
-                  draggable={false}
-                  src={absoluteApiUrl(cropCandidate.content_url)}
-                />
-                <div
-                  className="cover-crop-selection"
-                  onPointerCancel={stopDrag}
-                  onPointerDown={startDrag}
-                  onPointerMove={moveDrag}
-                  onPointerUp={stopDrag}
-                  style={{
-                    "--crop-frame-size": `${100 / cropScale}%`,
-                    "--crop-frame-x": `${cropOffset.x * 100}%`,
-                    "--crop-frame-y": `${cropOffset.y * 100}%`,
-                  } as CSSProperties}
-                >
-                  <div className="cover-crop-grid" aria-hidden="true"><i /><i /><i /><i /></div>
-                  <span>封面显示区</span>
-                </div>
+      {cropCandidate && (
+        <MediaDialog
+          className="cover-crop-dialog"
+          label="调整封面显示区"
+          kicker="COVER DISPLAY / 2.35:1"
+          title="调整封面显示区"
+          busy={Boolean(busy)}
+          onDismiss={() => setCropCandidate(null)}
+        >
+          <div className="cover-crop-workspace">
+            <div className="cover-crop-viewport" onWheel={zoomWithWheel}>
+              <img
+                alt="封面裁切预览"
+                draggable={false}
+                src={absoluteApiUrl(cropCandidate.content_url)}
+              />
+              <div
+                className="cover-crop-selection"
+                onPointerCancel={stopDrag}
+                onPointerDown={startDrag}
+                onPointerMove={moveDrag}
+                onPointerUp={stopDrag}
+                style={{
+                  "--crop-frame-size": `${100 / cropScale}%`,
+                  "--crop-frame-x": `${cropOffset.x * 100}%`,
+                  "--crop-frame-y": `${cropOffset.y * 100}%`,
+                } as CSSProperties}
+              >
+                <div className="cover-crop-grid" aria-hidden="true"><i /><i /><i /><i /></div>
+                <span>封面显示区</span>
               </div>
-              <aside>
-                <span>显示范围</span>
-                <strong>{cropScale === 1 ? "完整宽度" : `聚焦 ${Math.round(100 / cropScale)}%`}</strong>
-                <input
-                  aria-label="调整封面显示区大小"
-                  min="1"
-                  max="3"
-                  step="0.01"
-                  type="range"
-                  value={cropScale}
-                  onChange={(event) => changeScale(Number(event.target.value))}
-                />
-                <p>{cropScale === 1 ? "当前显示区已占满原图宽度；上下拖动可选择头图保留位置。" : "使用滚轮或滑条调整范围，再拖动白色显示区选择画面重点。"}</p>
-                <button
-                  disabled={Boolean(busy)}
-                  onClick={() => { setCropScale(DEFAULT_CROP_SCALE); setCropOffset({ x: 0, y: 0 }); }}
-                  type="button"
-                >恢复完整宽度</button>
-              </aside>
             </div>
-            <footer>
-              <p>只保存 2.35:1 头图的显示位置并自动采用；5:4 候选原图不会被裁掉或覆盖。</p>
-              <button disabled={Boolean(busy)} onClick={() => void saveCrop()} type="button">
-                {busy === `crop:${cropCandidate.id}` ? "保存显示区中…" : "保存显示区并采用"}
-              </button>
-            </footer>
-          </section>
-        </div>
-      ), document.body) : null}
+            <aside>
+              <span>显示范围</span>
+              <strong>{cropScale === 1 ? "完整宽度" : `聚焦 ${Math.round(100 / cropScale)}%`}</strong>
+              <input
+                aria-label="调整封面显示区大小"
+                min="1"
+                max="3"
+                step="0.01"
+                type="range"
+                value={cropScale}
+                onChange={(event) => changeScale(Number(event.target.value))}
+              />
+              <p>{cropScale === 1 ? "当前显示区已占满原图宽度；上下拖动可选择头图保留位置。" : "使用滚轮或滑条调整范围，再拖动白色显示区选择画面重点。"}</p>
+              <button className="workspace-button"
+                disabled={Boolean(busy)}
+                onClick={() => { setCropScale(DEFAULT_CROP_SCALE); setCropOffset({ x: 0, y: 0 }); }}
+                type="button"
+              >恢复完整宽度</button>
+            </aside>
+          </div>
+          <footer>
+            <p>保存后会采用所选区域，候选原图不变。</p>
+            <button className="workspace-button workspace-button-primary" disabled={Boolean(busy)} onClick={() => void saveCrop()} type="button">
+              {busy === `crop:${cropCandidate.id}` ? "保存显示区中…" : "保存显示区并采用"}
+            </button>
+          </footer>
+        </MediaDialog>
+      )}
     </section>
   );
 }

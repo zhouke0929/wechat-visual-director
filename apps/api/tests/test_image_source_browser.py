@@ -1,9 +1,11 @@
-"""A saved edit does not authorize reusing an illustration's previous scene."""
+"""Check per-image review actions and the source binding after an edit."""
 
+import httpx
 import pytest
 
 from test_agent_image_authority import authored_brief
 from test_api_workflow import _png_bytes
+from test_image_source_binding import article, returned
 from test_inline_blur_browser import blur_task, live_page  # noqa: F401 - isolated Workbench
 from test_inline_integrity_browser import blur
 from visual_director.image_provider import MockImageProvider
@@ -49,6 +51,41 @@ def edit(page, block_id, value):
     frame = page.frame_locator("iframe.preview-frame")
     frame.locator(f'[data-workbench-inline-block-id="{block_id}"]').fill(value)
     blur(page)
+
+
+def expect_candidate_action(pw, button):
+    pw.expect(button).to_be_visible()
+    height, font_size = button.evaluate(
+        "el => [el.getBoundingClientRect().height, parseFloat(getComputedStyle(el).fontSize)]"
+    )
+    assert height >= 44 and font_size >= 12, (button.inner_text(), height, font_size)
+
+
+def test_agent_candidates_without_api_share_one_entry_and_escape_keeps_review_pending(blur_task, live_page):
+    page, pw = live_page
+    base = blur_task[0]
+    with httpx.Client(base_url=base, trust_env=False) as agent:
+        task, plan = article(agent, steps=True)
+        _, scene_request = agent.get(plan + "/host-image-context").json()["requests"]
+        returned(agent, plan, scene_request).raise_for_status()
+        review_path = agent.get(task).json()["review_path"]
+    page.goto(base + review_path, wait_until="networkidle")
+    page.get_by_role("tab", name="配图审核").click()
+    pw.expect(page.get_by_role("button", name="让 Agent 配图", exact=True)).to_have_count(1)
+    pw.expect(page.locator(".image-generate-button")).to_have_count(0)
+    pw.expect(page.locator(".image-upload-button input")).to_have_count(2)
+    pw.expect(page.get_by_role("button", name="跳过此处", exact=True)).to_have_count(2)
+
+    review = page.get_by_role("button", name="放大并审核", exact=True)
+    expect_candidate_action(pw, review)
+    review.click()
+    dialog = page.get_by_role("dialog", name="图片大图审核")
+    dialog.get_by_role("button", name="采用此图", exact=True).focus()
+    page.keyboard.press("Escape")
+    pw.expect(dialog).to_be_hidden()
+    pw.expect(review).to_be_focused()
+    _, slot = page.request.get(base + plan + "/image-slots").json()["items"]
+    assert slot["state"]["decision"] == "pending" and not slot["state"]["selected_candidate_id"]
 
 
 class TestImageApi:
@@ -111,9 +148,10 @@ def test_changed_source_without_image_api_still_allows_skip_and_upload(scene):
     edit(page, "block-002", RAIN)
     page.get_by_role("tab", name="配图审核").click()
     pw.expect(page.get_by_role("status").filter(has_text=SCENE)).to_be_visible()
-    pw.expect(page.get_by_role("button", name="工作台生图未配置")).to_be_disabled()
+    pw.expect(page.get_by_role("button", name="工作台生图未配置")).to_have_count(0)
+    pw.expect(page.get_by_role("button", name="让 Agent 配图", exact=True)).to_be_enabled()
     with page.expect_response(slots + "/*/skip") as skipped:
-        page.get_by_role("button", name="本篇不配图").click()
+        page.get_by_role("button", name="跳过此处").click()
     assert skipped.value.ok, skipped.value.text()
     pw.expect(page.get_by_role("button", name="已跳过")).to_be_visible()
     with page.expect_response(slots + "/*/replace") as uploaded:

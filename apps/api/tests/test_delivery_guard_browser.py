@@ -123,8 +123,8 @@ def test_saving_own_text_does_not_acknowledge_a_different_cover(publication_page
     before = page.request.get(url).json()["delivery_guard"]
     other = _other(page)
     other.get_by_role("tab", name="文章封面").click()
-    other.get_by_role("button", name="跳过生图，使用主题保底封面").click()
-    pw.expect(other.get_by_text("已跳过生图并采用本地主题保底封面", exact=False)).to_be_visible()
+    other.get_by_role("button", name="直接使用主题封面").click()
+    pw.expect(other.get_by_text("已采用主题封面", exact=False)).to_be_visible()
     _paragraph(page).fill("保留这句刚刚写进来的正文。")
     with page.expect_response(url + "/content-editor") as saved:
         response = _freeze(page, url)

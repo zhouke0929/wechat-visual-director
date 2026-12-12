@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { MediaCandidate, MediaDialog } from "@/components/media-review";
+import { HostImageEntry } from "@/components/host-image-entry";
 
 import { absoluteApiUrl } from "@/lib/api";
 import { ResilientImage } from "@/components/resilient-image";
@@ -39,6 +40,7 @@ const layoutLabels = {
 } as const;
 
 type Props = {
+  taskId: string;
   plan: VisualPlan;
   review: ImageSlotList | null;
   passive?: boolean;
@@ -55,10 +57,16 @@ type ReviewTarget = {
   candidate: ImageCandidate;
 };
 
-function candidateLabel(candidate: ImageCandidate, selected: boolean): string {
-  if (candidate.provider === "manual_upload") return selected ? "人工替换 · 已采用" : "人工替换";
-  if (candidate.provider === "host_agent") return selected ? "当前 Agent · 已采用" : "当前 Agent";
-  return selected ? `候选 ${candidate.candidate_index} · 已采用` : `候选 ${candidate.candidate_index}`;
+function candidateLabel(candidate: ImageCandidate) {
+  if (candidate.provider === "manual_upload") return "上传图片";
+  if (candidate.provider === "host_agent") return "Agent 配图";
+  if (candidate.provider === "deterministic_fallback") return "主题配图";
+  return candidate.provider === "mock" ? "本地 Mock" : "AI 生成";
+}
+
+// The brief compiler prefixes its description with an internal necessity value.
+function imageReason(slot: ImageSlotReview) {
+  return slot.reason.replace(/^optional：/, "可选配图：").replace(/^recommended：/, "建议配图：");
 }
 
 function targetKey(target: ReviewTarget): string {
@@ -72,6 +80,7 @@ function reviewStatus(slot: ImageSlotReview): "accepted" | "skipped" | "pending"
 }
 
 export function ImageReviewPanel({
+  taskId,
   plan,
   review,
   passive,
@@ -130,25 +139,18 @@ export function ImageReviewPanel({
     if (newTarget && !passive) setActiveTargetKey(targetKey(newTarget));
   }, [allTargets, reviewIdentity, passive]);
 
-  useEffect(() => {
-    if (!activeTarget) return;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setActiveTargetKey(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [activeTarget]);
+  const toolbar = (
+    <header className="host-image-toolbar">
+      <h3>正文配图</h3>
+      <HostImageEntry taskId={taskId} assetType="body" />
+    </header>
+  );
 
   if (!review) {
     return (
-      <section className="image-editor image-editor-loading" aria-label="配图确认">
-        <span>IMAGE DESK</span>
-        <p>正在打开配图工作台…</p>
+      <section className="image-editor" aria-label="配图确认">
+        {toolbar}
+        <p className="image-editor-loading" role="status">正在读取配图…</p>
       </section>
     );
   }
@@ -184,14 +186,11 @@ export function ImageReviewPanel({
   }
 
   const canGenerate = review.real_generation_available;
-  const allScenesChanged = review.items.every((slot) => slot.purpose === "atmosphere" && slot.source_status === "source_changed");
   const staleInfographic = activeTarget?.slot.purpose === "structured_infographic"
     && activeTarget.candidate.source_status === "source_changed";
   return (
     <section className="image-editor" aria-label={`${plan.plan_name} 配图确认`}>
-      {!canGenerate && !allScenesChanged ? (
-        <p className="image-generation-hint">未连接图片模型。可以回到 Agent 对话继续生图，也可以上传图片。</p>
-      ) : null}
+      {toolbar}
       {review.items.length ? (
         <div className="image-slot-list">
           {review.items.map((slot, slotIndex) => {
@@ -220,7 +219,7 @@ export function ImageReviewPanel({
                 key={slot.image_slot_id}
               >
                 <div className="image-slot-brief">
-                  <span className="image-slot-number">
+                  <span className="media-number">
                     {String(slotIndex + 1).padStart(2, "0")}
                   </span>
                   <div>
@@ -236,14 +235,14 @@ export function ImageReviewPanel({
                     )}
                     <details className="image-slot-intent">
                       <summary>查看配图意图</summary>
-                      <p>{slot.reason}</p>
+                      <p>{imageReason(slot)}</p>
                       <small>
                         图片目标：{roleLabels[slot.visual_intent.visual_role]} · {layoutLabels[slot.visual_intent.layout_family]}
                       </small>
                       <small>{slot.visual_intent.learning_objective}</small>
                       {slot.purpose === "structured_infographic" ? (
                         <small>
-                          视觉脚本：{slot.visual_intent.visual_grammar?.scene_metaphor ?? "兼容版语义场景"} ·
+                          {slot.visual_intent.visual_grammar?.scene_metaphor && `画面：${slot.visual_intent.visual_grammar.scene_metaphor} · `}
                           {slot.visual_intent.visual_grammar?.text_mode === "verbatim_full_copy"
                             ? "原文短句"
                             : "短标签插画"}
@@ -260,18 +259,20 @@ export function ImageReviewPanel({
                       <strong>图片与新主题差异较大</strong>
                       <p>{compatibility.message} 默认继续保留，不会自动重生成或产生费用。</p>
                     </div>
-                    <div>
-                      <button
-                        disabled={slotBusy || !canGenerate}
-                        onClick={() => void onGenerate(slot)}
-                        type="button"
-                      >按新主题抽一张</button>
-                      {onUndoTheme && (
-                        <button disabled={anyImageActionBusy} onClick={() => void onUndoTheme()} type="button">
-                          撤销主题切换
-                        </button>
-                      )}
-                    </div>
+                    {(canGenerate || onUndoTheme) && (
+                      <div>
+                        {canGenerate && (
+                          <button className="workspace-button" disabled={slotBusy} onClick={() => void onGenerate(slot)} type="button">
+                            按新主题抽一张
+                          </button>
+                        )}
+                        {onUndoTheme && (
+                          <button className="workspace-button" disabled={anyImageActionBusy} onClick={() => void onUndoTheme()} type="button">
+                            撤销主题切换
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ) : null}
 
@@ -296,77 +297,63 @@ export function ImageReviewPanel({
                         slot.state.selected_candidate_id === candidate.id;
                       const textCheck = candidate.machine_checks.text_consistency;
                       return (
-                        <div
-                          className={`candidate-card ${selected ? "candidate-selected" : ""}`}
+                        <MediaCandidate
                           key={candidate.id}
+                          selected={selected}
+                          index={candidate.candidate_index}
+                          label={candidateLabel(candidate)}
+                          preview={
+                            <button
+                              className="candidate-image-wrap candidate-preview-button"
+                              id={`images-candidate-${candidate.id}`}
+                              aria-haspopup="dialog"
+                              onClick={() => setActiveTargetKey(targetKey({ slot, candidate }))}
+                              type="button"
+                            >
+                              <ResilientImage
+                                src={absoluteApiUrl(candidate.content_url)}
+                                alt={`${purposeLabels[slot.purpose]}候选 ${candidate.candidate_index}`}
+                              />
+                              {selected && <span className="candidate-badge">已采用</span>}
+                              <i>点击放大审核</i>
+                            </button>
+                          }
                         >
+                          {candidate.source_status === "source_changed" ? (
+                            <p className="candidate-check">依据的正文已修改</p>
+                          ) : slot.purpose === "structured_infographic" ? (
+                            <p className="candidate-check">{textCheck?.status === "passed" ? "OCR 已核对" : "需人工核对文字"}</p>
+                          ) : null}
                           <button
-                            className="candidate-image-wrap candidate-preview-button"
-                            id={`images-candidate-${candidate.id}`}
-                            onClick={() =>
-                              setActiveTargetKey(targetKey({ slot, candidate }))
-                            }
-                            type="button"
-                          >
-                            <ResilientImage
-                              src={absoluteApiUrl(candidate.content_url)}
-                              alt={`${purposeLabels[slot.purpose]}候选 ${candidate.candidate_index}`}
-                            />
-                            <span>{candidateLabel(candidate, selected)}</span>
-                            <i>点击放大审核</i>
-                          </button>
-                          <div className="candidate-meta">
-                            <span>{candidate.width}×{candidate.height}</span>
-                            <span>
-                              {candidate.provider === "mock"
-                                ? "本地 Mock"
-                                : candidate.model}
-                            </span>
-                            <span>
-                              {candidate.source_status === "source_changed"
-                                ? "依据的正文已修改"
-                                : textCheck?.status === "passed"
-                                ? "OCR 已核对"
-                                : slot.purpose === "structured_infographic"
-                                  ? "需人工核对文字"
-                                  : "无锁定文字"}
-                            </span>
-                          </div>
-                          <button
-                            className={
-                              selected
-                                ? "candidate-accepted-button"
-                                : "candidate-accept-button"
-                            }
+                            className={selected
+                              ? "workspace-button candidate-accepted-button"
+                              : "workspace-button workspace-button-primary candidate-accept-button"}
                             disabled={slotBusy}
-                            onClick={() =>
-                              setActiveTargetKey(targetKey({ slot, candidate }))
-                            }
+                            aria-haspopup="dialog"
+                            onClick={() => setActiveTargetKey(targetKey({ slot, candidate }))}
                             type="button"
                           >
                             {selected ? "查看已采用图片" : "放大并审核"}
                           </button>
-                        </div>
+                        </MediaCandidate>
                       );
                     })}
                   </div>
-                ) : previousScene ? null : (
+                ) : previousScene || status === "skipped" ? null : (
                   <div className="image-empty-contact">
-                    <span>{canGenerate ? "READY TO GENERATE" : "IMAGE SLOT"}</span>
-                    <p>{canGenerate ? "位置和用途已规划好，请为这一处单独生成、上传图片，或选择跳过。" : "位置和用途已规划好。可上传图片或选择跳过。"}</p>
+                    {canGenerate ? "可以生成或上传图片，也可以跳过此处。" : "可以让 Agent 配图、上传图片，或跳过此处。"}
                   </div>
                 )}
 
                 <div className="image-slot-actions">
-                  <button
-                    className="image-generate-button"
-                    disabled={!canGenerate || slotBusy}
-                    onClick={() => void onGenerate(slot)}
-                    type="button"
-                  >
-                    {!canGenerate
-                      ? "工作台生图未配置"
-                      : busy.includes(`${slot.image_slot_id}:generate`)
+                  {canGenerate && (
+                    <button
+                      className="workspace-button media-primary image-generate-button"
+                      disabled={slotBusy}
+                      onClick={() => void onGenerate(slot)}
+                      type="button"
+                    >
+                      {busy.includes(`${slot.image_slot_id}:generate`)
                         ? "图片生成中…"
                         : previousScene ? "按原构思生成"
                         : modelCandidates.length
@@ -374,15 +361,10 @@ export function ImageReviewPanel({
                             ? `再抽一张（本主题已有 ${currentThemeCandidates.length} 张）`
                             : "按当前主题抽一张"
                           : "生成图片"}
-                  </button>
-                  <label
-                    className={
-                      slotBusy
-                        ? "image-upload-button disabled"
-                        : "image-upload-button"
-                    }
-                  >
-                    上传替换
+                    </button>
+                  )}
+                  <label className={`workspace-button image-upload-button${slotBusy ? " disabled" : ""}`}>
+                    {slot.state.candidates.length ? "上传替换" : "上传图片"}
                     <input
                       accept="image/png,image/jpeg,image/webp"
                       disabled={slotBusy}
@@ -395,12 +377,12 @@ export function ImageReviewPanel({
                     />
                   </label>
                   <button
-                    className="image-skip-button"
+                    className="workspace-button image-skip-button"
                     disabled={slotBusy || status === "skipped"}
                     onClick={() => void onSkip(slot)}
                     type="button"
                   >
-                    {status === "skipped" ? "已跳过" : "本篇不配图"}
+                    {status === "skipped" ? "已跳过" : "跳过此处"}
                   </button>
                 </div>
               </article>
@@ -409,152 +391,129 @@ export function ImageReviewPanel({
         </div>
       ) : (
         <div className="image-plan-empty">
-          <strong>这篇文章不需要自动配图</strong>
-          <p>系统主动保留纯排版方案；固定小程序 CTA 不计入图片槽。</p>
+          <strong>这篇文章没有需要审核的配图</strong>
         </div>
       )}
 
-      {activeTarget && typeof document !== "undefined" ? createPortal((
-        <div
-          aria-label="图片大图审核"
-          aria-modal="true"
+      {activeTarget && (
+        <MediaDialog
           className="image-review-modal"
-          role="dialog"
+          label="图片大图审核"
+          kicker="IMAGE REVIEW"
+          title={`${purposeLabels[activeTarget.slot.purpose]} · 候选 ${activeTarget.candidate.candidate_index}`}
+          busy={busy.includes(`${activeTarget.slot.image_slot_id}:accept`)}
+          onDismiss={() => setActiveTargetKey(null)}
         >
-          <button
-            aria-label="关闭图片审核"
-            className="image-review-backdrop"
-            onClick={() => setActiveTargetKey(null)}
-            type="button"
-          />
-          <div className="image-review-dialog">
-            <header className="image-review-dialog-header">
-              <div>
-                <span>FULL FRAME REVIEW</span>
-                <strong>
-                  {purposeLabels[activeTarget.slot.purpose]} · 候选{" "}
-                  {activeTarget.candidate.candidate_index}
-                </strong>
+          <div className="image-review-dialog-body">
+            <div className="image-review-canvas">
+              <div className="image-review-canvas-scroll">
+                <ResilientImage
+                  src={absoluteApiUrl(activeTarget.candidate.content_url)}
+                  alt={`${purposeLabels[activeTarget.slot.purpose]}审核大图`}
+                />
               </div>
-              <div className="image-review-dialog-tools">
-                <button onClick={() => setActiveTargetKey(null)} type="button">关闭</button>
-              </div>
-            </header>
-
-            <div className="image-review-dialog-body">
-              <div className="image-review-canvas">
-                <div className="image-review-canvas-scroll">
-                  <ResilientImage
-                    src={absoluteApiUrl(activeTarget.candidate.content_url)}
-                    alt={`${purposeLabels[activeTarget.slot.purpose]}审核大图`}
-                  />
-                </div>
-                <div className="image-review-canvas-caption">
-                  <span>
-                    {activeTarget.candidate.width}×{activeTarget.candidate.height}
-                  </span>
-                  <span>{activeTarget.candidate.model}</span>
-                  {activeTarget.candidate.raw_content_url ? (
-                    <a
-                      href={absoluteApiUrl(activeTarget.candidate.raw_content_url)}
-                      rel="noreferrer"
-                      target="_blank"
-                    >
-                      查看模型原始输出
-                    </a>
-                  ) : null}
-                </div>
-              </div>
-
-              <aside className="image-review-inspector">
-                <span>EDITOR CHECK</span>
-                <h4>先看整体，再核对文字</h4>
-                <p>{activeTarget.slot.reason}</p>
-                <p>
-                  {roleLabels[activeTarget.slot.visual_intent.visual_role]} · {layoutLabels[activeTarget.slot.visual_intent.layout_family]}：{activeTarget.slot.visual_intent.learning_objective}
-                </p>
-
-                {staleInfographic ? (
-                  <p role="status">这张信息图依据的正文已修改，请重新生成或上传替换。</p>
-                ) : activeTarget.slot.purpose === "structured_infographic" ? (
-                  <section className="image-review-locked-copy">
-                    <div>
-                      <strong>必须与图片一致的原文</strong>
-                      <i>
-                        {activeTarget.candidate.machine_checks.text_consistency?.status ===
-                        "passed"
-                          ? "OCR 已通过"
-                          : "需人工核对"}
-                      </i>
-                    </div>
-                    <ol>
-                      {(activeTarget.candidate.machine_checks.locked_copy ?? []).map(
-                        (value) => <li key={value}>{value}</li>,
-                      )}
-                    </ol>
-                    {activeTarget.candidate.machine_checks.text_consistency?.status !==
-                    "passed" ? (
-                      <small>
-                        点击“文字无误，采用此图”即代表你已逐项确认，不需要再勾选一次。
-                      </small>
-                    ) : null}
-                  </section>
-                ) : (
-                  <section className="image-review-no-copy">
-                    <strong>本图没有锁定文字</strong>
-                    <p>只需判断画面是否符合文章语义、风格和阅读节奏。</p>
-                  </section>
-                )}
-
-                <details>
-                  <summary>查看脱敏提示词</summary>
-                  <p>{activeTarget.candidate.provider_prompt}</p>
-                </details>
-
-                <div className="image-review-primary-actions">
-                  <button
-                    className="image-review-accept"
-                    disabled={
-                      anyImageActionBusy || staleInfographic ||
-                      activeTarget.slot.state.selected_candidate_id ===
-                        activeTarget.candidate.id
-                    }
-                    onClick={() => void acceptFromViewer(activeTarget)}
-                    type="button"
+              <div className="image-review-canvas-caption">
+                <span>
+                  {activeTarget.candidate.width}×{activeTarget.candidate.height}
+                </span>
+                <span>{activeTarget.candidate.model}</span>
+                {activeTarget.candidate.raw_content_url ? (
+                  <a
+                    href={absoluteApiUrl(activeTarget.candidate.raw_content_url)}
+                    rel="noreferrer"
+                    target="_blank"
                   >
-                    {staleInfographic ? "请更新信息图" : activeTarget.slot.state.selected_candidate_id ===
-                    activeTarget.candidate.id
-                      ? "这张图片已采用"
-                      : activeTarget.slot.purpose === "structured_infographic" &&
-                          activeTarget.candidate.machine_checks.text_consistency
-                            ?.status !== "passed"
-                        ? "文字无误，采用此图"
-                        : "采用此图"}
-                  </button>
-                  <button
-                    disabled={anyImageActionBusy}
-                    onClick={() => {
-                      setActiveTargetKey(null);
-                      void onSkip(activeTarget.slot);
-                    }}
-                    type="button"
-                  >
-                    本篇不配这张图
-                  </button>
-                </div>
-              </aside>
+                    查看模型原始输出
+                  </a>
+                ) : null}
+              </div>
             </div>
 
-            {reviewQueue.length > 1 ? (
-              <footer className="image-review-dialog-footer">
-                <button onClick={() => moveInQueue(-1)} type="button">← 上一张待审核</button>
-                <span>{reviewQueue.length} 张图片等待决定</span>
-                <button onClick={() => moveInQueue(1)} type="button">下一张待审核 →</button>
-              </footer>
-            ) : null}
+            <aside className="image-review-inspector">
+              <span>EDITOR CHECK</span>
+              <h4>{activeTarget.slot.purpose === "structured_infographic" ? "核对信息图" : "查看画面"}</h4>
+              <p>{imageReason(activeTarget.slot)}</p>
+
+              {staleInfographic ? (
+                <p role="status">这张信息图依据的正文已修改，请重新生成或上传替换。</p>
+              ) : activeTarget.slot.purpose === "structured_infographic" ? (
+                <section className="image-review-locked-copy">
+                  <div>
+                    <strong>必须与图片一致的原文</strong>
+                    <i>
+                      {activeTarget.candidate.machine_checks.text_consistency?.status ===
+                      "passed"
+                        ? "OCR 已通过"
+                        : "需人工核对"}
+                    </i>
+                  </div>
+                  <ol>
+                    {(activeTarget.candidate.machine_checks.locked_copy ?? []).map(
+                      (value) => <li key={value}>{value}</li>,
+                    )}
+                  </ol>
+                  {activeTarget.candidate.machine_checks.text_consistency?.status !==
+                  "passed" ? (
+                    <small>
+                      点击“文字无误，采用此图”即代表你已逐项确认，不需要再勾选一次。
+                    </small>
+                  ) : null}
+                </section>
+              ) : (
+                <section className="image-review-no-copy">
+                  <strong>配图意图</strong>
+                  <p>{activeTarget.slot.visual_intent.learning_objective}</p>
+                </section>
+              )}
+
+              <details>
+                <summary>查看脱敏提示词</summary>
+                <p>{activeTarget.candidate.provider_prompt}</p>
+              </details>
+
+              <div className="image-review-primary-actions">
+                <button
+                  className="workspace-button workspace-button-primary image-review-accept"
+                  disabled={
+                    anyImageActionBusy || staleInfographic ||
+                    activeTarget.slot.state.selected_candidate_id ===
+                      activeTarget.candidate.id
+                  }
+                  onClick={() => void acceptFromViewer(activeTarget)}
+                  type="button"
+                >
+                  {staleInfographic ? "请更新信息图" : activeTarget.slot.state.selected_candidate_id ===
+                  activeTarget.candidate.id
+                    ? "这张图片已采用"
+                    : activeTarget.slot.purpose === "structured_infographic" &&
+                        activeTarget.candidate.machine_checks.text_consistency
+                          ?.status !== "passed"
+                      ? "文字无误，采用此图"
+                      : "采用此图"}
+                </button>
+                <button className="workspace-button"
+                  disabled={anyImageActionBusy}
+                  onClick={() => {
+                    setActiveTargetKey(null);
+                    void onSkip(activeTarget.slot);
+                  }}
+                  type="button"
+                >
+                  跳过此处
+                </button>
+              </div>
+            </aside>
           </div>
-        </div>
-      ), document.body) : null}
+
+          {reviewQueue.length > 1 ? (
+            <footer className="image-review-dialog-footer">
+              <button onClick={() => moveInQueue(-1)} type="button">← 上一张待审核</button>
+              <span>{reviewQueue.length} 张图片等待决定</span>
+              <button onClick={() => moveInQueue(1)} type="button">下一张待审核 →</button>
+            </footer>
+          ) : null}
+        </MediaDialog>
+      )}
     </section>
   );
 }
