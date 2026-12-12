@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   mac:
+    name: Install and recover (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -45,7 +46,10 @@ jobs:
           done
           test "$(shasum -a 256 "$RUNNER_TEMP/$ASSET" | cut -d ' ' -f 1)" = "${{ matrix.baseline_sha }}"
           python3 scripts/test-macos-upgrade.py --old-archive "$RUNNER_TEMP/$ASSET" --new-archive "artifacts/release/$ASSET"
-      - name: Run installer fault cases and POSIX launcher regression
+      - name: Verify host customizations, installer faults and POSIX launcher
         run: |
           python3 -m pip install -q -e "apps/api[dev]"
-          python3 -m pytest -q -o addopts= apps/api/tests/test_macos_reinstall.py apps/api/tests/test_cli.py::test_service_python_keeps_virtualenv_symlink_on_posix
+          python3 -m pytest -q -rs -o addopts= \
+            apps/api/tests/test_workbuddy_upgrade.py \
+            apps/api/tests/test_macos_reinstall.py \
+            apps/api/tests/test_cli.py::test_service_python_keeps_virtualenv_symlink_on_posix
