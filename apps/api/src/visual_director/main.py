@@ -20,6 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, ValidationError
 from PIL import Image, ImageFilter, ImageOps, UnidentifiedImageError
+from starlette.concurrency import run_in_threadpool
 
 from .component_catalog import (
     COMPONENT_CATALOG,
@@ -45,6 +46,7 @@ from .cover_generation import (
 from .cover_geometry import (
     COVER_FIT_LABEL, HEADLINE_RATIO, HEADLINE_SIZE_LABEL, MASTER_SIZE_LABEL, WECHAT_COVER_MASTER_SIZE, WECHAT_HEADLINE_COVER_SIZE,
 )
+from .backup_catalog import check_backup, list_backups, preview_backups
 from .brand import brand_asset_path, load_brand_profile, public_brand_profile
 from .blind_review import BLIND_REVIEW_DIMENSIONS, BlindReviewDataset, load_blind_review_dataset
 from .parser import SOURCE_PARSER_VERSION, ParsedArticle, classify_article, legacy_notes_affect_output, parse_markdown
@@ -582,6 +584,50 @@ def _local_settings_request(request: Request, intent: str | None) -> bool:
         return True
     parsed = urlparse(origin)
     return parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1", "localhost"}
+
+
+def _local_cleanup_request(request: Request) -> bool:
+    # Settings reads allow other local ports. A browser issuing a destructive
+    # request must be on the workbench itself, including its port.
+    hosts = request.headers.getlist("host")
+    intents = request.headers.getlist("x-settings-intent")
+    if len(hosts) != 1 or len(intents) != 1:
+        return False
+    host = hosts[0]
+    if not re.fullmatch(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?", host):
+        if not (request.client and request.client.host == "testclient" and host == "testserver"):
+            return False
+    origins = request.headers.getlist("origin")
+    if origins and origins != [f"http://{host}"]:
+        return False
+    return _local_settings_request(request, intents[0])
+
+
+def _cleanup_failure(status: int, code: str, message: str) -> JSONResponse:
+    response = _error(status, code, message)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def _cleanup_confirmation(request: Request, *, unfinished: bool = False) -> dict:
+    def unique_fields(fields: list[tuple[str, Any]]) -> dict:
+        # Reject duplicate JSON keys, especially contradictory confirmations.
+        result = dict(fields)
+        if len(result) != len(fields):
+            raise ValueError
+        return result
+
+    types = request.headers.getlist("content-type")
+    if request.query_params or len(types) != 1 or types[0].partition(";")[0].strip().lower() != "application/json":
+        raise ValueError
+    payload = json.loads(await request.body(), object_pairs_hook=unique_fields)
+    keys = {"preview_token", "confirm", "task_ids"} if unfinished else {"preview_token", "confirm"}
+    if not isinstance(payload, dict) or payload.keys() != keys or payload["confirm"] is not True:
+        raise ValueError
+    token = payload["preview_token"]
+    if not isinstance(token, str) or not re.fullmatch("[a-f0-9]{64}", token):
+        raise ValueError
+    return payload
 
 
 def create_app(
@@ -1738,6 +1784,86 @@ def create_app(
         except OSError:
             return _error(500, "onboarding_save_failed", "暂时无法保存指南状态，请稍后重试。")
 
+    @app.get("/api/v1/settings/backups")
+    def get_backups(
+        request: Request,
+        x_settings_intent: str | None = Header(default=None, alias="X-Settings-Intent"),
+    ) -> JSONResponse:
+        if not _local_settings_request(request, x_settings_intent):
+            return _error(403, "local_settings_required", "请在本机工作台查看备份。")
+        return JSONResponse(list_backups(app.state.runtime_identity), headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/v1/settings/backups/preview")
+    def get_backup_preview(
+        request: Request,
+        x_settings_intent: str | None = Header(default=None, alias="X-Settings-Intent"),
+    ) -> JSONResponse:
+        if not _local_settings_request(request, x_settings_intent):
+            return _error(403, "local_settings_required", "请在本机工作台核对备份。")
+        return JSONResponse(preview_backups(app.state.runtime_identity), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/settings/backups/cleanup")
+    async def post_backup_cleanup(request: Request) -> JSONResponse:
+        from .backup_cleanup import BackupCleanupError, cleanup_backups
+
+        if not _local_cleanup_request(request):
+            return _cleanup_failure(403, "local_settings_required", "请在本机工作台确认清理重复备份。")
+        try:
+            payload = await _cleanup_confirmation(request)
+        except (ValueError, RecursionError):
+            return _cleanup_failure(422, "backup_cleanup_confirmation_required", "请重新查看备份并确认本次清理清单。")
+        try:
+            result = await run_in_threadpool(cleanup_backups, app.state.runtime_identity, **payload)
+        except BackupCleanupError as exc:
+            return _cleanup_failure(422 if exc.code == "backup_cleanup_confirmation_required" else 409, exc.code, exc.message)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    def unfinished_access_error(request: Request) -> JSONResponse | None:
+        if not _local_cleanup_request(request):
+            return _cleanup_failure(403, "local_settings_required", "请在本机工作台查看或清理未完成稿。")
+        # CLI pins this request to the service it just verified, even if the port
+        # has changed hands since /health. Browser requests are same-origin.
+        fingerprints = request.headers.getlist("x-settings-runtime")
+        if fingerprints and fingerprints != [app.state.runtime_identity["fingerprint"]]:
+            return _cleanup_failure(409, "core_runtime_mismatch", "当前工作台与预期数据不符，请重新核对。")
+        return None
+
+    @app.get("/api/v1/settings/unfinished/preview")
+    def get_unfinished_preview(request: Request) -> JSONResponse:
+        if error := unfinished_access_error(request):
+            return error
+        return JSONResponse(repository.preview_unfinished(), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/settings/unfinished/cleanup")
+    async def post_unfinished_cleanup(request: Request) -> JSONResponse:
+        from .unfinished_cleanup import UnfinishedCleanupError
+
+        if error := unfinished_access_error(request):
+            return error
+        try:
+            payload = await _cleanup_confirmation(request, unfinished=True)
+        except (ValueError, RecursionError):
+            return _cleanup_failure(422, "unfinished_confirmation_required", "请重新查看未完成稿并确认所选稿件。")
+        try:
+            result = await run_in_threadpool(repository.cleanup_unfinished, **payload)
+        except UnfinishedCleanupError as exc:
+            status = 422 if exc.code == "unfinished_confirmation_required" else 409
+            return _cleanup_failure(status, exc.code, exc.message)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/v1/settings/backups/{backup_id}/verification")
+    def get_backup_verification(
+        backup_id: str,
+        request: Request,
+        x_settings_intent: str | None = Header(default=None, alias="X-Settings-Intent"),
+    ) -> JSONResponse:
+        if not _local_settings_request(request, x_settings_intent):
+            return _error(403, "local_settings_required", "请在本机工作台核验备份。")
+        result = check_backup(app.state.runtime_identity, backup_id)
+        if result is None:
+            return _error(404, "backup_unavailable", "备份位置已变化或无法读取，请刷新列表。")
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/v1/settings/software-update")
     def software_update_status() -> dict[str, Any]:
         return app.state.software_update.status()
@@ -2799,6 +2925,7 @@ def create_app(
         payload: AcknowledgePreflightFindingRequest,
         operator_id: str = Header("operator", alias="X-Operator-Id"),
     ) -> Any:
+        repository.resume_import(task_id)
         repository.assert_task_editable(task_id)
         ensure_preflight_report(task_id)
         if operator_id not in {"operator", "product_owner"}:
@@ -2826,6 +2953,7 @@ def create_app(
         source_binding: str | None = Form(None),
         operator_id: str = Header("operator", alias="X-Operator-Id"),
     ) -> Any:
+        repository.resume_import(task_id)
         repository.assert_task_editable(task_id)
         if not source_binding and "source_binding" in await request.form():
             return _error(422, "invalid_source_binding", "请从 task context 读取原稿标识。")
@@ -2899,7 +3027,7 @@ def create_app(
 
     @app.post("/api/v1/article-tasks/{task_id}/generate-plans", status_code=202)
     def start_plan_generation(task_id: str, payload: GeneratePlansRequest) -> dict[str, Any]:
-        current = repository.get_task(task_id)
+        current = repository.resume_import(task_id)
         if current["review_path"]:
             return _error(409, "plan_already_exists", "已有可编辑方案，请继续当前成稿",
                           details={"task_id": task_id, "review_path": current["review_path"]})
@@ -2976,7 +3104,7 @@ def create_app(
 
     @app.get("/api/v1/article-tasks/{task_id}/editorial-brief/context")
     def get_editorial_brief_context(task_id: str) -> dict[str, Any]:
-        task = repository.get_task(task_id)
+        task = repository.resume_import(task_id)
         parsed = parsed_task_article(task)
         source_images = _source_image_inventory(
             parsed, task["input_summary"].get("preflight_report") or preflight_for_task(task),

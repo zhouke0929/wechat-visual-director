@@ -52,18 +52,29 @@ def _remove(root: Path, revision: str, name: str, digest: str) -> None:
         folder.rmdir()
 
 
-def retry(db: sqlite3.Connection, images: Path, publications: Path) -> list[str]:
+def image_owners(db: sqlite3.Connection) -> dict[str, set[str]]:
+    # Include historical cross-task reuse, even if only a raw source still points to the file.
+    owners: dict[str, set[str]] = {}
+    for task_id, filename in db.execute(
+        """SELECT task_id, output_filename FROM image_candidates
+           UNION ALL SELECT task_id, raw_output_filename FROM image_candidates WHERE raw_output_filename IS NOT NULL
+           UNION ALL SELECT task_id, output_filename FROM preflight_asset_replacements
+           UNION ALL SELECT task_id, output_filename FROM cover_candidates"""
+    ):
+        owners.setdefault(Path(filename).name.casefold(), set()).add(task_id)
+    return owners
+
+
+def retry(db: sqlite3.Connection, images: Path, publications: Path,
+          *, only_images: set[str] | None = None) -> list[str]:
     jobs = db.execute("SELECT revision_id, filename, sha256 FROM pending_asset_cleanup").fetchall()
+    if only_images is not None:
+        jobs = [row for row in jobs if not row[0] and row[1] in only_images]
     if not jobs:
         return []
     # Use case-insensitive matching also on volumes where SQLite's equality
     # could miss a shared file (Windows and common macOS installations).
-    retained = {Path(row[0]).name.casefold() for row in db.execute(
-        """SELECT output_filename FROM image_candidates
-           UNION ALL SELECT raw_output_filename FROM image_candidates WHERE raw_output_filename IS NOT NULL
-           UNION ALL SELECT output_filename FROM preflight_asset_replacements
-           UNION ALL SELECT output_filename FROM cover_candidates"""
-    )}
+    retained = image_owners(db)
     active = {row[0].casefold() for row in db.execute("SELECT id FROM publication_revisions")}
     warnings = []
     for revision, filename, digest in jobs:

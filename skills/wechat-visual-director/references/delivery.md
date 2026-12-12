@@ -51,7 +51,7 @@ powershell -ExecutionPolicy Bypass -File "{launcher}" task open <task-id> --json
 powershell -ExecutionPolicy Bypass -File "{launcher}" stop --json
 ```
 
-若重装后历史任务为空，先停止服务并执行 `data scan --json`；已知旧源码数据目录时增加 `--candidate <path>`。不得只复制数据库文件。恢复必须把数据库、`image-assets` 与 `publication-assets` 视为一个整体；目标已有任务时，未经用户核对扫描结果并明确同意，不得执行 `data recover --activate --yes`。
+若重装后历史任务为空，先[离线核对备份](cli-contract.md#离线核对备份)，不要为查询停服。用户还要检查已知旧数据目录时可用 `data scan --candidate <path> --json`。恢复必须把数据库、`image-assets`、`publication-assets` 与 `theme-packs` 视为一个整体，用户明确确认前不执行恢复。
 
 
 数据恢复、身份冲突或升级异常按 [安装与恢复](install.md) 核对，不能仅凭任务数自动切换数据库。

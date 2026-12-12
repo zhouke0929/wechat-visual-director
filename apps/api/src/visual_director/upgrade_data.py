@@ -4,9 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import uuid
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.error import URLError
@@ -17,6 +19,15 @@ from .data_recovery import (
     DATASET_DIRECTORIES, HISTORY_FILENAME, DataRecoveryError, _copy_dataset,
     _read_history_candidates, _sha256, inspect_dataset,
 )
+
+
+BACKUP_INFO = "backup-info.json"
+
+
+def backup_version(value: Any) -> str | None:
+    if isinstance(value, str) and re.fullmatch(r"v?\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.-]{1,48})?", value):
+        return value.removeprefix("v")
+    return None
 
 
 def _same_path(first: str | Path, second: str | Path) -> bool:
@@ -128,6 +139,7 @@ def capture_upgrade_data(install_root: Path, *, running: dict[str, Any] | None =
     manifest = install_root / "install.json"
     _read_history_candidates(install_root / "config" / HISTORY_FILENAME)
     metadata: dict[str, Any] = {}
+    source_version = None
     if manifest.is_file():
         try:
             metadata = json.loads(manifest.read_text(encoding="utf-8-sig"))
@@ -147,7 +159,9 @@ def capture_upgrade_data(install_root: Path, *, running: dict[str, Any] | None =
                                         details={"expected_root": pinned_root, "actual_root": str(install_root)})
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise DataRecoveryError("upgrade_manifest_invalid", "无法确认升级前的数据目录") from exc
-        if not _same_path(previous_root, target) and target_data_root is None:
+        if _same_path(previous_root, target):
+            source_version = backup_version(metadata.get("current_version"))
+        elif target_data_root is None:
             raise DataRecoveryError("upgrade_data_root_changed", "安装器将切换既有数据目录，必须先确认迁移",
                                     details={"previous_data_root": previous_root, "target_data_root": str(target)})
     before = dataset_snapshot(target)
@@ -169,6 +183,7 @@ def capture_upgrade_data(install_root: Path, *, running: dict[str, Any] | None =
     # Finding another dataset does not establish ownership by this installation.
     # Preserve the target; importing any optional source remains an explicit action.
     return {"schema_version": "upgrade_data_snapshot.v0.1", "install_root": str(install_root), "before": before,
+            "source_version": source_version,
             "target_data_root": str(target),
             "config_digest": _config_digest(install_root, target, metadata),
             "migration_candidates": optional_sources,
@@ -237,4 +252,13 @@ def backup_upgrade_data(baseline: dict[str, Any]) -> dict[str, Any]:
         raise DataRecoveryError("upgrade_backup_failed", "升级前备份未完成，保留现有安装并停止升级") from exc
     if copied["task_ids"] != before["task_ids"] or copied["assets"] != before["assets"] or _changed_records(before.get("records", {}), copied["records"]):
         raise DataRecoveryError("upgrade_backup_verification_failed", "备份期间数据发生变化，请暂停编辑后重试升级")
+    # A label for the settings list, not part of the restorable dataset.
+    # Never copy the installation manifest, private paths or article fields.
+    try:
+        with (backup / BACKUP_INFO).open("x", encoding="utf-8") as note:
+            json.dump({"created_at": datetime.now(UTC).isoformat(),
+                       "source_version": backup_version(baseline.get("source_version"))}, note)
+    except OSError:
+        # A missing optional label must not invalidate a verified backup.
+        pass
     return {**baseline, "backup_root": str(backup)}

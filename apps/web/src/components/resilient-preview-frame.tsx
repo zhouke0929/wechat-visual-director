@@ -3,6 +3,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import { ArticlePreviewModeContext } from "@/components/article-preview-viewport";
+import { imageReason } from "@/lib/image-reason";
 import { PREVIEW_NORMALIZATION_CSS, PREVIEW_PROFILES } from "@/lib/preview-profiles";
 import type {
   ContentEditorBlock,
@@ -632,6 +633,15 @@ function applyWorkbenchPreviewProfile(
 
   document.documentElement.dataset.workbenchPreviewMode = mode;
   document.documentElement.dataset.workbenchEditable = editable && mode === "proof" ? "true" : "false";
+  // Stored previews include the raw slot reason. Only touch its leading text
+  // node, preserving inline formatting, author text and materialized images.
+  document.querySelectorAll(".image-slot-anchor[data-image-caption] > p:last-child").forEach((description) => {
+    const text = description.firstChild;
+    if (text?.nodeType !== Node.TEXT_NODE || !text.nodeValue) return;
+    const display = imageReason(text.nodeValue);
+    if (display !== text.nodeValue) text.nodeValue = display;
+  });
+
   let editorStyle = document.querySelector<HTMLStyleElement>("style[data-workbench-editor-style]");
   if (!editorStyle) {
     editorStyle = document.createElement("style");

@@ -1,6 +1,6 @@
 ---
 name: wechat-visual-director
-description: 将主题、资料或 Markdown 整理为公众号推文，在本地工作台排版、编辑、审核配图与封面并交付草稿；也可根据风格描述或参考图创建安全的本机主题扩展包。用于安装或开始使用 wechat-visual-director、打开公众号工作台，以及公众号写作、排版、配图、继续任务、创建视觉主题和草稿交付；首次使用可自动准备工作台。Use for WeChat Official Account articles, custom visual themes, and workbench setup, even when the user does not name the Skill. 最终群发由人工完成。
+description: 将主题、资料或 Markdown 整理为公众号推文，在本地工作台排版、编辑、审核配图与封面并交付草稿；也可根据风格描述或参考图创建安全的本机主题扩展包。用于安装或开始使用 wechat-visual-director、打开公众号工作台、查找工作台历史与备份、清理重复备份或未完成稿，以及公众号写作、排版、配图、继续任务、创建视觉主题和草稿交付；首次使用可自动准备工作台。Use for WeChat Official Account articles, custom visual themes, and workbench setup, even when the user does not name the Skill. 最终群发由人工完成。
 ---
 
 # WeChat Visual Director
@@ -17,6 +17,8 @@ description: 将主题、资料或 Markdown 整理为公众号推文，在本地
 | 用户要做什么 | 先读什么、完成什么 |
 | --- | --- |
 | 安装、打开、升级、恢复工作台 | [安装与恢复](references/install.md)：Skill + 工作台就绪 + 简短上手回执；只下载文件不报就绪，已有安装不自动升级。 |
+| 升级后找不到文章、查总体或备份占用、清理重复备份 | [离线核对备份](references/cli-contract.md#离线核对备份)：用已有启动器只读查询，不走下方工作台准备流程。清理须就本次清单取得确认，恢复另行授权。 |
+| 查找或清理导入后中断的稿件 | [核对未完成稿](references/cli-contract.md#核对未完成稿)：在对应的本机工作台先查询，按标题和时间确认所选稿件。备份清理授权不通用。 |
 | 写新文章或整理原稿 | [文章协议与任务流程](references/article-protocol.md)：事实锁定的 Markdown → 预检 → 宿主 Brief → 核心校验 → 成稿后进入工作台；未通过则在原任务修订。 |
 | 补传或替换稿件中的原图 | [原图交接](references/cli-contract.md#原图交接)：核对原任务和图位，只传用户提供的原图，不重新排版、不调用生图。 |
 | 按组件图创作或按描述探索新主题 | [主题创作流程](references/theme-design-review.md)：具体视觉参考与联想 → 正文构图 → 全篇扩展 → 校验、看图与重点修订。 |

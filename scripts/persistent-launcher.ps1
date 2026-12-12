@@ -26,6 +26,28 @@ function Write-LauncherFailure([string]$Code, [string]$Message, [hashtable]$Deta
     exit 2
 }
 
+function Test-BackupInspection([string[]]$Arguments) {
+    # Allow only the offline inventory: never extend this to all "data" commands.
+    if ($Arguments.Count -lt 2 -or $Arguments[0] -cne 'data' -or $Arguments[1] -cne 'backups') {
+        return $false
+    }
+    $Json = $false
+    $Locate = $false
+    for ($i = 2; $i -lt $Arguments.Count; $i++) {
+        if ($Arguments[$i] -ceq '--json' -and -not $Json) {
+            $Json = $true
+        } elseif ($Arguments[$i] -ceq '--locate' -and -not $Locate) {
+            $Locate = $true
+            $i++
+            # The CLI checks the exact ID against the registered backup locations.
+            if ($i -ge $Arguments.Count -or $Arguments[$i] -cnotmatch '\A[a-zA-Z0-9][a-zA-Z0-9_-]*\z') { return $false }
+        } else {
+            return $false
+        }
+    }
+    return $true
+}
+
 if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
     Write-LauncherFailure "install_manifest_missing" "Persistent install metadata was not found." @{
         manifest = $ManifestPath
@@ -64,7 +86,12 @@ try {
     $ConfigFile = Resolve-WvdStoredPath ([string]$Manifest.config_file) $RecordedRoot $ActualRoot
     $InstallRoot = $ActualRoot
     if ($Manifest.user_data_home) {
-        $Profile = Read-WvdUserProfile ([string]$Manifest.user_data_home)
+        $ProfileOptions = @{}
+        # An older version's helper may not support offline backup inspection.
+        if ((Test-BackupInspection $CliArgs) -and (Get-Command Read-WvdUserProfile -CommandType Function).Parameters.ContainsKey('ForBackupInspection')) {
+            $ProfileOptions.ForBackupInspection = $true
+        }
+        $Profile = Read-WvdUserProfile ([string]$Manifest.user_data_home) @ProfileOptions
         if (-not $Profile) { throw 'The shared history registry is missing. No empty database was created.' }
         if ($Manifest.user_profile_id -and $Manifest.user_profile_id -ne $Profile.profile_id) { throw 'Shared history identity changed. No empty replacement was opened.' }
         $ActiveRoot = [string]$Profile.active_install_root

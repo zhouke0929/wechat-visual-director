@@ -5,6 +5,7 @@ import { MediaCandidate, MediaDialog } from "@/components/media-review";
 import { HostImageEntry } from "@/components/host-image-entry";
 
 import { absoluteApiUrl } from "@/lib/api";
+import { imageReason } from "@/lib/image-reason";
 import { ResilientImage } from "@/components/resilient-image";
 import type {
   ImageCandidate,
@@ -62,11 +63,6 @@ function candidateLabel(candidate: ImageCandidate) {
   if (candidate.provider === "host_agent") return "Agent 配图";
   if (candidate.provider === "deterministic_fallback") return "主题配图";
   return candidate.provider === "mock" ? "本地 Mock" : "AI 生成";
-}
-
-// The brief compiler prefixes its description with an internal necessity value.
-function imageReason(slot: ImageSlotReview) {
-  return slot.reason.replace(/^optional：/, "可选配图：").replace(/^recommended：/, "建议配图：");
 }
 
 function targetKey(target: ReviewTarget): string {
@@ -235,7 +231,7 @@ export function ImageReviewPanel({
                     )}
                     <details className="image-slot-intent">
                       <summary>查看配图意图</summary>
-                      <p>{imageReason(slot)}</p>
+                      <p>{imageReason(slot.reason)}</p>
                       <small>
                         图片目标：{roleLabels[slot.visual_intent.visual_role]} · {layoutLabels[slot.visual_intent.layout_family]}
                       </small>
@@ -432,7 +428,7 @@ export function ImageReviewPanel({
             <aside className="image-review-inspector">
               <span>EDITOR CHECK</span>
               <h4>{activeTarget.slot.purpose === "structured_infographic" ? "核对信息图" : "查看画面"}</h4>
-              <p>{imageReason(activeTarget.slot)}</p>
+              <p>{imageReason(activeTarget.slot.reason)}</p>
 
               {staleInfographic ? (
                 <p role="status">这张信息图依据的正文已修改，请重新生成或上传替换。</p>

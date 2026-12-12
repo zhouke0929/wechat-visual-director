@@ -86,6 +86,69 @@ export async function getSoftwareUpdate(): Promise<SoftwareUpdate> {
   return parseResponse<SoftwareUpdate>(response);
 }
 
+export type BackupPreview = {
+  items: { status: "verified" | "unavailable" | "incomplete" }[];
+  article_bytes: number | null;
+  total_bytes: number | null;
+  verified_count: number;
+  duplicate_count: number;
+  reclaimable_bytes: number;
+  cleanup_token: string | null;
+  partial: boolean;
+};
+
+type BackupCleanup = {
+  status: "complete" | "partial";
+  removed_count: number;
+  removed_bytes: number;
+  remaining_count: number;
+  message: string;
+};
+
+export type UnfinishedPreview = {
+  total_count: number;
+  total_bytes: number | null;
+  protected_count: number;
+  items: { task_id: string; title: string; updated_at: string; size_bytes: number }[];
+  cleanup_token: string | null;
+};
+
+type UnfinishedCleanup = {
+  status: "completed" | "partial";
+  removed_count: number;
+  pending_asset_count: number;
+  message: string;
+};
+
+type CleanupTarget = "backups" | "unfinished";
+
+async function previewStorage<T>(target: CleanupTarget): Promise<T> {
+  return parseResponse(await fetchWithTimeout(`${API_BASE}/settings/${target}/preview`, {
+    cache: "no-store",
+    headers: { "X-Settings-Intent": "local-operator" },
+  }, 120_000));
+}
+
+async function confirmCleanup<T>(target: CleanupTarget, payload: { preview_token: string; task_ids?: string[] }):
+    Promise<T | { status: "conflict"; message: string }> {
+  const response = await fetchWithTimeout(`${API_BASE}/settings/${target}/cleanup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Settings-Intent": "local-operator" },
+    body: JSON.stringify({ ...payload, confirm: true }),
+  }, 120_000);
+  if (response.status === 409) {
+    const payload = await response.json();
+    return { status: "conflict", message: payload.error.message };
+  }
+  return parseResponse<T>(response);
+}
+
+export const previewBackups = () => previewStorage<BackupPreview>("backups");
+export const previewUnfinished = () => previewStorage<UnfinishedPreview>("unfinished");
+export const cleanupBackups = (token: string) => confirmCleanup<BackupCleanup>("backups", { preview_token: token });
+export const cleanupUnfinished = (token: string, ids: string[]) =>
+  confirmCleanup<UnfinishedCleanup>("unfinished", { preview_token: token, task_ids: ids });
+
 export async function ignoreSoftwareUpdate(version: string): Promise<SoftwareUpdate> {
   const response = await fetchWithTimeout(`${API_BASE}/settings/software-update/ignore`, {
     method: "POST",

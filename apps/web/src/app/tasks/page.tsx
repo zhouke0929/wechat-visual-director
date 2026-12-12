@@ -281,7 +281,7 @@ export default function RecentTasksPage() {
             <p className="eyebrow">LOCAL DATA / CLEANUP</p>
             <h2 id="delete-task-title">删除 {selectedTaskIds.size} 个历史任务？</h2>
             <p>
-              将清理这些任务的本地正文、预览、生成图片和冻结交付资产。曾完成最终冻结的任务仍会保留不含正文和图片的轻量视觉记录，用于最近 5 篇主题避重。公众号后台已有草稿和已发布文章不会受影响。
+              将清理这些任务的本地正文、预览、生成图片和定稿文件。已定稿的任务仅保留不含正文和图片的风格记录，避免最近 5 篇重复使用同一主题。已有数据备份、公众号草稿和已发布文章不受影响。
             </p>
             <ul>
               {tasks.filter((task) => selectedTaskIds.has(task.id)).slice(0, 3).map((task) => <li key={task.id}>{task.title}</li>)}

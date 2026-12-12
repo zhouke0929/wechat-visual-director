@@ -17,12 +17,12 @@ from pathlib import Path
 from typing import Any, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
 
 from .version import TASK_WORKFLOW_CONTRACT_VERSION, application_version, runtime_identity
 from .image_provider import IMAGE_PROVIDER_SETTINGS_SCHEMA_VERSION
 from .onboarding import DEFAULT_PUBLIC_IP_ENDPOINTS, PublicIpProbe
-from .data_recovery import DataRecoveryError, recover_dataset, scan_datasets
+from .data_recovery import DATASET_DATABASE, DataRecoveryError, recover_dataset, scan_datasets
 
 
 DEFAULT_API_BASE = "http://127.0.0.1:8000/api/v1"
@@ -204,6 +204,105 @@ def _data_scan(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _local_data_identity() -> dict[str, Any]:
+    # _installation_summary creates runtime/logs. Inspect offline, even when
+    # the active database or the workbench service is missing.
+    data_root = os.environ.get("VISUAL_DIRECTOR_DATA_ROOT")
+    database = os.environ.get("VISUAL_DIRECTOR_DB")
+    try:
+        root = Path(data_root).expanduser().resolve() if data_root else None
+        identity = runtime_identity(database_path=database or (root / DATASET_DATABASE if root else None))
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise CliError("backup_location_invalid", "无法确认本机数据位置，请检查工作台启动配置。", exit_code=2) from exc
+    if root and database != ":memory:" and root != Path(identity["data_root"]):
+        raise CliError("backup_data_root_conflict", "数据目录和数据库位置不一致，未操作本机数据。", exit_code=2)
+    return identity
+
+
+def _data_backups(args: argparse.Namespace) -> dict[str, Any]:
+    from .backup_catalog import locate_backup, preview_backups
+
+    identity = _local_data_identity()
+    if args.locate is None:
+        return {"ok": True, **preview_backups(identity)}
+    location = locate_backup(identity, args.locate)
+    if not location:
+        raise CliError("backup_unavailable", "备份不存在或未通过核验，请重新查询备份。")
+    return {"ok": True, "schema_version": "backup_location_result.v0.1", **location}
+
+
+def _cleanup_backups(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    from .backup_cleanup import BackupCleanupError, cleanup_backups
+
+    if not args.yes or len(args.preview_token) != 1 or not re.fullmatch("[a-f0-9]{64}", args.preview_token[0]):
+        raise CliError("backup_cleanup_confirmation_required", "请先预览备份，并明确确认本次清理清单。", exit_code=2)
+    try:
+        result = cleanup_backups(_local_data_identity(), preview_token=args.preview_token[0], confirm=args.yes)
+    except BackupCleanupError as exc:
+        code = 2 if exc.code == "backup_cleanup_confirmation_required" else 5
+        raise CliError(exc.code, exc.message, exit_code=code) from exc
+    if result["status"] == "complete":
+        return {"ok": True, **result}, 0
+    error = {"code": "backup_cleanup_partial", "message": result["message"], "retryable": False}
+    return {"ok": False, **result, "error": error}, 5
+
+
+def _unfinished_service() -> tuple[str, dict[str, str]]:
+    # No implicit startup, --api-base override or fallback to a different profile.
+    base = os.environ.get("VISUAL_DIRECTOR_API_BASE", DEFAULT_API_BASE).removesuffix("/")
+    local = re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?/api/v1", base)
+    if not local or not 1 <= int(local.group(1) or 80) <= 65535:
+        raise CliError("local_settings_required", "未完成稿只能在本机工作台操作，请检查启动配置。", exit_code=2)
+    expected = _local_data_identity()
+    try:
+        health = _request_json("GET", f"{_api_origin(base)}/health", timeout=5, local_only=True)
+    except (CliError, HTTPException, OSError) as exc:
+        raise CliError("service_unavailable", "请先启动对应的本机工作台，再查询未完成稿。", exit_code=3) from exc
+    identity = health.get("runtime_identity")
+    if (health.get("application") != WORKBENCH_ID or health.get("application_version") != application_version()
+            or not isinstance(identity, dict) or identity.get("schema_version") != expected["schema_version"]
+            or identity.get("fingerprint") != expected["fingerprint"]):
+        raise CliError("core_runtime_mismatch", "本机工作台版本或数据位置不符，请核对后重新查询。", exit_code=3)
+    return f"{base}/settings/unfinished", {
+        "X-Settings-Intent": "local-operator", "X-Settings-Runtime": expected["fingerprint"],
+    }
+
+
+def _data_unfinished(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    cleanup = args.data_command == "cleanup-unfinished"
+    if cleanup:
+        from .unfinished_cleanup import UnfinishedCleanupError, validate_confirmation
+
+        token = args.preview_token[0] if len(args.preview_token) == 1 else ""
+        try:
+            validate_confirmation(token, args.task_id, args.yes)
+        except UnfinishedCleanupError as exc:
+            raise CliError(exc.code, exc.message, exit_code=2) from exc
+    base, headers = _unfinished_service()
+    try:
+        if not cleanup:
+            preview = _request_json("GET", f"{base}/preview", headers=headers, timeout=120, local_only=True)
+            return {"ok": True, **preview}, 0
+        body = {"preview_token": token, "task_ids": args.task_id, "confirm": True}
+        result = _request_json(
+            "POST", f"{base}/cleanup", body=json.dumps(body).encode(), timeout=120, local_only=True,
+            headers={**headers, "Content-Type": "application/json"},
+        )
+    except (CliError, HTTPException, OSError) as exc:
+        if (isinstance(exc, CliError) and exc.exit_code == 5 and not exc.retryable
+                and not exc.code.startswith("http_")):
+            raise
+        # The write may have succeeded; never replay a request after losing its receipt.
+        message = "未能确认清理结果，请重新查询未完成稿，不要重复执行清理。" if cleanup else "未能查询未完成稿。"
+        raise CliError("unfinished_result_unknown", message, exit_code=3, retryable=not cleanup) from exc
+    if result.get("status") == "completed" and result.get("removed_count") == len(args.task_id):
+        return {**result, "ok": True}, 0
+    if result.get("status") == "partial" and result.get("message"):
+        error = {"code": "unfinished_cleanup_partial", "message": result["message"], "retryable": False}
+        return {**result, "ok": False, "error": error}, 5
+    raise CliError("unfinished_result_unknown", "请重新查询未完成稿，不要重复执行清理。", exit_code=3)
+
+
 def _data_recover(args: argparse.Namespace) -> dict[str, Any]:
     installation = _installation_summary()
     if _probe_json(urljoin(f"{_api_origin(args.api_base)}/", "health"), timeout=1) is not None:
@@ -298,6 +397,11 @@ def _api_origin(api_base: str) -> str:
     return normalized[: -len(suffix)] if normalized.endswith(suffix) else normalized
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
 def _request_json(
     method: str,
     url: str,
@@ -305,10 +409,12 @@ def _request_json(
     body: bytes | None = None,
     headers: dict[str, str] | None = None,
     timeout: float = 10,
+    local_only: bool = False,
 ) -> dict[str, Any]:
     request = Request(url, data=body, method=method, headers=headers or {})
+    open_request = build_opener(ProxyHandler({}), _NoRedirect()).open if local_only else urlopen
     try:
-        with urlopen(request, timeout=timeout) as response:
+        with open_request(request, timeout=timeout) as response:
             raw = response.read()
     except HTTPError as exc:
         raw = exc.read()
@@ -317,6 +423,8 @@ def _request_json(
         except (UnicodeDecodeError, json.JSONDecodeError):
             payload = {}
         error = payload.get("error", {}) if isinstance(payload, dict) else {}
+        if not isinstance(error, dict):
+            error = {}
         code = str(error.get("code") or f"http_{exc.code}")
         exit_code = 4 if code == "preflight_blocked" else 5
         raise CliError(
@@ -1629,11 +1737,25 @@ def build_parser() -> argparse.ArgumentParser:
     public_ip = network_subparsers.add_parser("public-ip", help="显式查询当前公网出口 IP")
     public_ip.add_argument("--json", action="store_true", dest="json_output")
 
-    data = subparsers.add_parser("data", help="盘点和恢复本机历史任务数据")
+    data = subparsers.add_parser("data", help="盘点本机历史、清理未完成稿和重复备份或恢复数据")
     data_subparsers = data.add_subparsers(dest="data_command", required=True)
     data_scan = data_subparsers.add_parser("scan", help="只读扫描已知或显式指定的数据目录")
     data_scan.add_argument("--candidate", action="append", default=[], help="额外候选数据目录，可重复")
     data_scan.add_argument("--json", action="store_true", dest="json_output")
+    backups = data_subparsers.add_parser("backups", help="离线核验本机备份并预览重复副本，不删除或恢复数据")
+    backups.add_argument("--locate", metavar="BACKUP_ID", help="只核验指定备份，通过后返回其本地路径")
+    backups.add_argument("--json", action="store_true", dest="json_output")
+    cleanup = data_subparsers.add_parser("cleanup-backups", help="仅清理用户确认过的重复备份", allow_abbrev=False)
+    cleanup.add_argument("--preview-token", action="append", default=[], help="本次 data backups 预览中的 cleanup_token")
+    cleanup.add_argument("--yes", action="store_true", help="用户已确认清理本次预览中的重复备份")
+    cleanup.add_argument("--json", action="store_true", dest="json_output")
+    unfinished = data_subparsers.add_parser("unfinished", help="在已启动的本机工作台只读查询可清理的未完成稿")
+    unfinished.add_argument("--json", action="store_true", dest="json_output")
+    remove = data_subparsers.add_parser("cleanup-unfinished", help="仅清理用户确认过的未完成稿", allow_abbrev=False)
+    remove.add_argument("--preview-token", action="append", default=[], help="本次 data unfinished 的 cleanup_token")
+    remove.add_argument("--task-id", action="append", default=[], help="用户选中的稿件 ID，可重复指定，最多 100 篇")
+    remove.add_argument("--yes", action="store_true", help="用户已明确确认清理所选未完成稿")
+    remove.add_argument("--json", action="store_true", dest="json_output")
     data_recover = data_subparsers.add_parser("recover", help="备份目标后恢复一个完整历史数据集")
     _add_connection_args(data_recover)
     data_recover.add_argument("--from", required=True, dest="source", help="来源数据目录")
@@ -1805,6 +1927,12 @@ def run(argv: Sequence[str] | None = None) -> int:
             payload, exit_code = _network_public_ip()
         elif args.command == "data" and args.data_command == "scan":
             payload, exit_code = _data_scan(args), 0
+        elif args.command == "data" and args.data_command == "backups":
+            payload, exit_code = _data_backups(args), 0
+        elif args.command == "data" and args.data_command == "cleanup-backups":
+            payload, exit_code = _cleanup_backups(args)
+        elif args.command == "data" and args.data_command in {"unfinished", "cleanup-unfinished"}:
+            payload, exit_code = _data_unfinished(args)
         elif args.command == "data" and args.data_command == "recover":
             payload, exit_code = _data_recover(args), 0
         elif args.command == "image" and args.image_command == "context":

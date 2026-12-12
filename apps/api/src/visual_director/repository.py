@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import secrets
 import shutil
 import sqlite3
 import threading
@@ -12,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import asset_cleanup
+from . import asset_cleanup, unfinished_cleanup
 from .visual_dna import build_visual_signature
 from .theme_history import legacy_theme_stack
 from .content_editor import empty_content_edits
@@ -89,6 +90,7 @@ class Repository:
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys = ON")
         self.lock = threading.RLock()
+        self._unfinished_preview_key = secrets.token_bytes(32)
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -115,6 +117,10 @@ class Repository:
               content_edits_json TEXT NOT NULL DEFAULT '{"schema_version":"content_edits.v0.1","revision":0,"blocks":{}}',
               created_at TEXT NOT NULL,
               updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS unfinished_activity (
+              task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+              last_active_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS artifacts (
               id TEXT PRIMARY KEY,
@@ -523,7 +529,7 @@ class Repository:
                     resource_type, resource_id = existing
                     if resource_type != "article_task":
                         raise VersionConflictError("Idempotency-Key points to another resource type")
-                    return self.get_task(resource_id), True
+                    return self.resume_import(resource_id), True
             self.connection.execute(
                 """INSERT INTO tasks (
                     id, account_id, title, article_type, status, history_window,
@@ -608,6 +614,27 @@ class Repository:
             self.connection.execute("BEGIN IMMEDIATE")
             return asset_cleanup.retry(self.connection, self.image_asset_dir, self.publication_asset_dir)
 
+    def resume_import(self, task_id: str) -> dict[str, Any]:
+        """Protect host work between reading context and submitting a plan, including across restarts."""
+        with self.lock, self.connection:
+            task = self.get_task(task_id)
+            if not task["review_path"]:
+                # Not an article edit: do not change its version, source binding or sort order.
+                self.connection.execute(
+                    f"""INSERT OR REPLACE INTO unfinished_activity
+                    SELECT id, ? FROM tasks WHERE id = ? AND NOT {_HAS_PLAN}""", (utc_now(), task_id),
+                )
+                task = self.get_task(task_id)
+            return task
+
+    def preview_unfinished(self) -> dict[str, Any]:
+        with self.lock, self.connection:
+            self.connection.execute("BEGIN")
+            return unfinished_cleanup.preview(self, self._unfinished_preview_key)
+
+    def cleanup_unfinished(self, *, preview_token: str, task_ids: list[str], confirm: bool) -> dict[str, Any]:
+        return unfinished_cleanup.cleanup(self, self._unfinished_preview_key, preview_token, task_ids, confirm)
+
     def delete_tasks(self, task_ids: list[str]) -> dict[str, Any]:
         """Delete local task records and their generated assets as one database operation."""
         normalized_ids = list(dict.fromkeys(task_id.strip() for task_id in task_ids if task_id.strip()))
@@ -618,9 +645,11 @@ class Repository:
         with self.lock, self.connection:
             self.connection.execute("BEGIN IMMEDIATE")
             existing_rows = self.connection.execute(
-                f"SELECT id FROM tasks WHERE id IN ({placeholders})",
+                f"SELECT id, {_HAS_PLAN} AS has_plan FROM tasks WHERE id IN ({placeholders})",
                 normalized_ids,
             ).fetchall()
+            if any(not row["has_plan"] for row in existing_rows):
+                raise VersionConflictError("所选任务包含未完成稿，请在本地数据管理中核对后清理。")
             existing_ids = [str(row["id"]) for row in existing_rows]
             existing_set = set(existing_ids)
             missing_ids = [task_id for task_id in normalized_ids if task_id not in existing_set]
@@ -794,11 +823,13 @@ class Repository:
             }
         )
         refresh_preflight_permissions(report)
-        with self.lock:
-            self.connection.execute(
-                "UPDATE tasks SET input_summary_json = ?, version = version + 1, updated_at = ? WHERE id = ?",
-                (json.dumps(input_summary, ensure_ascii=False), now, task_id),
+        with self.lock, self.connection:
+            result = self.connection.execute(
+                "UPDATE tasks SET input_summary_json = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?",
+                (json.dumps(input_summary, ensure_ascii=False), now, task_id, expected_version),
             )
+            if result.rowcount != 1:
+                raise VersionConflictError("任务已被更新，请刷新后重试")
             self._record_event_locked(
                 task_id,
                 "preflight_acknowledged",
@@ -812,8 +843,7 @@ class Repository:
                 },
                 now,
             )
-            self.connection.commit()
-        return self.get_task(task_id)
+            return self.get_task(task_id)
 
     def ensure_preflight_report(self, task_id: str, report_builder: Any) -> dict[str, Any]:
         """Backfill only a missing report; keep existing review decisions intact."""
@@ -1172,6 +1202,7 @@ class Repository:
                 progress_json = ?, updated_at = ? WHERE id = ?""",
                 (plan_id, json.dumps(progress, ensure_ascii=False), now, task_id),
             )
+            self.connection.execute("DELETE FROM unfinished_activity WHERE task_id = ?", (task_id,))
             self._record_event_locked(
                 task_id, "plan_auto_selected", {"plan_id": plan_id, "reason": "single_recommendation"}, now,
             )

@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -155,6 +156,124 @@ def test_launcher_refuses_pinned_location_change_before_start(tmp_path):
     process, result = run_ps(tmp_path, f"& {lit(actual / 'visual-director.ps1')} serve --json\nexit $LASTEXITCODE")
     assert process.returncode == 2
     assert result["error"]["code"] == "install_location_changed"
+
+
+def registered_launcher(tmp_path):
+    actual, _ = launcher_fixture(tmp_path)
+    home = tmp_path / "共享历史"
+    home.mkdir()
+    manifest_path = actual / "install.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.update(user_data_home=str(home), user_profile_id="local-test")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    profile = {"schema_version": "user_profile.v1", "profile_id": "local-test",
+               "active_install_root": str(actual), "data_root": str(home / "data"),
+               "config_file": str(home / "config/.env.local"), "runtime_root": str(home / "runtime")}
+    (home / "profile.json").write_text(json.dumps(profile), encoding="utf-8")
+    return actual / "visual-director.ps1", home
+
+
+def test_missing_registered_database_only_allows_offline_backup_queries(tmp_path):
+    launcher, home = registered_launcher(tmp_path)
+    key = "data--data-before-upgrade-" + "0" * 32
+    queries = ["data backups", "data backups --json", f"data backups --locate {key}",
+               f"data backups --locate {key} --json", f"data backups --json --locate {key}"]
+    blocked = ["serve --json", "doctor --json", "data scan --json", "data recover --from here --activate --yes",
+               "data cleanup-backups --preview-token " + "a" * 64 + " --yes --json",
+               "data backups --yes", "data backups --json --json", "data backups --locate",
+               "data backups --locate --json", "data backups --locate ../other", "data backups delete"]
+    # The version launcher is a stub that only emits its environment. Run all
+    # argument shapes through the real persistent launcher and profile helper.
+    lines = [f"(& {lit(launcher)} {command} | ConvertFrom-Json)" for command in queries + blocked]
+    process, results = run_ps(tmp_path, "@(\n" + "\n".join(lines) + "\n) | ConvertTo-Json -Depth 5\nexit 0")
+    assert process.returncode == 0, process.stderr
+    assert len(results) == len(queries) + len(blocked)
+    for result in results[:len(queries)]:
+        assert Path(result["data"]) == home / "data"
+    for result in results[len(queries):]:
+        assert result["error"]["code"] == "install_location_check_failed"
+        assert "database is missing" in result["error"]["message"]
+    assert list(home.iterdir()) == [home / "profile.json"]
+
+
+def _with_cli(launcher):
+    version_launcher = launcher.parent / "versions/test/scripts/visual-director.ps1"
+    # Exercise the real CLI without requiring a second packaged Python runtime.
+    version_launcher.write_text(
+        f"$env:PYTHONPATH = {lit(REPO / 'apps/api/src')}\n"
+        f"& {lit(sys.executable)} -B -m visual_director.cli @args\nexit $LASTEXITCODE\n",
+        encoding="utf-8-sig",
+    )
+
+
+def test_launcher_lists_and_locates_a_backup_without_starting_or_rebuilding_history(tmp_path):
+    from test_data_recovery import make_dataset
+
+    launcher, home = registered_launcher(tmp_path)
+    _with_cli(launcher)
+    backup = home / "backups" / ("data-before-upgrade-" + "a" * 32)
+    make_dataset(backup, ["private-article"])
+    process, preview = run_ps(tmp_path, f"& {lit(launcher)} data backups --json\nexit $LASTEXITCODE")
+    assert process.returncode == 0, process.stderr
+    assert preview["verified_count"] == 1 and "private-article" not in process.stdout
+    entry, = preview["items"]
+    assert "path" not in entry and entry["task_count"] == 1
+    process, location = run_ps(tmp_path, f"& {lit(launcher)} data backups --locate {entry['id']} --json\nexit $LASTEXITCODE")
+    assert process.returncode == 0, process.stderr
+    assert Path(location["path"]) == backup
+    assert not (home / "data").exists() and not (home / "runtime").exists()
+
+
+def test_launcher_cleans_only_confirmed_duplicates_in_registered_history(tmp_path):
+    from test_data_recovery import make_dataset
+
+    launcher, home = registered_launcher(tmp_path)
+    _with_cli(launcher)
+    make_dataset(home / "data", ["private-live"])
+    copies = [home / "backups" / ("data-before-upgrade-" + key * 32) for key in ("a", "b")]
+    make_dataset(copies[0], ["private-backup"])
+    shutil.copytree(*copies)
+    process, report = run_ps(tmp_path, f"& {lit(launcher)} data backups --json\nexit $LASTEXITCODE")
+    assert process.returncode == 0 and report["duplicate_count"] == 1
+    assert "private-" not in process.stdout
+    command = f"& {lit(launcher)} data cleanup-backups --preview-token {report['cleanup_token']} --yes --json"
+    process, receipt = run_ps(tmp_path, command + "\nexit $LASTEXITCODE")
+    assert process.returncode == 0 and receipt["removed_count"] == 1
+    assert sum(p.exists() for p in copies) == 1 and (home / "data/visual-director.db").is_file()
+    assert not (home / "runtime").exists() and "private-" not in process.stdout
+
+
+@pytest.mark.parametrize("damage", ["profile_id", "data_root", "db_is_directory"])
+def test_backup_inspection_does_not_relax_registration_checks(tmp_path, damage):
+    launcher, home = registered_launcher(tmp_path)
+    profile_path = home / "profile.json"
+    if damage == "db_is_directory":
+        (home / "data/visual-director.db").mkdir(parents=True)
+    else:
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        profile[damage] = str(tmp_path / "unrelated")
+        profile_path.write_text(json.dumps(profile), encoding="utf-8")
+    process, result = run_ps(tmp_path, f"& {lit(launcher)} data backups --json\nexit $LASTEXITCODE")
+    assert process.returncode == 2
+    assert result["error"]["code"] == "install_location_check_failed"
+    assert not (tmp_path / "unrelated").exists()
+
+
+def test_legacy_helper_retains_existing_missing_database_guard(tmp_path):
+    launcher, home = registered_launcher(tmp_path)
+    helper = launcher.parent / "versions/test/skills/wechat-visual-director/scripts/windows-install-paths.ps1"
+    # Simulate the original one-parameter helper paired with an updated launcher.
+    with helper.open("a", encoding="utf-8") as stream:
+        stream.write("\nfunction Read-WvdUserProfile([string]$HomeDirectory) {\n"
+                     "  if ($args.Count) { throw 'Unsupported argument' }\n"
+                     "  if (-not (Test-Path (Join-Path $HomeDirectory 'data/visual-director.db'))) { throw 'Missing legacy database' }\n"
+                     "  Get-Content -LiteralPath (Join-Path $HomeDirectory 'profile.json') -Raw | ConvertFrom-Json\n}\n")
+    process, result = run_ps(tmp_path, f"& {lit(launcher)} data backups --json\nexit $LASTEXITCODE")
+    assert process.returncode == 2 and result["error"]["message"] == "Missing legacy database"
+    (home / "data").mkdir()
+    (home / "data/visual-director.db").touch()
+    process, result = run_ps(tmp_path, f"& {lit(launcher)} doctor --json\nexit $LASTEXITCODE")
+    assert process.returncode == 0 and Path(result["data"]) == home / "data"
 
 
 def test_old_launcher_needs_upgrade_if_its_recorded_root_points_elsewhere(tmp_path):

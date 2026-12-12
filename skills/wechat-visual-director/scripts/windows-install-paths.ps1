@@ -188,7 +188,7 @@ function Assert-WvdDataHomeSeparation([string]$HomeDirectory, [string]$ProgramRo
     }
 }
 
-function Read-WvdUserProfile([string]$HomeDirectory) {
+function Read-WvdUserProfile([string]$HomeDirectory, [switch]$ForBackupInspection) {
     $File = Join-Path $HomeDirectory 'profile.json'
     if (-not (Test-Path -LiteralPath $File -PathType Leaf)) { return $null }
     try {
@@ -199,7 +199,9 @@ function Read-WvdUserProfile([string]$HomeDirectory) {
             $Expected = Get-WvdPhysicalPath (Join-Path $HomeDirectory $Pair[1])
             if (-not $Expected.Equals((Get-WvdPhysicalPath $Profile.$Name), [StringComparison]::OrdinalIgnoreCase)) { throw 'The shared history path does not match its registry.' }
         }
-        if (-not (Test-Path -LiteralPath (Join-Path $Profile.data_root 'visual-director.db') -PathType Leaf)) {
+        $Database = Join-Path $Profile.data_root 'visual-director.db'
+        if (-not (Test-Path -LiteralPath $Database -PathType Leaf) -and
+            (-not $ForBackupInspection -or (Test-Path -LiteralPath $Database))) {
             throw 'The registered history database is missing. No empty database was created.'
         }
         return $Profile

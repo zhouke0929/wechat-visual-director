@@ -274,7 +274,13 @@ def _asset_checks(root: Path, db: sqlite3.Connection, tables: set[str]) -> list[
     return issues
 
 
-def inspect_dataset(root: Path, *, _verifying_switch: bool = False) -> DatasetInventory:
+def _read_uri(database: Path, immutable: bool) -> str:
+    # Only a detached, checked backup can ignore SQLite journals and locks.
+    # Ordinary inspection must still see committed changes in a live WAL.
+    return database.as_uri() + ("?mode=ro&immutable=1" if immutable else "?mode=ro")
+
+
+def inspect_dataset(root: Path, *, _verifying_switch: bool = False, _immutable: bool = False) -> DatasetInventory:
     root = root.expanduser().resolve()
     database = root / DATASET_DATABASE
     pending = not _verifying_switch and (root / _PENDING).exists()
@@ -304,7 +310,7 @@ def inspect_dataset(root: Path, *, _verifying_switch: bool = False) -> DatasetIn
     digest = None
     try:
         size, digest = database.stat().st_size, _sha256(database)
-        uri = database.as_uri() + "?mode=ro"
+        uri = _read_uri(database, _immutable)
         with closing(sqlite3.connect(uri, uri=True)) as db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
@@ -445,7 +451,7 @@ def _copy_dataset(source: Path, destination: Path) -> None:
             target_dir.mkdir(parents=True, exist_ok=True)
 
 
-def _fingerprint(root: Path) -> dict[str, str]:
+def _fingerprint(root: Path, *, _immutable: bool = False) -> dict[str, str]:
     """Compare content, not SQLite header bytes (backup changes the change counter)."""
     files = {}
     for entry in _ENTRIES:
@@ -456,7 +462,7 @@ def _fingerprint(root: Path) -> dict[str, str]:
         if entry == DATASET_DATABASE:
             if path.is_file():
                 digest = hashlib.sha256()
-                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+                with closing(sqlite3.connect(_read_uri(path, _immutable), uri=True, timeout=0)) as db:
                     db.execute("BEGIN")
                     for line in db.iterdump():
                         digest.update(line.encode("utf-8") + b"\n")

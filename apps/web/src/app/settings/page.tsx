@@ -6,6 +6,7 @@ import { CheckIcon } from "@/components/icons";
 import { WorkspacePageIntro } from "@/components/workspace-page";
 import { WorkbenchHeader } from "@/components/workbench-header";
 import { SoftwareUpdateNotice } from "@/components/software-update";
+import { LocalDataPanel } from "./local-data-panel";
 import {
   getCapabilitySettings,
   getImageProviderSettings,
@@ -50,7 +51,7 @@ const targetCards: Array<{
     index: "C",
     name: "完整交付",
     description: "连接微信公众号后，可把最终版本直接存入草稿箱。图片服务按需配置。",
-    output: "微信草稿 + 本地备份",
+    output: "微信草稿 + 本地定稿",
   },
 ];
 
@@ -560,6 +561,8 @@ export default function ImageProviderSettingsPage() {
             </div>
           </section>
           ) : null}
+
+          <LocalDataPanel />
 
           {capabilities.target_mode !== "typeset_only" ? (
           <section className={styles.guardrails}>

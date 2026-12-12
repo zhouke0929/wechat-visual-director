@@ -277,10 +277,21 @@ export default function TaskReviewPage() {
       .finally(() => setLoading(false));
   }, [load]);
 
-  const deskBusy = Boolean(selecting || switchingTheme || restoring || sourceImageBusy
-    || imageBusy.length || coverBusy || publicationBusy);
+  const articleBusy = Boolean(selecting || switchingTheme || restoring || sourceImageBusy || publicationBusy);
+  const imagesBusy = imageBusy.length > 0;
+  const deskBusy = articleBusy || imagesBusy || Boolean(coverBusy);
   useLayoutEffect(() => {
-    if (deskBusy) setReturnNotice(null);
+    // Reviewing one type of media does not acknowledge the other.
+    if (articleBusy) setReturnNotice(null);
+    else if (imagesBusy || coverBusy) {
+      setReturnNotice(current => {
+        if (!imagesBusy && current?.imageId) return { imageId: current.imageId };
+        if (!coverBusy && current?.coverId) return { coverId: current.coverId };
+        return null;
+      });
+    }
+  }, [articleBusy, imagesBusy, coverBusy]);
+  useLayoutEffect(() => {
     // Invalidate in-flight reads on navigation, local actions and newer snapshots.
     return () => { returnRequest.current++; };
   }, [taskId, deskBusy, detail, imageReview, coverReview, contentEditor]);
@@ -345,7 +356,11 @@ export default function TaskReviewPage() {
       setPlanList(proof[0]);
       showEditor(proof[1]);
     }
-    setReturnNotice({ imageId, coverId });
+    // Separate returns can deliver the two candidates in either order.
+    setReturnNotice(current => ({
+      imageId: imageId ?? images.items.flatMap(slot => slot.state.candidates).find(c => c.id === current?.imageId)?.id,
+      coverId: coverId ?? cover.candidates.find(c => c.id === current?.coverId)?.id,
+    }));
   });
 
   useEffect(() => {

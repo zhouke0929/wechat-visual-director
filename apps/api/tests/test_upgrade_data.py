@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 
 from visual_director.data_recovery import DataRecoveryError, _read_history_candidates
+from visual_director.backup_catalog import list_backups
+from visual_director.version import runtime_identity
 from visual_director.upgrade_data import backup_upgrade_data, capture_upgrade_data, dataset_snapshot, verify_upgrade_data
 from test_data_recovery import make_dataset
 
@@ -228,6 +230,32 @@ def test_first_install_does_not_create_an_empty_backup(tmp_path: Path) -> None:
     install = tmp_path / "installed"
     assert "backup_root" not in backup_upgrade_data(capture_upgrade_data(install))
     assert not (install / "backups").exists()
+
+
+@pytest.mark.parametrize("same_history", [True, False])
+def test_backup_label_is_bound_to_the_previous_installation_and_data(tmp_path, monkeypatch, same_history):
+    monkeypatch.delenv("VISUAL_DIRECTOR_INSTALL_ROOT", raising=False)
+    install = tmp_path / "program"
+    install.mkdir()
+    source = tmp_path / "shared" / "data"
+    make_dataset(source, ["private-article"])
+    manifest = install / "install.json"
+    manifest.write_text(json.dumps({
+        "data_root": str(source if same_history else install / "data"),
+        "current_version": "1.2.1", "private": "do-not-copy",
+    }), encoding="utf-8-sig")
+    saved = backup_upgrade_data(capture_upgrade_data(install, target_data_root=source))
+    note = Path(saved["backup_root"]) / "backup-info.json"
+    metadata = json.loads(note.read_text(encoding="utf-8"))
+    assert set(metadata) == {"created_at", "source_version"}
+    manifest.write_text('{"current_version":"9.9.9"}', encoding="utf-8")
+    identity = runtime_identity(database_path=source / "visual-director.db")
+    item, = list_backups(identity)["items"]
+    assert item["time_kind"] == "created"
+    assert item["source_version"] == ("1.2.1" if same_history else None)
+    note.write_text("broken", encoding="utf-8")
+    item, = list_backups(identity)["items"]
+    assert item["time_kind"] == "modified" and item["source_version"] is None
 
 
 def test_unhealthy_or_missing_original_database_blocks(tmp_path: Path) -> None:
