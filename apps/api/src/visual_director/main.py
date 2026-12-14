@@ -24,7 +24,6 @@ from starlette.concurrency import run_in_threadpool
 
 from .component_catalog import (
     COMPONENT_CATALOG,
-    CORE_THEME_COMPONENTS,
     RENDERER_VERSION,
     VISUAL_SYSTEM_ORDER,
     allowed_variants,
@@ -71,6 +70,7 @@ from .image_provider import (
 )
 from .plan_envelope import structural_difference_count
 from .brief_compiler import (
+    EditorialBriefCompileError,
     apply_visual_system,
     compile_editorial_brief_recommended,
     structure_fingerprint,
@@ -104,6 +104,7 @@ from .image_intent import (
 from .plan_schema import rebind_component_lists, validate_plan_for_article
 from .renderer import render_preview
 from .image_occurrences import images_match_article
+from .image_selection import adopted_candidate, body_images, is_adopted, slot_decision
 from .markdown_images import contains_unbound_image
 from .delivery_markup import preserve_wechat_decorative_nodes
 from .theme_gallery import THEME_GALLERY_SCHEMA_VERSION, build_theme_gallery
@@ -118,8 +119,11 @@ from .theme_packs import (
     export_theme_pack,
     install_theme_pack_bytes,
     installed_theme_packs,
+    theme_pack_undo_token,
+    undo_theme_pack_replace,
     validate_theme_pack_delivery_bytes,
 )
+from .task_handoff import task_handoff
 from .theme_assets import referenced_theme_assets, theme_asset_metadata, theme_asset_path
 from .theme_delivery import compiled_decoration_assets
 from .publication import (
@@ -133,8 +137,8 @@ from .publication import (
     replace_asset_urls,
     strip_workbench_editor_attributes,
     sha256_text,
-    structure_hash,
 )
+from .publication_freeze import FreezeRequest, PublicationBlocked, freeze_publication
 from .settings import load_runtime_settings, read_env_file, update_env_file
 from .onboarding import (
     CAPABILITY_SETTINGS_SCHEMA_VERSION,
@@ -609,7 +613,7 @@ def _cleanup_failure(status: int, code: str, message: str) -> JSONResponse:
     return response
 
 
-async def _cleanup_confirmation(request: Request, *, unfinished: bool = False) -> dict:
+async def _confirmation_json(request: Request) -> dict:
     def unique_fields(fields: list[tuple[str, Any]]) -> dict:
         # Reject duplicate JSON keys, especially contradictory confirmations.
         result = dict(fields)
@@ -621,8 +625,15 @@ async def _cleanup_confirmation(request: Request, *, unfinished: bool = False) -
     if request.query_params or len(types) != 1 or types[0].partition(";")[0].strip().lower() != "application/json":
         raise ValueError
     payload = json.loads(await request.body(), object_pairs_hook=unique_fields)
+    if not isinstance(payload, dict):
+        raise ValueError
+    return payload
+
+
+async def _cleanup_confirmation(request: Request, *, unfinished: bool = False) -> dict:
+    payload = await _confirmation_json(request)
     keys = {"preview_token", "confirm", "task_ids"} if unfinished else {"preview_token", "confirm"}
-    if not isinstance(payload, dict) or payload.keys() != keys or payload["confirm"] is not True:
+    if payload.keys() != keys or payload["confirm"] is not True:
         raise ValueError
     token = payload["preview_token"]
     if not isinstance(token, str) or not re.fullmatch("[a-f0-9]{64}", token):
@@ -734,7 +745,6 @@ def create_app(
     configure_theme_packs(
         app.state.theme_pack_dir,
         reserved_ids=VISUAL_SYSTEM_ORDER,
-        core_components=CORE_THEME_COMPONENTS,
     )
     manifest_setting = blind_review_manifest_path or os.environ.get("VISUAL_DIRECTOR_BLIND_REVIEW_MANIFEST")
     blind_manifest = Path(manifest_setting) if manifest_setting else None
@@ -910,8 +920,8 @@ def create_app(
 
     def publication_readiness(
         task_id: str, *, body_only: bool = False,
-        freeze: FreezePublicationRequest | None = None,
-        expected_body_hash: str | None = None,
+        freeze: FreezeRequest | None = None,
+        copy_proof: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         task = ensure_preflight_report(task_id)
         if not body_only and task.get("selected_plan_id"):
@@ -919,12 +929,9 @@ def create_app(
             repository.ensure_image_slot_states(task_id, selected["id"], selected.get("image_slots", []))
         snapshot = repository.delivery_snapshot(task_id)
         task = snapshot.task
-        if freeze and freeze.expected_delivery_guard and (
-            snapshot.guard != freeze.expected_delivery_guard.model_dump()
-            or task["publication_draft_metadata"] != freeze.metadata.model_dump()
-        ):
-            raise VersionConflictError("稿件或交付信息已在其他位置更新，请查看新版后再保存。")
-        if expected_body_hash and expected_body_hash != (snapshot.guard or {}).get("body_hash"):
+        if freeze:
+            freeze.check_preview(snapshot)
+        if copy_proof is not None and not snapshot.matches_body(copy_proof):
             raise VersionConflictError("正文、主题或图片已在其他位置更新，请查看新版后再复制。")
         blockers: list[dict[str, Any]] = []
         checks = {
@@ -1095,9 +1102,10 @@ def create_app(
                 )
                 if slot.get("purpose") == "atmosphere":
                     unrenderable = scene_source_changed(slot, image_source_fingerprint(parsed, slot))
-                if unrenderable and state["decision"] not in {"accepted", "replaced", "skipped"}:
+                pending = not is_adopted(state) and slot_decision(state) != "skipped"
+                if unrenderable and pending:
                     omit_unusable_suggestions = True
-                if not body_only and not unrenderable and state["decision"] not in {"accepted", "replaced", "skipped"}:
+                if not body_only and not unrenderable and pending:
                     block(
                         "image_slot_pending",
                         "规划图片槽尚未做出采用、替换或跳过决定",
@@ -1105,11 +1113,8 @@ def create_app(
                         state["image_slot_id"],
                         "review_image_slot",
                     )
-                if state["decision"] in {"accepted", "replaced"}:
-                    selected = next(
-                        (candidate for candidate in state["candidates"] if candidate["id"] == state["selected_candidate_id"]),
-                        None,
-                    )
+                if is_adopted(state):
+                    selected = adopted_candidate(state)
                     if selected is None:
                         block(
                             "selected_asset_missing",
@@ -1175,7 +1180,7 @@ def create_app(
         if not blockers and plan is not None:
             adopted_slots = {
                 str(state["image_slot_id"]) for state in selected_states
-                if state["decision"] in {"accepted", "replaced"}
+                if is_adopted(state)
             }
             document = materialize_document_images(
                 repository.get_artifact(plan["preview_artifact_id"]), selected_states, replacements,
@@ -1254,9 +1259,9 @@ def create_app(
                     block_id=block_id,
                 )
             for state in selected_states:
-                if state["decision"] not in {"accepted", "replaced"}:
+                selected = adopted_candidate(state)
+                if selected is None:
                     continue
-                selected = next(item for item in state["candidates"] if item["id"] == state["selected_candidate_id"])
                 path, content_type = repository.get_image_candidate_asset(selected["id"])
                 add_path_asset(
                     token=f'planned-{state["image_slot_id"]}',
@@ -2014,22 +2019,46 @@ def create_app(
         }
 
     @app.get("/api/v1/theme-gallery")
-    def theme_gallery(theme_id: str | None = None, summary: bool = False) -> dict[str, Any]:
+    def theme_gallery(request: Request, theme_id: str | None = None, summary: bool = False,
+                      x_local_intent: str | None = Header(default=None, alias="X-Local-Intent")) -> dict[str, Any]:
         return {
             "schema_version": THEME_GALLERY_SCHEMA_VERSION,
-            "themes": build_theme_gallery(theme_id=theme_id, summary=summary),
+            "themes": build_theme_gallery(theme_id=theme_id, summary=summary,
+                                          include_actions=summary and local_theme_operator(request, x_local_intent)),
         }
 
     @app.get("/api/v1/theme-card-specimens")
     def theme_card_specimens() -> dict[str, Any]:
         return {"specimens": build_theme_card_specimens()}
 
+    def local_theme_operator(request: Request, intent: str | None) -> bool:
+        return len(request.headers.getlist("x-local-intent")) == 1 and _local_settings_request(request, intent)
+
     @app.get("/api/v1/theme-packs")
-    def list_theme_packs() -> dict[str, Any]:
-        return {
-            "schema_version": THEME_PACK_SCHEMA_VERSION,
-            "items": installed_theme_packs(),
-        }
+    def list_theme_packs(
+        request: Request,
+        x_local_intent: str | None = Header(default=None, alias="X-Local-Intent"),
+    ) -> Any:
+        items = installed_theme_packs()
+        result = {"schema_version": THEME_PACK_SCHEMA_VERSION, "items": items}
+        if local_theme_operator(request, x_local_intent):
+            result["undo_tokens"] = {
+                item["id"]: token for item in items
+                if (token := theme_pack_undo_token(item["id"], expected_manifest=item))
+            }
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    def theme_pack_failure(exc: ThemePackError) -> JSONResponse:
+        details = {"field_errors": exc.field_errors, "delivery_report": exc.delivery_report}
+        status = 500 if exc.code == "theme_pack_install_failed" else 422
+        if exc.code in {"theme_pack_conflict", "theme_pack_changed"}:
+            status = 409
+            details["next_action"] = (
+                "confirm_theme_pack_conflict" if exc.code == "theme_pack_conflict" else "review_theme_pack_again"
+            )
+            if exc.conflict:
+                details["conflict"] = exc.conflict
+        return _error(status, exc.code, str(exc), details=details)
 
     @app.post("/api/v1/theme-packs/validate")
     async def validate_theme_pack(
@@ -2045,47 +2074,77 @@ def create_app(
         try:
             manifest, report = validate_theme_pack_delivery_bytes(content, theme_file.filename or "theme.json")
         except ThemePackError as exc:
-            return _error(
-                422,
-                exc.code,
-                str(exc),
-                details={"field_errors": exc.field_errors, "delivery_report": exc.delivery_report},
-            )
+            return theme_pack_failure(exc)
         return {"valid": True, "manifest": manifest, "delivery_report": report}
 
+    # New clients use /install: an older server would ignore confirmation fields
+    # at the original endpoint and overwrite the installed pack unconditionally.
+    @app.post("/api/v1/theme-packs/install")
     @app.post("/api/v1/theme-packs")
     async def install_theme_pack(
         request: Request,
         theme_file: UploadFile = File(...),
+        action: Literal["replace", "save_as"] | None = Form(None),
+        expected_conflict: str | None = Form(None),
         x_local_intent: str | None = Header(default=None, alias="X-Local-Intent"),
     ) -> Any:
-        if not _local_settings_request(request, x_local_intent):
+        if not local_theme_operator(request, x_local_intent):
             return _error(403, "local_operator_required", "主题扩展包只能安装到本机")
+        form = await request.form()
+        if (request.query_params or len(form) != len(form.multi_items())
+                or set(form) - {"theme_file", "action", "expected_conflict"}):
+            return _error(422, "theme_pack_invalid", "请只提交一份主题文件和一组明确的导入选择。")
         content = await theme_file.read(THEME_PACK_MAX_BYTES + 1)
         if len(content) > THEME_PACK_MAX_BYTES:
             return _error(413, "theme_pack_too_large", "主题扩展包不能超过 2 MB")
         try:
-            result = install_theme_pack_bytes(content, theme_file.filename or "theme.json", with_report=True)
-        except ThemePackError as exc:
-            return _error(
-                500 if exc.code == "theme_pack_install_failed" else 422,
-                exc.code,
-                str(exc),
-                details={"field_errors": exc.field_errors, "delivery_report": exc.delivery_report},
+            result = await run_in_threadpool(
+                install_theme_pack_bytes, content, theme_file.filename or "theme.json",
+                with_report=True, action=action, expected_conflict=expected_conflict,
             )
+        except ThemePackError as exc:
+            return theme_pack_failure(exc)
         return {"installed": True, **result}
+
+    @app.post("/api/v1/theme-packs/{theme_id}/undo-replace")
+    async def undo_theme_replace(
+        theme_id: str,
+        request: Request,
+        x_local_intent: str | None = Header(default=None, alias="X-Local-Intent"),
+    ) -> Any:
+        if not local_theme_operator(request, x_local_intent):
+            return _error(403, "local_operator_required", "主题替换只能由本机操作员撤销")
+        try:
+            payload = await _confirmation_json(request)
+            token = payload.get("expected_undo")
+            if payload.keys() != {"expected_undo"} or not isinstance(token, str) or not re.fullmatch("[a-f0-9]{64}", token):
+                raise ValueError
+        except (ValueError, RecursionError):
+            return _error(422, "theme_pack_invalid", "请确认要撤销的主题替换。")
+        try:
+            return await run_in_threadpool(undo_theme_pack_replace, theme_id, token)
+        except ThemePackError as exc:
+            return theme_pack_failure(exc)
 
     @app.delete("/api/v1/theme-packs/{theme_id}")
     def remove_theme_pack(
         theme_id: str,
         request: Request,
+        expected_revision: str | None = Query(None),
         x_local_intent: str | None = Header(default=None, alias="X-Local-Intent"),
     ) -> Any:
-        if not _local_settings_request(request, x_local_intent):
+        if not local_theme_operator(request, x_local_intent):
             return _error(403, "local_operator_required", "主题扩展包只能从本机删除")
+        # Only the original empty request may omit a revision. Never interpret
+        # an ambiguous or misplaced confirmation as a legacy delete.
+        if (set(request.query_params) - {"expected_revision"} or len(request.query_params.multi_items()) > 1
+                or request.headers.get("content-length", "0") != "0" or "transfer-encoding" in request.headers):
+            return _error(422, "theme_pack_invalid", "请重新查看并确认要删除的主题版本。")
         try:
-            deleted = delete_theme_pack(theme_id)
+            deleted = delete_theme_pack(theme_id, expected_revision=expected_revision)
         except ThemePackError as exc:
+            if exc.code == "theme_pack_changed":
+                return theme_pack_failure(exc)
             return _error(409, "theme_pack_protected", str(exc))
         if not deleted:
             return _error(404, "theme_pack_not_found", "主题扩展包不存在")
@@ -2340,41 +2399,26 @@ def create_app(
         return {
             "task": _public_task(task),
             "input_summary": task["input_summary"],
-            "review_path": task["review_path"],
+            **handoff_fields(task),
             "idempotency_replayed": idempotency_replayed,
         }
+
+    def handoff_fields(task: dict[str, Any]) -> dict[str, Any]:
+        report = task["input_summary"].get("preflight_report") or {}
+        handoff = task_handoff(task, reviewable=bool(task["review_path"]),
+                               planning_allowed=bool(report.get("planning_allowed")))
+        return {"review_path": task["review_path"], "available_actions": list(handoff.actions),
+                "next_action": handoff.next_action}
 
     def task_detail(task_id: str) -> dict[str, Any]:
         snapshot = repository.delivery_snapshot(task_id)
         task = snapshot.task
-        if not task["review_path"]:
-            may_submit = task["input_summary"]["preflight_report"]["planning_allowed"]
-            actions = (
-                ["submit_host_brief" if may_submit else "fix_source"]
-                if task["status"] in {"created", "analyzing", "failed"} else []
-            )
-        else:
-            editorial_actions = (
-                ["view_plans", "change_selection", "view_publication_readiness"]
-                if task["selected_plan_id"] else ["view_plans", "select_plan"]
-            )
-            actions = {
-                "publication_frozen": ["view_frozen_revision", "create_mock_draft", "continue_editing"],
-                "mock_draft_created": ["view_mock_draft", "continue_editing"],
-                "mock_draft_failed": ["retry_mock_draft", "continue_editing"],
-                "mock_draft_unknown": ["resolve_mock_unknown"],
-                "wechat_draft_syncing": ["view_draft_operation"],
-                "wechat_draft_created": ["view_wechat_draft", "continue_editing"],
-                "wechat_draft_failed": ["view_draft_error", "continue_editing"],
-                "wechat_draft_unknown": ["verify_wechat_backend"],
-            }.get(task["status"], editorial_actions)
         return {
             "task": _public_task(task),
             "delivery_guard": snapshot.guard,
             "progress": task["progress"],
             "input_summary": task["input_summary"],
-            "available_actions": actions,
-            "review_path": task["review_path"],
+            **handoff_fields(task),
             "last_error": task["last_error"],
         }
 
@@ -2469,7 +2513,7 @@ def create_app(
         saved = repository.save_content_edit_and_refresh_previews(
             task_id=task_id,
             expected_revision=payload.expected_revision,
-            expected_body_hash=payload.expected_delivery_guard.body_hash if payload.expected_delivery_guard else None,
+            expected_delivery_guard=payload.expected_delivery_guard.model_dump() if payload.expected_delivery_guard else None,
             title=title,
             block_id=block_id,
             content=normalized_content,
@@ -2514,107 +2558,20 @@ def create_app(
     ) -> Any:
         if operator_id not in {"operator", "product_owner"}:
             return _error(422, "invalid_operator", "请选择有效的操作身份")
-        request_value = {
-            "task_id": task_id,
-            "expected_task_version": payload.expected_task_version,
-            "expected_content_revision": payload.expected_content_revision,
-            "metadata": payload.metadata.model_dump(mode="json"),
-        }
-        if payload.expected_delivery_guard:
-            request_value["expected_delivery_guard"] = payload.expected_delivery_guard.model_dump()
-        request_hash = hash_json(request_value)
-        replay = repository.get_idempotent_resource(
-            scope="freeze",
-            idempotency_key=idempotency_key,
-            request_hash=request_hash,
-        )
-        if replay:
-            revision = repository.get_publication_revision(replay[1])
-            task = repository.get_task(task_id)
-            return {
-                "revision": _public_publication_revision(
-                    revision,
-                    suggested_draft_slot=repository.suggested_draft_slot(task_id),
-                ),
-                "task": _public_task(task),
-            }
-        readiness, prepared = publication_readiness(task_id, freeze=payload)
-        if not readiness["ready"] or prepared is None:
-            return _error(
-                409,
-                "publication_gate_blocked",
-                "当前工作版本尚未满足冻结条件",
-                details={"blockers": readiness["blockers"], "checks": readiness["checks"]},
-            )
-        task = prepared["task"]
-        if task["version"] != payload.expected_task_version:
-            raise VersionConflictError("任务已被更新，请刷新后重试")
-        if (
-            payload.expected_content_revision is not None
-            and int(task["content_edits"].get("revision") or 0) != payload.expected_content_revision
-        ):
-            raise VersionConflictError("正文仍有较新的自动保存结果，请刷新后再冻结")
-        revision_id = str(uuid.uuid4())
-        extension_by_type = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
-        stored_assets: list[dict[str, Any]] = []
-        manifest_items: list[dict[str, Any]] = []
-        for source in prepared["assets"]:
-            asset_id = str(uuid.uuid4())
-            extension = extension_by_type.get(source["content_type"], Path(source.get("path", "")).suffix.lower())
-            relative_filename = f"{asset_id}{extension}"
-            stored = {
-                **source,
-                "id": asset_id,
-                "relative_filename": relative_filename,
-            }
-            stored_assets.append(stored)
-            manifest_items.append(
-                {
-                    key: value
-                    for key, value in stored.items()
-                    if key not in {"content", "path", "source_url"}
-                }
-            )
-        metadata = {
-            "title": task["title"],
-            **payload.metadata.model_dump(mode="json"),
-        }
-        manifest = {"schema_version": "publication_asset_manifest.v0.1", "items": manifest_items}
-        revision_payload = {
-            "id": revision_id,
-            "plan_id": prepared["plan"]["id"],
-            "plan_revision": prepared["plan"]["revision"],
-            "normalized_hash": hash_json(
-                {
-                    "base_normalized_hash": task["normalized_hash"],
-                    "title": task["title"],
-                    "content_edits": task["content_edits"],
-                }
-            ),
-            "preflight_report_hash": hash_json(prepared["report"]),
-            "visual_plan": prepared["plan"],
-            "visual_plan_hash": hash_json(prepared["plan"]),
-            "frozen_html": prepared["frozen_html"],
-            "frozen_html_hash": sha256_text(prepared["frozen_html"]),
-            "structure_hash": structure_hash(prepared["frozen_html"]),
-            "metadata": metadata,
-            "metadata_hash": hash_json(metadata),
-            "asset_manifest": manifest,
-            "asset_manifest_hash": hash_json(manifest),
-            "compatibility_report": prepared["compatibility_report"],
-            "compatibility_report_hash": hash_json(prepared["compatibility_report"]),
-            "frozen_by": operator_id,
-        }
-        revision, updated_task = repository.create_publication_revision(
+        request = FreezeRequest(
             task_id=task_id,
             expected_task_version=payload.expected_task_version,
             expected_content_revision=payload.expected_content_revision,
-            idempotency_key=idempotency_key,
-            request_hash=request_hash,
-            revision=revision_payload,
-            assets=stored_assets,
-            expected_commit_key=prepared["snapshot"].commit_key,
+            metadata=payload.metadata.model_dump(mode="json"),
+            expected_delivery_guard=payload.expected_delivery_guard.model_dump() if payload.expected_delivery_guard else None,
         )
+        try:
+            revision, updated_task = freeze_publication(
+                repository, request, idempotency_key=idempotency_key,
+                operator_id=operator_id, prepare=publication_readiness,
+            )
+        except PublicationBlocked as exc:
+            return _error(409, "publication_gate_blocked", str(exc), details=exc.details)
         return {
             "revision": _public_publication_revision(
                 revision,
@@ -2665,19 +2622,10 @@ def create_app(
         if not _local_settings_request(request, x_local_intent):
             return _error(403, "local_intent_required", "请从本机工作台复制图文")
         try:
-            # Snapshot the selected plan, edited text and adopted images together.
-            # Preparing a clipboard payload does not create a revision or update history.
-            with repository.lock:
-                task = repository.get_task(task_id)
-                if (
-                    task.get("selected_plan_id") != plan_id
-                    or int(task["content_edits"].get("revision") or 0) != content_revision
-                    or repository.get_plan(task_id, plan_id)["revision"] != plan_revision
-                ):
-                    raise VersionConflictError("正文或主题已更新，尚未复制。请刷新工作台后再试")
-                readiness, prepared = publication_readiness(
-                    task_id, body_only=True, expected_body_hash=expected_body_hash,
-                )
+            # Compare the requested edition against the exact inputs used for rendering.
+            proof = {"task_id": task_id, "plan_id": plan_id, "plan_revision": plan_revision,
+                     "content_revision": content_revision, "body_hash": expected_body_hash}
+            readiness, prepared = publication_readiness(task_id, body_only=True, copy_proof=proof)
             if prepared is None:
                 blockers = readiness["blockers"]
                 if blockers:
@@ -2692,10 +2640,8 @@ def create_app(
                 lambda asset_id: f"asset://{asset_id}",
                 read_asset=lambda asset_id: (by_id[asset_id]["content"], by_id[asset_id]["content_type"]),
             )
-            guard = prepared["snapshot"].guard
-            if (not guard or guard["plan_id"] != plan_id or guard["plan_revision"] != plan_revision
-                    or guard["content_revision"] != content_revision
-                    or guard["body_hash"] != (repository.delivery_snapshot(task_id).guard or {}).get("body_hash")):
+            # Recheck after building the clipboard. Even legacy callers now have a body hash.
+            if not repository.delivery_snapshot(task_id).matches_body(prepared["snapshot"].guard):
                 raise VersionConflictError("正文、主题或图片已在其他位置更新，请查看新版后再复制。")
         except ClipboardPreparationError as exc:
             return _error(409, exc.code, str(exc))
@@ -3293,14 +3239,17 @@ def create_app(
         )
         # A renderer upgrade must not replace the saved theme configuration,
         # component choices, or image art direction with today's catalog defaults.
-        revised = copy.deepcopy(current) if payload.refresh_current else apply_visual_system(
-            current,
-            payload.visual_system,
-            previous_visual_system=current.get("visual_system_metadata", {}).get("previous_visual_system"),
-            recommended_visual_system=current.get("visual_system_metadata", {}).get("recommended_visual_system"),
-            history_window=task["history_window"],
-            recent_summaries=recent_summaries,
-        )
+        try:
+            revised = copy.deepcopy(current) if payload.refresh_current else apply_visual_system(
+                current,
+                payload.visual_system,
+                previous_visual_system=current.get("visual_system_metadata", {}).get("previous_visual_system"),
+                recommended_visual_system=current.get("visual_system_metadata", {}).get("recommended_visual_system"),
+                history_window=task["history_window"],
+                recent_summaries=recent_summaries,
+            )
+        except EditorialBriefCompileError:
+            return _error(422, "theme_unavailable", "该主题已不可用，请刷新后选择其他主题。当前排版未变。")
         revised["revision"] = current["revision"] + 1
         revised["renderer_version"] = RENDERER_VERSION
         revised["undo_stack"] = [*current.get("undo_stack", []), current["revision"]]
@@ -3647,7 +3596,7 @@ def create_app(
                         "bound_source_sha256": hash_json([infographic_title, *infographic_items]) if infographic_items is not None else None,
                         "expected_plan_revision": int(plan.get("revision") or 1),
                         "expected_image_revision": int(state["image_revision"]),
-                        "current_decision": state.get("decision") or "pending",
+                        "current_decision": slot_decision(state) or "pending",
                         "existing_candidate_count": len(state.get("candidates", [])),
                         "suggested_output_filename": f'host-{image_slot["image_slot_id"]}-{request_id}.png',
                     }
@@ -3728,33 +3677,17 @@ def create_app(
         replacements = repository.list_preflight_asset_replacements(task_id)
         selected_cover = next((item for item in replacements if item["asset_role"] == "cover"), None)
         selected_sha = selected_cover["output_sha256"] if selected_cover else None
-        reuse_sources: list[dict[str, Any]] = []
-        for item in replacements:
-            if item["asset_role"] != "body_image":
-                continue
-            reuse_sources.append(
-                {
-                    "source_type": "controlled_source_image",
-                    "source_id": item["id"],
-                    "label": "原稿受控图片",
-                    "content_url": item["content_url"],
-                }
-            )
         repository.ensure_image_slot_states(task_id, plan_id, plan.get("image_slots", []))
-        for state in repository.list_image_slot_states(task_id, plan_id):
-            selected_id = state.get("selected_candidate_id")
-            if not selected_id or state.get("decision") not in {"accepted", "replaced"}:
-                continue
-            candidate = next((item for item in state["candidates"] if item["id"] == selected_id), None)
-            if candidate:
-                reuse_sources.append(
-                    {
-                        "source_type": "accepted_body_image",
-                        "source_id": candidate["id"],
-                        "label": f'已采纳正文配图 · {state["image_slot_id"]}',
-                        "content_url": candidate["content_url"],
-                    }
-                )
+        reuse_sources = [
+            {
+                "source_type": kind,
+                "source_id": asset["id"],
+                "label": "原稿受控图片" if kind == "controlled_source_image" else f"已采纳正文配图 · {position}",
+                "content_url": asset["content_url"],
+            }
+            for kind, position, asset in body_images(replacements, repository.list_image_slot_states(task_id, plan_id))
+            if asset is not None
+        ]
         brief = build_cover_brief(task, plan, reuse_sources=reuse_sources, parsed=parsed_task_article(task))
         source_status = None
         if plan.get("cover_concept") is not None:
@@ -3869,33 +3802,55 @@ def create_app(
         )
         return {"candidate": candidate, "workspace": cover_workspace(task_id, plan_id)}
 
+    def body_image_path(kind: str, asset_id: str) -> Path:
+        load = repository.get_preflight_asset if kind == "controlled_source_image" else repository.get_image_candidate_asset
+        return load(asset_id)[0]
+
     @app.post("/api/v1/article-tasks/{task_id}/plans/{plan_id}/cover-candidates/reuse")
     def reuse_cover_candidate(task_id: str, plan_id: str, payload: ReuseCoverRequest) -> dict[str, Any]:
         repository.assert_task_editable(task_id)
-        workspace = cover_workspace(task_id, plan_id)
-        task = repository.get_task(task_id)
-        if task["version"] != payload.expected_task_version:
-            raise VersionConflictError("任务已被更新，请刷新后重试")
-        source = next(
-            (
-                item
-                for item in workspace["reuse_sources"]
-                if item["source_type"] == payload.source_type and item["source_id"] == payload.source_id
-            ),
-            None,
-        )
-        if source is None:
+        changed = "正文图片已变化，请刷新后重新选择。"
+
+        def source_key(*, committing: bool) -> tuple[str, str]:
+            snapshot = repository.delivery_snapshot(task_id)
+            if snapshot.task["selected_plan_id"] != plan_id:
+                raise VersionConflictError("只有当前选中的方案可以修改封面")
+            if not committing and snapshot.task["version"] != payload.expected_task_version:
+                raise VersionConflictError("任务已被更新，请刷新后重试")
+            for kind, position, asset in body_images(snapshot.replacements, snapshot.states):
+                if kind == payload.source_type and asset is not None and asset["id"] == payload.source_id:
+                    return position, asset["output_sha256"]
+            if committing:
+                raise VersionConflictError(changed)
             raise NotFoundError("可复用正文图片不存在")
-        if payload.source_type == "accepted_body_image":
-            path, _ = repository.get_image_candidate_asset(payload.source_id)
-        else:
-            path, _ = repository.get_preflight_asset(payload.source_id)
-        fitted = _fit_cover(path.read_bytes())
+
+        original = source_key(committing=False)
+        try:
+            content = body_image_path(payload.source_type, payload.source_id).read_bytes()
+        except (NotFoundError, OSError) as exc:
+            raise VersionConflictError(changed) from exc
+        if hashlib.sha256(content).hexdigest() != original[1]:
+            raise VersionConflictError(changed)
+        fitted = _fit_cover(content)
+
+        def recheck_source() -> None:
+            # Only the chosen occurrence matters. A new candidate in another
+            # slot must not invalidate the author's selection.
+            if source_key(committing=True) != original:
+                raise VersionConflictError(changed)
+            try:
+                path = body_image_path(payload.source_type, payload.source_id)
+                if not asset_hash_matches(path, original[1]):
+                    raise VersionConflictError(changed)
+            except (NotFoundError, OSError) as exc:
+                raise VersionConflictError(changed) from exc
+
         candidate = repository.add_cover_candidate(
             task_id=task_id,
             plan_id=plan_id,
             source_type=payload.source_type,
             source_resource_id=payload.source_id,
+            before_insert=recheck_source,
             provider="reuse",
             model="deterministic_cover_fit_v2",
             provider_prompt=f"reuse accepted article image; deterministic {MASTER_SIZE_LABEL} contain fit",
@@ -3988,7 +3943,9 @@ def create_app(
         )
         if cover_finding is None:
             raise NotFoundError("当前任务没有可替换的封面预检项")
-        content = build_theme_fallback_cover(workspace["cover_brief"])
+        content = build_theme_fallback_cover(
+            workspace["cover_brief"], configuration=repository.get_plan(task_id, plan_id).get("configuration"),
+        )
         candidate = repository.add_cover_candidate(
             task_id=task_id,
             plan_id=plan_id,
@@ -4902,32 +4859,22 @@ def create_app(
             states = repository.list_image_slot_states(task_id, artifact["plan_id"])
             replacements = repository.list_preflight_asset_replacements(task_id)
         document = materialize_document_images(artifact["html"], states, replacements)
-        has_images = (any(item["asset_role"] == "body_image" for item in replacements)
-                      or any(s["decision"] in {"accepted", "replaced"} for s in states)
+        images = list(body_images(replacements, states))
+        has_images = (bool(images)
                       or "/api/v1/preflight-assets/" in document or "/api/v1/image-candidates/" in document)
         if expected_body_hash is None:
             plan = repository.get_plan(task_id, artifact["plan_id"]) if has_images else None
             task = repository.get_task(task_id) if plan else None
         if has_images and plan and plan["preview_artifact_id"] == artifact_id:
-            images = {
-                item["block_id"]: item for item in replacements
-                if item["asset_role"] == "body_image"
-            }
-            for state in states:
-                if state["decision"] in {"accepted", "replaced"}:
-                    selected = next((item for item in state["candidates"]
-                                     if item["id"] == state["selected_candidate_id"]), None)
-                    if selected is None:
-                        return blocked("已采用的图片不存在，请重新选择或跳过该图片。")
-                    images[state["image_slot_id"]] = selected
+            if any(image.asset is None for image in images):
+                return blocked("已采用的图片不存在，请重新选择或跳过该图片。")
             if not images_match_article(document, parsed_task_article(task), plan,
-                                        {key: asset["content_url"] for key, asset in images.items()},
+                                        {key: asset["content_url"] for _, key, asset in images if asset is not None},
                                         legacy=source_version(task) < 3):
                 return blocked(image_mismatch)
-            for key, asset in images.items():
+            for kind, _, asset in images:
                 try:
-                    load = repository.get_preflight_asset if key.startswith("block-") else repository.get_image_candidate_asset
-                    path, _ = load(asset["id"])
+                    path = body_image_path(kind, asset["id"])
                     if not asset_hash_matches(path, asset["output_sha256"]):
                         return blocked("图片文件与确认时的内容不一致，请重新上传或选择图片。")
                 except (NotFoundError, OSError):

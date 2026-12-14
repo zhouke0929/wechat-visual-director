@@ -513,6 +513,8 @@ def base_visual_system_configuration(visual_system: str) -> dict[str, Any]:
             "accent": future_palette["primary"],
             "palette": copy.deepcopy(future_palette),
         }
+    if visual_system != "editorial_contrast":
+        raise EditorialBriefCompileError(f"未知视觉主题：{visual_system}")
     editorial_palette = ART_DIRECTION_PALETTES["ink_navy_editorial"]
     return {
         "heading_variant": "masthead_section",
@@ -737,7 +739,7 @@ def apply_visual_system(
         ]
         available_order.extend(value for value in system_order if value not in available_order)
     else:
-        alternatives = sorted(
+        available_order = sorted(
             (value for value in system_order if value != recommended_visual_system),
             key=lambda value: (
                 value == previous_visual_system,
@@ -745,7 +747,9 @@ def apply_visual_system(
                 system_order.index(value),
             ),
         )
-        available_order = [recommended_visual_system, *alternatives]
+        # A historical recommendation can outlive its entry in the catalog.
+        if recommended_visual_system in system_catalog:
+            available_order.insert(0, recommended_visual_system)
     revised["configuration"] = visual_system_configuration(visual_system)
     revised["style_mode"] = visual_system
     revised["visual_system"] = visual_system

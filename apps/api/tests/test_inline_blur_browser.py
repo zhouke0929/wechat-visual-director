@@ -1,14 +1,13 @@
 """Save a real Workbench edit immediately on blur, without a one-frame scroll reset."""
 
 import os
-import threading
 import time
 from pathlib import Path
 
 import pytest
-import uvicorn
 from fastapi.testclient import TestClient
 
+from browser_server import browser_server
 import test_logic_path_pilot as sample
 from test_api_workflow import _png_bytes
 from test_logic_path_pilot import ITEMS, _prepare_task
@@ -36,8 +35,6 @@ def blur_task(tmp_path, monkeypatch, request):
         str(tmp_path / "inline-blur.db"),
         image_provider=ManualImageProvider(),
     )
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
     try:
         with TestClient(app) as client:
             has_image = getattr(request, "param", None) == "source-image"
@@ -64,16 +61,9 @@ def blur_task(tmp_path, monkeypatch, request):
                     files={"image_file": ("photo.png", _png_bytes(800, 400), "image/png")},
                 )
                 assert imported.status_code == 200, imported.text
-        thread.start()
-        deadline = time.monotonic() + 12
-        while not server.started:
-            assert thread.is_alive() and time.monotonic() < deadline
-            time.sleep(0.05)
-        yield f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}", url, block_id
+        with browser_server(app) as origin:
+            yield origin, url, block_id
     finally:
-        if thread.is_alive():
-            server.should_exit = True
-            thread.join(timeout=10)
         app.state.repository.connection.close()
 
 

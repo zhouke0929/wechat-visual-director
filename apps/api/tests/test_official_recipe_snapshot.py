@@ -7,9 +7,11 @@ from bs4 import BeautifulSoup
 from visual_director import brief_compiler as compiler, official_component_recipes as catalogue
 from visual_director import reading_rules
 from visual_director.component_catalog import COMPONENT_CATALOG, VISUAL_SYSTEM_ORDER
+from visual_director.component_presentation import validate_component_recipes
 from visual_director.parser import parse_markdown
 from visual_director.planner import generate_plans
 from visual_director.renderer import render_preview
+from visual_director.theme_fixture_plan import fixture_plan
 
 
 FAN = "folded_fan_detail"
@@ -98,3 +100,37 @@ def test_maintainer_cannot_pin_an_arbitrary_variant_as_the_default(monkeypatch):
     }}})
     with pytest.raises(ValueError, match="Invalid official component recipe"):
         compiler.visual_system_configuration(FAN)
+
+
+def test_storybook_fill_only_on_authored_emphasis_in_new_paragraphs(monkeypatch):
+    monkeypatch.setenv("WVD_RENDERER_PILOT", "1")
+    article = parse_markdown(
+        "# 书签\n\n本文介绍**纸条**。\n\n我找到了**车票**，还有**取衣单**。\n\n纸条还在。\n\n"
+        "> 记得**带书**。\n\n- **一张**车票\n- 两张纸条"
+    )
+    seed = fixture_plan(article)
+    seed["basic_roles"] = {article.blocks[1].id: "lead"}
+    theme = "toy_storybook"
+    saved = json.loads(json.dumps(compiler.apply_visual_system(seed, theme)))
+    fresh = render_preview(article, saved, brand_profile={})
+    fill = "background-color:#F7EBD1;"
+    soup = BeautifulSoup(fresh, "html.parser")
+    highlighted = [tag for tag in soup.select("strong") if fill in tag.get("style", "")]
+    assert [tag.get_text() for tag in highlighted] == ["车票", "取衣单"]
+    assert all("border-bottom:2px dashed" in tag["style"] for tag in highlighted)
+    assert not soup.find("p", string="纸条还在。").find("strong")
+
+    # Recreate a plan selected before the private recipe existed.
+    monkeypatch.setattr(catalogue, "OFFICIAL_COMPONENT_RECIPES", {})
+    old = compiler.apply_visual_system(seed, theme)
+    previous = render_preview(article, old, brand_profile={})
+    for phrase in ("车票", "取衣单"):
+        previous = previous.replace(f'">{phrase}</strong>', f'{fill}">{phrase}</strong>')
+    assert previous == fresh == render_preview(article, saved, brand_profile={})
+
+
+@pytest.mark.parametrize("bad", [{"emphasis_fill": "#123456"}, {"emphasis_fill": "primary"},
+                                 {"emphasis_fill": "secondary_pale", "css": "color:red"}])
+def test_paragraph_emphasis_accepts_only_reviewed_palette_token(bad):
+    with pytest.raises(ValueError, match="paragraph"):
+        validate_component_recipes({"version": 1, "roles": {"paragraph": bad}})

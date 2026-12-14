@@ -5,13 +5,13 @@ from html.parser import HTMLParser
 from typing import Any
 
 from .brief_compiler import base_visual_system_configuration, visual_system_variant
-from .component_catalog import COMPONENT_CATALOG, CORE_THEME_COMPONENTS
+from .component_catalog import COMPONENT_CATALOG
 from .parser import parse_markdown
 from .theme_fixture_plan import fixture_plan
 from .publication import _materialized_image_markup
 from .foundation_content import _opening_highlight
 from .renderer import render_preview
-from .theme_layouts import ROLE_FIELDS
+from .theme_pack_v1 import V1_LAYOUT_FIELDS, V1_THEME_COMPONENTS
 from .theme_pair_samples import review_pair
 
 
@@ -198,8 +198,8 @@ def check_theme_production(manifest: dict[str, Any]) -> dict[str, Any]:
                                   **({} if hit else {"message": "已声明布局没有命中对应的正式渲染入口"})})
         except (ValueError, KeyError, OSError) as exc:
             cases.extend({"role": role, "length": length, "status": "blocking", "message": str(exc)}
-                         for role in layouts if role not in CORE_THEME_COMPONENTS)
-        for role in CORE_THEME_COMPONENTS:
+                         for role in layouts if role not in V1_THEME_COMPONENTS)
+        for role in V1_THEME_COMPONENTS:
             if role not in layouts:
                 continue
             binding = bindings[role]
@@ -219,9 +219,9 @@ def check_theme_production(manifest: dict[str, Any]) -> dict[str, Any]:
                               **({} if hit else {"message": "已声明布局没有命中正式语义组件入口"})})
             except (ValueError, KeyError, OSError) as exc:
                 cases.append({"role": role, "length": length, "status": "blocking", "message": str(exc)})
-    checked = [role for role in ROLE_FIELDS if any(case["role"] == role for case in cases)]
+    checked = [role for role in V1_LAYOUT_FIELDS if any(case["role"] == role for case in cases)]
     return {"status": "blocking" if any(case["status"] == "blocking" for case in [*cases, *foundations]) else "pass",
             "scope": "declared_production_entrypoints", "checked_roles": checked,
-            "undeclared_roles": [role for role in ROLE_FIELDS if role not in layouts], "cases": cases,
+            "undeclared_roles": [role for role in V1_LAYOUT_FIELDS if role not in layouts], "cases": cases,
             "foundation_checks": foundations,
             "visual_review": "not_verified", "wechat_saved_roundtrip": "not_verified"}

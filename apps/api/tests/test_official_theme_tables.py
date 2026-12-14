@@ -86,7 +86,7 @@ def test_bundled_theme_and_offline_review_share_the_article_renderer(theme_id, g
 def test_bundled_themes_do_not_shadow_or_delete_local_files(tmp_path, monkeypatch):
     from visual_director import theme_packs
 
-    for key in ("_pack_dir", "_reserved_ids", "_core_components", "_installed", "_load_errors"):
+    for key in ("_pack_dir", "_reserved_ids", "_installed", "_load_errors"):
         monkeypatch.setattr(theme_packs, key, getattr(theme_packs, key))
     assert set(ORIGINAL_BUNDLED_THEME_IDS) < {theme_id for theme_id, _, _ in TABLES}
     original = theme_pack("weekend_fieldnotes")

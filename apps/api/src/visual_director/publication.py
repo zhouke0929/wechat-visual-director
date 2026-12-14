@@ -9,6 +9,7 @@ from typing import Any
 
 from .delivery_markup import DeliveryMarkup
 from .image_caption_render import stored_caption_profile
+from .image_selection import adopted_candidate, slot_decision
 from .reading_rules import CAPTION, ReadingProfile, authored_host_css
 from .theme_delivery import legacy_drawing_present
 
@@ -234,20 +235,11 @@ def materialize_document_images(
             rf'<section id="{re.escape(slot_id)}" class="image-slot-anchor".*?</section>',
             re.DOTALL,
         )
-        # A generation attempt can change status without changing the
-        # user's decision, including on drafts created by older builds.
-        decision = state.get("decision") or state.get("status")
-        if decision == "skipped":
+        if slot_decision(state) == "skipped":
             document = pattern.sub("", document)
             continue
-        selected = next(
-            (item for item in state["candidates"] if item["id"] == state["selected_candidate_id"]),
-            None,
-        )
-        if selected and (
-            slot_id in adopted_slots if adopted_slots is not None
-            else decision in {"accepted", "replaced"}
-        ):
+        selected = adopted_candidate(state)
+        if selected and (adopted_slots is None or slot_id in adopted_slots):
             image_width = int(selected["width"])
             image_height = int(selected["height"])
             def replace_generated(match: re.Match[str]) -> str:

@@ -21,7 +21,18 @@ jobs:
         with:
           node-version: "22"
       - name: Install API test dependencies
-        run: python -m pip install -e "apps/api[dev]"
+        run: python -m pip install -e "apps/api[dev,browser]"
+      - name: Install workbench dependencies
+        run: corepack pnpm@11.7.0 --dir apps/web install --frozen-lockfile
+      - name: Build static workbench
+        run: corepack pnpm@11.7.0 --dir apps/web build
+      - name: Run workbench unit tests
+        working-directory: apps/web
+        run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=node-tests.xml
+      - name: Check workbench test coverage
+        run: python scripts/check_ci_results.py node apps/web/node-tests.xml
+      - name: Install Chromium for browser tests
+        run: python -m playwright install chromium
       - name: Verify static theme showcase is current
         id: gallery
         # The published snapshot is canonical Windows output. macOS still
@@ -42,12 +53,22 @@ jobs:
           git fetch --depth=1 origin 10e5661afbe39e9999c7e8a3b5ca943f67c12ba5
           python apps/api/tests/test_renderer_catalog_parity.py --platform-overlay
           git diff --exit-code -- apps/api/tests/fixtures/catalog-v1.0.0-darwin.json
-      - name: Run API tests
-        run: python -m pytest apps/api/tests -q
-      - name: Build static workbench
-        run: |
-          corepack pnpm@11.7.0 --dir apps/web install --frozen-lockfile
-          corepack pnpm@11.7.0 --dir apps/web build
+      - name: Run API and browser tests
+        env:
+          WVD_REQUIRE_PILOT_BROWSER: "1"
+          WVD_REQUIRE_LIST_PILOT_BROWSER: "1"
+        # Preserve the slow-image scroll probe recorded with pytest.record_property.
+        run: python -m pytest apps/api/tests -ra -o junit_family=xunit1 --junitxml=api-tests.xml
+      - name: Check required browser and theme tests
+        run: python scripts/check_ci_results.py api api-tests.xml
+      - name: Verify theme selection, save-before-switch and undo
+        run: python scripts/test_theme_quick_pick_browser.py
+      - name: Verify theme gallery navigation and unavailable samples
+        if: runner.os == 'Windows'
+        run: python scripts/test_theme_gallery_browser.py --with-unavailable-fixture
+      - name: Verify the public site at desktop and phone widths
+        if: runner.os == 'Windows'
+        run: python scripts/check-product-showcase-ui.py --channel chromium
       - name: Validate macOS shell scripts
         if: runner.os == 'macOS'
         run: |

@@ -10,6 +10,9 @@
 .palette i { display: block; }
 .warning { margin: 0 var(--gutter) 12px; padding: 8px 12px; border-left: 2px solid #9b5634; background: #fff0e8; color: #863e23; font-size: 13px; }
 .warning a { margin-inline-start: 8px; text-decoration: underline; text-underline-offset: 3px; }
+.review { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 0 var(--gutter) 12px; font-size: 13px; color: var(--muted); }
+.review strong, .review a { color: var(--teal); }
+.review a { text-decoration: underline; text-underline-offset: 3px; }
 
 .modeSwitch {
   position: sticky;

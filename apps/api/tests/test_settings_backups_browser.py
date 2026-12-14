@@ -2,15 +2,11 @@
 
 import os
 import re
-import secrets
-import socket
-import threading
-import time
 from pathlib import Path
 
 import pytest
-import uvicorn
 
+from browser_server import browser_server
 from test_backup_catalog import CATALOG as BACKUPS
 from test_backup_catalog import isolated_app  # noqa: F401 - isolate the default app before importing main
 from visual_director.data_recovery import DATASET_DATABASE
@@ -35,28 +31,8 @@ def settings_page(tmp_path, monkeypatch, isolated_app):
     monkeypatch.setenv("VISUAL_DIRECTOR_WEB_DIST", str(dist))
     app = isolated_app(str(tmp_path / "data" / DATASET_DATABASE), image_provider=ManualImageProvider())
     monkeypatch.setattr(app.state.software_update, "status", lambda: {"update": None})
-    # On Windows port 0 can yield a browser-blocked port (e.g. 3659). Reserve a
-    # high loopback port and pass the same socket to the server without a race.
-    listener = socket.socket()
-    for _ in range(32):
-        try:
-            listener.bind(("127.0.0.1", 49152 + secrets.randbelow(16384)))
-            break
-        except OSError:
-            continue
-    else:
-        listener.close()
-        pytest.fail("Cannot reserve a loopback port for the isolated settings test")
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
-    thread.start()
     try:
-        deadline = time.monotonic() + 12
-        while not server.started:
-            assert thread.is_alive() and time.monotonic() < deadline
-            time.sleep(0.05)
-        origin = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
-        with pw.sync_playwright() as runner:
+        with browser_server(app) as origin, pw.sync_playwright() as runner:
             try:
                 browser = runner.chromium.launch(headless=True)
             except pw.Error as exc:
@@ -75,9 +51,6 @@ def settings_page(tmp_path, monkeypatch, isolated_app):
             finally:
                 browser.close()
     finally:
-        server.should_exit = True
-        thread.join(timeout=10)
-        listener.close()
         app.state.repository.connection.close()
 
 

@@ -128,7 +128,7 @@ def test_cover_retry_does_not_repeat_a_successful_theme_switch(media_task, live_
     with page.expect_response(covers) as failed, page.expect_response(plan + "/theme") as switched:
         page.locator('button[data-theme="structured_grid"]').click()
     assert switched.value.ok and failed.value.status == 503
-    pw.expect(page.locator(".toast-success")).to_contain_text("已切换为")
+    pw.expect(page.locator("#workbench-theme-picker").get_by_role("status")).to_contain_text("已切换为")
     pw.expect(page.locator("[data-current-theme]")).to_have_attribute("data-current-theme", "structured_grid")
     pw.expect(paragraph(page).first).to_be_editable()
     page.get_by_role("tab", name="配图审核").click()

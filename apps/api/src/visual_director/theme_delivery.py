@@ -98,14 +98,14 @@ def legacy_drawing_present(document: str) -> bool:
 
 def theme_layout_coverage(manifest: dict[str, Any]) -> dict[str, Any]:
     """Declaration coverage only; not an aesthetic score or delivery certification."""
-    from .theme_layouts import ROLE_FIELDS
+    from .theme_pack_v1 import V1_LAYOUT_FIELDS
 
     layouts = manifest.get("design_system", {}).get("layouts", {})
-    covered = [role for role in ROLE_FIELDS if role in layouts]
-    missing = [role for role in ROLE_FIELDS if role not in layouts]
+    covered = [role for role in V1_LAYOUT_FIELDS if role in layouts]
+    missing = [role for role in V1_LAYOUT_FIELDS if role not in layouts]
     return {
         "status": "complete" if not missing else "partial" if covered else "inherited",
-        "covered_count": len(covered), "total_count": len(ROLE_FIELDS),
+        "covered_count": len(covered), "total_count": len(V1_LAYOUT_FIELDS),
         "covered_roles": covered, "missing_roles": missing,
         "scope": "layout_declarations_only",
     }

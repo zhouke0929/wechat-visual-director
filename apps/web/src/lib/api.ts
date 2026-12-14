@@ -21,6 +21,8 @@ import type {
   TaskPage,
   TaskDetail,
   ThemeGalleryItem,
+  ThemeImportConflict,
+  ThemeImportResult,
   ThemePackManifest,
   VisualPlan,
   WechatConnectionProbe,
@@ -236,7 +238,7 @@ export async function getThemeGallery(themeId?: string): Promise<ThemeGalleryIte
 }
 
 export async function getThemeGallerySummary(): Promise<import("./types").ThemeGallerySummary[]> {
-  const response = await fetch(`${API_BASE}/theme-gallery?summary=true`, { cache: "no-store" });
+  const response = await fetch(`${API_BASE}/theme-gallery?summary=true`, { cache: "no-store", headers: { "X-Local-Intent": "local-operator" } });
   const payload = await parseResponse<{ themes: import("./types").ThemeGallerySummary[] }>(response);
   return payload.themes;
 }
@@ -256,28 +258,48 @@ export async function getThemePacks(): Promise<ThemePackManifest[]> {
   return payload.items;
 }
 
-export async function installThemePack(file: File): Promise<ThemePackManifest> {
-  const form = new FormData();
-  form.append("theme_file", file);
-  const response = await fetch(`${API_BASE}/theme-packs`, {
-    method: "POST",
-    headers: { "X-Local-Intent": "local-operator" },
-    body: form,
-  });
+export class ThemeConflict extends Error {
+  constructor(readonly conflict: ThemeImportConflict) {
+    super("已存在同一标识的主题");
+  }
+}
+
+async function themeWrite(path: string, body: FormData | string): Promise<ThemeImportResult> {
+  const headers: Record<string, string> = { "X-Local-Intent": "local-operator" };
+  if (typeof body === "string") headers["Content-Type"] = "application/json";
+  const response = await fetchWithTimeout(`${API_BASE}/theme-packs/${path}`, { method: "POST", headers, body }, 30000);
+  const payload = await response.json().catch(() => null);
   if (!response.ok) {
-    const payload = await response.json().catch(() => null);
+    if (response.status === 404 || response.status === 405) throw new Error("本地服务不支持安全替换，请先更新工作台。");
+    if (payload?.error?.code === "theme_pack_conflict" && payload.error.details?.conflict?.token) {
+      throw new ThemeConflict(payload.error.details.conflict);
+    }
     const fieldErrors = payload?.error?.details?.field_errors;
     const detail = Array.isArray(fieldErrors)
       ? fieldErrors.map((item) => `${item.field}：${item.message}`).join("；")
       : "";
-    throw new Error(detail || payload?.error?.message || `主题扩展包安装失败（${response.status}）`);
+    throw new Error(detail || payload?.error?.message || "未能更新主题，请刷新后核对。");
   }
-  const payload = await response.json() as { installed: true; manifest: ThemePackManifest };
-  return payload.manifest;
+  if (!payload?.manifest?.id || !payload.outcome) throw new Error("未收到完整的操作结果，请刷新后核对。");
+  return payload;
 }
 
-export async function deleteThemePack(themeId: string): Promise<void> {
-  const response = await fetch(`${API_BASE}/theme-packs/${encodeURIComponent(themeId)}`, {
+export function installThemePack(file: File, decision?: { action: "replace" | "save_as"; token: string }) {
+  const form = new FormData();
+  form.append("theme_file", file);
+  if (decision) {
+    form.append("action", decision.action);
+    form.append("expected_conflict", decision.token);
+  }
+  return themeWrite("install", form);
+}
+
+export function undoThemeReplacement(id: string, token: string) {
+  return themeWrite(`${encodeURIComponent(id)}/undo-replace`, JSON.stringify({ expected_undo: token }));
+}
+
+export async function deleteThemePack(themeId: string, revision: string): Promise<void> {
+  const response = await fetch(`${API_BASE}/theme-packs/${encodeURIComponent(themeId)}?expected_revision=${encodeURIComponent(revision)}`, {
     method: "DELETE",
     headers: { "X-Local-Intent": "local-operator" },
   });

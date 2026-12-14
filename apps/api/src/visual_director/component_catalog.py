@@ -8,6 +8,7 @@ from .theme_extensions import (
     extended_component_label,
     extended_variant_name,
 )
+from .theme_pack_v1 import V1_THEME_COMPONENTS
 from .theme_packs import BUNDLED_THEME_IDS, installed_theme_packs, resolve_theme_base, theme_pack_catalog_entry
 
 
@@ -178,20 +179,8 @@ def render_visual_system(theme_id: str) -> str:
     """Map a user pack to the official semantic/component grammar it inherits."""
     return resolve_theme_base(theme_id)
 
-CORE_THEME_COMPONENTS = (
-    "question_hook",
-    "numbered_insight",
-    "evidence_callout",
-    "before_after_timeline",
-    "logic_path",
-    "concept_explainer",
-    "case_card",
-    "warning_note",
-    "action_checklist",
-    "faq_card",
-    "comparison_card",
-    "section_summary",
-)
+# Runtime display order starts with v1; new components need not change old files.
+CORE_THEME_COMPONENTS = V1_THEME_COMPONENTS
 
 
 COMPONENT_CATALOG: dict[str, dict[str, Any]] = {

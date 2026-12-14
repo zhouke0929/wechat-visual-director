@@ -854,7 +854,7 @@ def build_cover_prompt(
     return prompt
 
 
-def build_theme_fallback_cover(cover_brief: dict[str, Any]) -> bytes:
+def build_theme_fallback_cover(cover_brief: dict[str, Any], *, configuration: dict[str, Any] | None = None) -> bytes:
     """Create an image-only local cover so delivery never depends on a model or upload."""
     from .theme_packs import theme_pack, resolve_theme_base
 
@@ -874,8 +874,15 @@ def build_theme_fallback_cover(cover_brief: dict[str, Any]) -> bytes:
         "business_review": ("#F5F3EE", "#CED8D9", "#1F414A", "#C49645"),
         "cinematic_story": ("#F1EDE4", "#D3C6AE", "#272B31", "#A84B3E"),
     }
-    pack = theme_pack(visual_system)
-    render_system = resolve_theme_base(visual_system) if pack else visual_system
+    # A local pack can be replaced or removed while a saved article retains its
+    # original palette and base. Only legacy callers need a live pack lookup.
+    snapshot = configuration or {}
+    if snapshot.get("theme_id") == visual_system and snapshot.get("base_theme") and snapshot.get("palette"):
+        pack = snapshot
+        render_system = resolve_theme_base(snapshot["base_theme"])
+    else:
+        pack = theme_pack(visual_system)
+        render_system = resolve_theme_base(visual_system) if pack else visual_system
     if pack:
         colors = pack["palette"]
         background, soft, primary, accent = (colors[k] for k in ("surface", "pale", "primary", "accent"))

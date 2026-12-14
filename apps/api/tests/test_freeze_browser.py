@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import os
-import threading
 import time
 from pathlib import Path
 
 import pytest
-import uvicorn
 from fastapi.testclient import TestClient
 
+from browser_server import browser_server
 from test_api_workflow import _prepare_publication_ready_task
 from visual_director.image_provider import ManualImageProvider
 from visual_director.main import create_app
@@ -37,16 +36,8 @@ def publication_page(tmp_path, monkeypatch):
     with TestClient(app) as client:
         task, _ = _prepare_publication_ready_task(client)
     task_id = task["id"]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
     try:
-        deadline = time.monotonic() + 12
-        while not server.started:
-            assert thread.is_alive() and time.monotonic() < deadline
-            time.sleep(0.05)
-        port = server.servers[0].sockets[0].getsockname()[1]
-        with playwright.sync_playwright() as runner:
+        with browser_server(app) as origin, playwright.sync_playwright() as runner:
             try:
                 browser = runner.chromium.launch(headless=True)
             except playwright.Error as exc:
@@ -56,14 +47,11 @@ def publication_page(tmp_path, monkeypatch):
             try:
                 context = browser.new_context(viewport={"width": 1440, "height": 960})
                 page = context.new_page()
-                origin = f"http://127.0.0.1:{port}"
                 page.goto(f"{origin}/tasks/{task_id}", wait_until="networkidle")
                 yield page, playwright, f"{origin}/api/v1/article-tasks/{task_id}"
             finally:
                 browser.close()
     finally:
-        server.should_exit = True
-        thread.join(timeout=10)
         app.state.repository.connection.close()
 
 

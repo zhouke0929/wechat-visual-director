@@ -12,12 +12,14 @@ from .component_catalog import (
     render_visual_system,
 )
 from .components import render_component
+from .foundation_inline import story_emphasis_style
 from .generated_theme import generated_rhythm_primitives, render_generated_hero, render_generated_paragraph
 from .parser import ContentBlock, ParsedArticle, parse_markdown
 from .publication import strip_workbench_editor_attributes
 from .foundation_structure import _render_heading
 from .theme_extensions import EXTENDED_THEME_IDS, extended_rhythm_primitives, render_extended_hero
 from .theme_pair_samples import COMPARISON, TIMELINE
+from . import theme_packs
 from .theme_packs import BUNDLED_THEME_IDS, bundled_theme_acceptance, check_theme_pack_delivery, theme_pack, theme_pack_load_errors
 from .theme_specimens import build_production_specimens
 
@@ -163,10 +165,10 @@ def _component_specimen(
                 ("warm_humanist", "question_hook"),
                 ("warm_humanist", "logic_path"),
                 ("editorial_contrast", "logic_path"),
-                *(("future_tech", role) for role in (
-                    "question_hook", "numbered_insight", "evidence_callout", "logic_path", "concept_explainer",
-                    "case_card", "warning_note", "action_checklist", "faq_card", "comparison_card", "section_summary",
+                *(("cinematic_story", role) for role in (
+                    "numbered_insight", "logic_path", "action_checklist", "section_summary",
                 )),
+                *(("future_tech", role) for role in CORE_THEME_COMPONENTS),
                 *(("oriental_archive", role) for role in CORE_THEME_COMPONENTS),
             } else
             ("wechat_verified" if bundled_theme_acceptance(visual_system) else "wechat_candidate")
@@ -192,6 +194,8 @@ def _component_specimen(
 def _rhythm_primitives(
     visual_system: str,
     palette: dict[str, str],
+    *,
+    configuration: dict[str, Any] | None = None,
 ) -> list[dict[str, str]]:
     if visual_system in EXTENDED_THEME_IDS:
         return extended_rhythm_primitives(visual_system, palette)
@@ -261,6 +265,7 @@ def _rhythm_primitives(
             },
         ]
     if visual_system == "warm_humanist":
+        emphasis = story_emphasis_style(palette, accent, paragraph_config=configuration)
         return [
             {
                 "role": "section_heading",
@@ -286,7 +291,7 @@ def _rhythm_primitives(
                 "label": "纸带行内重点",
                 "html": (
                     f'<p style="margin:22px 0;color:{ink};font-family:Georgia,\'Noto Serif SC\',serif;font-size:16px;line-height:1.92;">真正值得留下的，是'
-                    f'<strong style="padding:1px 4px;border-bottom:7px solid {palette["secondary_pale"]};color:{accent};font-weight:800;">能改变下一次选择的经验</strong>。</p>'
+                    f'<strong style="{emphasis}">能改变下一次选择的经验</strong>。</p>'
                 ),
             },
             {
@@ -656,14 +661,15 @@ def _rhythm_primitives(
 
 def _theme_rhythm_primitives(
     visual_system: str,
-    palette: dict[str, str],
+    configuration: dict[str, Any],
 ) -> list[dict[str, str]]:
+    palette = configuration["palette"]
     manifest = theme_pack(visual_system)
     if manifest and manifest.get("design_system"):
-        return generated_rhythm_primitives(visual_system_configuration(visual_system))
+        return generated_rhythm_primitives(configuration)
     recipe = manifest.get("style_recipe") if manifest else None
     if not isinstance(recipe, dict):
-        return _rhythm_primitives(render_visual_system(visual_system), palette)
+        return _rhythm_primitives(render_visual_system(visual_system), palette, configuration=configuration)
 
     role_source = {
         "section_heading": "heading",
@@ -828,6 +834,12 @@ def _full_preview(
     return "".join(body)
 
 
+def _sample_roles() -> tuple[str, ...]:
+    # Runtime additions are not samples until guidance is registered.
+    # A registered role with missing bindings must still fail visibly.
+    return tuple(role for role in CORE_THEME_COMPONENTS if role in SEMANTIC_COMPONENT_GUIDANCE)
+
+
 def _gallery_item(parsed, bindings, visual_system, metadata):
     manifest = theme_pack(visual_system)
     report = check_theme_pack_delivery(manifest) if manifest else None
@@ -837,8 +849,8 @@ def _gallery_item(parsed, bindings, visual_system, metadata):
     triggers = {"section_heading": "Markdown H2", "subheading": "Markdown H3", "inline_emphasis": "Markdown **重点短语**",
                 "image_caption": "Markdown 图片 alt；生成图只使用主题图框", "divider": "Markdown ---", "closing_cta": "品牌配置 fixed_footer"}
     primitives = [{**primitive, "production_status": "production", "production_trigger": triggers[primitive["role"]]}
-                  for primitive in _theme_rhythm_primitives(visual_system, palette)]
-    specimens = [_component_specimen(parsed, role, visual_system, palette, bindings) for role in CORE_THEME_COMPONENTS]
+                  for primitive in _theme_rhythm_primitives(visual_system, configuration)]
+    specimens = [_component_specimen(parsed, role, visual_system, palette, bindings) for role in _sample_roles()]
     foundations, article_preview = build_production_specimens(visual_system)
     return {"id": visual_system, **metadata, "source": metadata.get("source", "official"), "delivery_report": report,
             "base_theme": metadata.get("base_theme", render_system), "core_component_count": len(specimens),
@@ -861,21 +873,36 @@ def _unavailable_item(theme_id, metadata, diagnostic, report=None):
             "components": [], "rhythm_primitives": [], "foundation_specimens": [], "article_preview_html": "", "full_preview_html": ""}
 
 
-def build_theme_gallery(*, theme_id: str | None = None, summary: bool = False) -> list[dict[str, Any]]:
+def build_theme_gallery(*, theme_id: str | None = None, summary: bool = False,
+                        include_actions: bool = False) -> list[dict[str, Any]]:
     parsed = parse_markdown(THEME_FIXTURE)
     bindings = _fixture_bindings(parsed)
     themes = []
-    catalog = registered_visual_system_catalog()
-    for current_id in registered_visual_system_order():
+    with theme_packs.theme_pack_read():
+        catalog = registered_visual_system_catalog()
+        order = registered_visual_system_order()
+    for current_id in order:
         if theme_id is not None and current_id != theme_id:
             continue
         metadata = catalog[current_id]
         if summary and metadata.get("source") != "custom":
             themes.append({"id": current_id, **metadata, "source": "official",
-                           "foundation_count": 14, "semantic_component_count": len(CORE_THEME_COMPONENTS)})
+                           "foundation_count": 14, "semantic_component_count": len(_sample_roles())})
             continue
         try:
-            item = _gallery_item(parsed, bindings, current_id, metadata)
+            if metadata.get("source") == "custom":
+                # Do not pair a stale card with the new version's delete/undo controls.
+                with theme_packs.theme_pack_read():
+                    manifest = theme_pack(current_id)
+                    if manifest is None:
+                        continue
+                    metadata = {**metadata, **theme_packs.theme_pack_catalog_entry(current_id)}
+                    item = _gallery_item(parsed, bindings, current_id, metadata)
+                    if include_actions:
+                        item["revision"] = theme_packs.theme_pack_revision(current_id, expected_manifest=manifest)
+                        item["undo_token"] = theme_packs.theme_pack_undo_token(current_id, expected_manifest=manifest)
+            else:
+                item = _gallery_item(parsed, bindings, current_id, metadata)
             if summary:
                 item["foundation_count"] = len(item["foundation_specimens"])
                 for key in ("components", "rhythm_primitives", "foundation_specimens", "article_preview_html", "full_preview_html"):

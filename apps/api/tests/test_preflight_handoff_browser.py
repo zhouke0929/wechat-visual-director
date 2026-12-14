@@ -1,13 +1,11 @@
 """A reviewed article opens in the editor; actual missing assets have working destinations."""
 import json
-import threading
-import time
 from pathlib import Path
 
 import pytest
-import uvicorn
 from fastapi.testclient import TestClient
 
+from browser_server import browser_server
 from test_api_workflow import _png_bytes
 from visual_director.image_provider import ManualImageProvider
 from visual_director.main import create_app
@@ -23,8 +21,6 @@ def test_no_chapter_handoff_and_two_missing_source_images(tmp_path, monkeypatch)
     for key in ("WECHAT_APP_ID", "WECHAT_APP_SECRET"):
         monkeypatch.delenv(key, raising=False)
     app = create_app(str(tmp_path / "handoff.db"), image_provider=ManualImageProvider())
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
     try:
         with TestClient(app) as client:
             md = "# 窗边的观察\n\n观察一。\n\n![清晨](./morning.png)\n\n观察二。\n\n![午后](./noon.png)"
@@ -41,20 +37,14 @@ def test_no_chapter_handoff_and_two_missing_source_images(tmp_path, monkeypatch)
                 "mode": "start", "expected_task_version": task["version"], "editorial_brief": brief,
             })
             assert submit.status_code == 202, submit.text
-            thread.start()
-            deadline = time.monotonic() + 15
-            while not server.started:
-                assert thread.is_alive() and time.monotonic() < deadline
-                time.sleep(0.05)
-            port = server.servers[0].sockets[0].getsockname()[1]
-            with pw.sync_playwright() as runner:
+            with browser_server(app) as origin, pw.sync_playwright() as runner:
                 try:
                     browser = runner.chromium.launch(headless=True)
                 except pw.Error as exc:
                     pytest.skip(f"Chromium unavailable: {exc}")
                 try:
                     page = browser.new_page(viewport={"width": 1440, "height": 960})
-                    page.goto(f"http://127.0.0.1:{port}/tasks/{task['id']}", wait_until="networkidle")
+                    page.goto(f"{origin}/tasks/{task['id']}", wait_until="networkidle")
                     tabs = page.get_by_role("tablist", name="切换编辑内容")
                     pw.expect(tabs).to_be_visible()
                     pw.expect(page.get_by_text("确认按当前结构继续")).to_have_count(0)
@@ -88,7 +78,4 @@ def test_no_chapter_handoff_and_two_missing_source_images(tmp_path, monkeypatch)
                 finally:
                     browser.close()
     finally:
-        server.should_exit = True
-        if thread.is_alive():
-            thread.join(timeout=10)
         app.state.repository.connection.close()

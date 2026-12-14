@@ -2,6 +2,7 @@ import {
   getContentEditor, getCoverWorkspace, getDraftOperations, getImageSlots, getPlans,
   getPublicationReadiness, getPublicationRevisions, getTask,
 } from "./api";
+import { belongsToPlan, reviewedBodyGuard, sameDraft } from "./edit-guards";
 import type {
   ContentEditorDocument, CoverWorkspace, ImageSlotList, PublicationMetadata, TaskDetail,
 } from "./types";
@@ -20,16 +21,17 @@ export async function readWorkbenchChanges(before: Reviewed) {
   const { id } = before.detail.task;
   const detail = await getTask(id);
   const plan = detail.task.selected_plan_id;
-  if (!plan || !detail.review_path || !detail.delivery_guard) return null;
+  if (!plan || detail.task.id !== id || !detail.review_path || !detail.delivery_guard
+    || !belongsToPlan(id, plan, detail.delivery_guard)) return null;
 
   const [images, cover] = await Promise.all([getImageSlots(id, plan), getCoverWorkspace(id, plan)]);
+  if (!belongsToPlan(id, plan, images, cover)) return null;
   const bodyChanged = detail.delivery_guard.body_hash !== before.editor.delivery_guard.body_hash;
   const metadata = detail.task.publication_draft_metadata;
   const publicationChanged = detail.task.version !== before.detail.task.version
     || detail.task.active_publication_revision_id !== before.detail.task.active_publication_revision_id
     || detail.task.status !== before.detail.task.status;
-  const metadataChanged = (Object.keys(metadata) as (keyof PublicationMetadata)[])
-    .some(key => metadata[key] !== before.metadata[key]);
+  const metadataChanged = !sameDraft(metadata, before.metadata);
   // The hidden desks can still carry the previous content revision and title
   // after *our own* save. Compare asset writes, not derived briefs or prompts.
   // After an initial failure, the first successful read is the baseline.
@@ -63,8 +65,11 @@ export async function readWorkbenchChanges(before: Reviewed) {
     getPublicationReadiness(id),
   ]);
   // Never combine a preview, plan or frozen version from different writes.
-  if (proof && (proof[1].delivery_guard.body_hash !== detail.delivery_guard.body_hash
-    || !proof[0].plans.some(p => p.id === plan && p.revision === proof[1].delivery_guard.plan_revision))) return null;
+  if (proof) {
+    const [plans, editor] = proof;
+    if (plans.task_id !== id || plans.selected_plan_id !== plan
+      || !reviewedBodyGuard(id, plans.plans.find(p => p.id === plan), editor, detail.delivery_guard)) return null;
+  }
   if (publication && detail.task.active_publication_revision_id
     && !publication[0].some(r => r.id === detail.task.active_publication_revision_id)) return null;
   return { recoveryOnly: false as const, detail, images, cover, proof, publication, readiness, imageId: newImage?.id, coverId: newCover?.id };

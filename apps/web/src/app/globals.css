@@ -530,6 +530,10 @@ button:disabled { cursor: not-allowed; opacity: 0.62; }
 .preview-mode-switch button { min-height: 32px; padding: 0 12px; border: 0; background: transparent; color: #4f5b58; font-size: 10px; font-weight: 800; }
 .preview-mode-switch button + button { border-left: 1px solid #89938f; }
 .preview-mode-switch button.active { background: var(--ink); color: #fff; box-shadow: inset 0 -3px 0 #f1c94f; }
+.preview-workspace .article-preview-toolbar { padding-block: 4px; }
+.preview-workspace .preview-mode-switch button { min-height: var(--workspace-control-height); font-size: 12px; }
+.preview-workspace .preview-editing-note { font-size: 11px; }
+.preview-workspace .preview-simulation-note { font-size: 11px; }
 .preview-simulation-note { overflow: hidden; color: #65706d; font-size: 9px; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 .preview-editing-note { padding: 6px 9px; border: 1px solid rgba(17,124,115,.42); color: var(--teal); background: #f7fffc; font-size: 8px; font-weight: 850; letter-spacing: .04em; white-space: nowrap; }
 .preview-editing-note[data-state="editing"] { border-color: rgba(215,168,63,.72); color: #7a5a12; background: #fff9e8; }
@@ -574,6 +578,11 @@ button:disabled { cursor: not-allowed; opacity: 0.62; }
   max-width: 100%;
   aspect-ratio: 415 / 843;
   filter: drop-shadow(0 24px 28px rgba(19, 32, 31, .24));
+}
+.preview-workspace .preview-mode-mobile .mobile-device-shell { height: clamp(410px, 100%, 670px); }
+/* Keep the mock navigation in proportion even on a short laptop screen. */
+.preview-workspace .preview-mode-mobile :is(.mobile-device-status, .mobile-device-nav, .wechat-action-bar, .mobile-device-home) {
+  zoom: clamp(.68, var(--article-preview-scale), 1);
 }
 .mobile-device-canvas { display: contents; }
 .preview-mode-mobile .mobile-device-canvas {
@@ -895,13 +904,24 @@ button:disabled { cursor: not-allowed; opacity: 0.62; }
 .frozen-preview-workspace .article-preview-viewport.preview-mode-mobile .preview-frame { min-height: 0; }
 
 @media (max-width: 1100px) {
-  .editor-workbench { width: min(720px, calc(100% - 28px)); grid-template-columns: 1fr; }
-  .review-page-workbench { height: auto; min-height: 100vh; overflow: visible; }
-  .review-page-workbench .editor-workbench { height: auto; }
-  .editor-controls, .preview-workspace { height: auto; min-height: 0; position: static; }
+  .editor-workbench { width: min(720px, calc(100% - 28px)); grid-template-columns: minmax(0, 1fr); }
+  .review-page-workbench { height: auto; min-height: 100dvh; overflow: visible; display: flex; flex-direction: column; }
+  .review-page-workbench .editor-workbench {
+    height: auto;
+    flex: 1 0 auto;
+    grid-template-rows: auto minmax(372px, 1fr);
+    gap: 12px;
+  }
+  .review-page-workbench .editor-controls, .review-page-workbench .preview-workspace { height: auto; align-self: stretch; }
   .editor-control-scroll { max-height: 680px; }
-  .preview-workspace { margin-top: 6px; }
-  .preview-workspace .article-preview-viewport:not(.preview-mode-mobile) .preview-frame { height: 720px; }
+  /* A tall media panel may push the proof below the fold. Keep it usable when scrolled into view. */
+  .editor-controls:has(.editor-control-scroll:not(.editor-theme-scroll)) + .preview-workspace {
+    min-height: clamp(460px, 64dvh, 740px);
+  }
+  /* Size the stage, not the 648px document. Its iframe already compensates for the fit scale. */
+  .preview-workspace .article-preview-stage { contain: size; min-height: 286px; }
+  .preview-workspace .preview-mode-mobile .article-preview-stage { min-height: 480px; }
+  .preview-workspace .preview-mode-mobile .mobile-device-shell { height: min(100%, 670px); }
 }
 
 @media (max-width: 960px) {
@@ -968,7 +988,7 @@ button:disabled { cursor: not-allowed; opacity: 0.62; }
   .preview-simulation-note { display: none; }
   .preview-mode-switch button { padding: 0 9px; }
   .article-preview-stage { padding: 10px 8px 16px; }
-  .preview-mode-mobile .mobile-device-shell { width: 300px; height: auto; }
+  .frozen-preview-workspace .preview-mode-mobile .mobile-device-shell { width: 300px; height: auto; }
   .selection-bar { align-items: stretch; flex-direction: column; }
   .select-button, .selected-button { width: 100%; }
   .toast { left: 16px; right: 16px; bottom: 16px; }

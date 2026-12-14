@@ -903,27 +903,14 @@ def test_case_detail_lists_keep_case_semantics_across_all_themes() -> None:
     )
     plan = generate_plans(article, "data_policy", 5)[0]
 
-    for theme_id in {
-        "light_reading",
-        "warm_humanities",
-        "editorial_contrast",
-        "structured_analysis",
-        "youth_campus",
-        "future_tech",
-        "oriental_archive",
-        "vintage_press",
-        "pop_poster",
-        "natural_atlas",
-        "business_review",
-        "cinematic_story",
-    }:
+    for theme_id in VISUAL_SYSTEM_ORDER:
         themed_plan = copy.deepcopy(plan)
         themed_plan["visual_system"] = theme_id
         themed_plan["configuration"] = visual_system_configuration(theme_id)
         document = render_preview(article, themed_plan)
-        assert "行动清单" not in document
-        assert "CHK" not in document
-        assert "✓" not in document
+        assert "行动清单" not in document, theme_id
+        assert "CHK" not in document, theme_id
+        assert "✓" not in document, theme_id
 
         if theme_id in {
             "oriental_archive",
@@ -1150,7 +1137,10 @@ def test_wechat_verification_is_scoped_to_legacy_variants_and_tested_bundled_pac
                 ("warm_humanist", "question_hook"),
                 ("warm_humanist", "logic_path"),
                 ("editorial_contrast", "logic_path"),
-                *(("future_tech", role) for role in CORE_THEME_COMPONENTS if role != "before_after_timeline"),
+                *(("cinematic_story", role) for role in (
+                    "numbered_insight", "logic_path", "action_checklist", "section_summary",
+                )),
+                *(("future_tech", role) for role in CORE_THEME_COMPONENTS),
                 *(("oriental_archive", role) for role in CORE_THEME_COMPONENTS),
             }
             assert component["status"] == ("wechat_candidate" if revised else status)

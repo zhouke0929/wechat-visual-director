@@ -756,6 +756,10 @@ components:
       required: [task, input_summary]
       properties:
         review_path: {type: [string, 'null']}
+        next_action: {$ref: '#/components/schemas/TaskHandoff'}
+        available_actions:
+          type: array
+          items: {$ref: '#/components/schemas/AvailableAction'}
         task: {$ref: '#/components/schemas/TaskSummary'}
         input_summary: {$ref: '#/components/schemas/InputSummary'}
 
@@ -777,6 +781,21 @@ components:
         started_at: {type: [string, 'null'], format: date-time}
         finished_at: {type: [string, 'null'], format: date-time}
         message: {type: [string, 'null']}
+
+    TaskHandoff:
+      type: string
+      description: Read-only guidance for the host, not permission to submit or retry a draft.
+      enum:
+        - generate_editorial_brief
+        - fix_source
+        - human_review
+        - ready_to_confirm
+        - mock_draft_created
+        - resolve_mock_unknown
+        - view_draft_operation
+        - view_wechat_draft
+        - view_draft_error
+        - verify_wechat_backend
 
     AvailableAction:
       type: string
@@ -803,6 +822,7 @@ components:
       required: [task, progress, input_summary, available_actions, last_error]
       properties:
         review_path: {type: [string, 'null']}
+        next_action: {$ref: '#/components/schemas/TaskHandoff'}
         task: {$ref: '#/components/schemas/TaskSummary'}
         progress:
           type: array

@@ -310,7 +310,7 @@ def render_paragraph(content: str, config: dict[str, Any], family: str, reading:
     if family == "generated":
         return render_generated_paragraph(content, config, reading=reading)
     css = authored_host_css("margin:0 0 18px;color:#34403E;font-size:16px;line-height:1.85;text-align:justify;", BODY, reading)
-    return f'<p style="{css}">{authored_emphasis(_body_inline(content, config), reading)}</p>'
+    return f'<p style="{css}">{authored_emphasis(_body_inline(content, config, paragraph=True), reading)}</p>'
 
 
 def render_source(content: str, reading: ReadingProfile | None) -> str:

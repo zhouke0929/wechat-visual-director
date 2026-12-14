@@ -249,6 +249,14 @@ def test_author_and_host_through_local_delivery(settings_page, host, tmp_path, c
         f"{plan}/cover-candidates/{second}/select", task + "/publication-revisions",
     ]
     verify_bundle(page, task, frozen.json()["revision"], final, slot, body, cover)
+    # Replaying the host import and checking the task must agree about this frozen edition.
+    status = host("task", "status", task_id)
+    replay = host("task", "create", "--file", str(tmp_path / "chair.md"), "--no-start")
+    assert replay["idempotency_replayed"] and replay["task_id"] == task_id
+    assert replay["next_action"] == status["next_action"] == "ready_to_confirm"
+    assert status["next_action"] == page.request.get(task).json()["next_action"]
+    assert replay["review_url"] == status["review_url"] == link
+    assert page.request.get(task + "/draft-operations").json()["items"] == []
 
 
 def verify_bundle(page, task, revision, final, slot, body, cover):

@@ -17,7 +17,7 @@ from . import asset_cleanup, unfinished_cleanup
 from .visual_dna import build_visual_signature
 from .theme_history import legacy_theme_stack
 from .content_editor import empty_content_edits
-from .delivery_guard import DeliverySnapshot
+from .delivery_guard import DeliverySnapshot, VersionConflictError
 from .data_recovery import open_runtime_database
 from .preflight import blocks_draft, project_legacy_preflight, refresh_preflight_permissions
 
@@ -35,10 +35,6 @@ def utc_now() -> str:
 
 
 class NotFoundError(LookupError):
-    pass
-
-
-class VersionConflictError(RuntimeError):
     pass
 
 
@@ -1481,6 +1477,7 @@ class Repository:
             """SELECT c.machine_checks_json
                FROM image_slot_states s
                JOIN image_candidates c ON c.id = s.selected_candidate_id
+                 AND c.task_id = s.task_id AND c.plan_id = s.plan_id AND c.image_slot_id = s.image_slot_id
                WHERE s.task_id = ? AND s.plan_id = ?
                  AND s.decision IN ('accepted', 'replaced')""",
             (task["id"], revision["plan_id"]),
@@ -2115,15 +2112,13 @@ class Repository:
         content: Any,
         rendered_plans: list[tuple[str, dict[str, Any], str]],
         operator_id: str,
-        expected_body_hash: str | None = None,
+        expected_delivery_guard: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         now = utc_now()
         with self.lock, self.connection:
             self.connection.execute("BEGIN IMMEDIATE")
             self.assert_task_editable(task_id)
-            if expected_body_hash is not None and (
-                self.delivery_snapshot(task_id).guard or {}
-            ).get("body_hash") != expected_body_hash:
+            if expected_delivery_guard is not None and not self.delivery_snapshot(task_id).matches_body(expected_delivery_guard):
                 raise VersionConflictError("正文、主题或图片已在其他位置更新，请查看新版后再编辑。")
             row = self.connection.execute(
                 "SELECT title, content_edits_json FROM tasks WHERE id = ?",
@@ -2378,21 +2373,14 @@ class Repository:
                 if replay:
                     shutil.rmtree(temp_dir, ignore_errors=True)
                     return self.get_publication_revision(replay[1]), self.get_task(task_id)
-                if expected_commit_key is not None and self.delivery_snapshot(task_id).commit_key != expected_commit_key:
+                snapshot = self.delivery_snapshot(task_id)
+                if expected_commit_key is not None and snapshot.commit_key != expected_commit_key:
                     raise VersionConflictError("稿件或交付信息已在其他位置更新，请查看新版后再保存。")
-                task = self.get_task(task_id)
-                if task["version"] != expected_task_version:
-                    raise VersionConflictError("任务已被更新，请刷新后重试")
-                if (
-                    task["selected_plan_id"] != revision["plan_id"]
-                    or self.get_plan(task_id, revision["plan_id"])["revision"] != revision["plan_revision"]
-                ):
-                    raise VersionConflictError("方案已在其他位置更新，请读取最新方案后再冻结")
-                if (
-                    expected_content_revision is not None
-                    and int(task["content_edits"].get("revision") or 0) != expected_content_revision
-                ):
-                    raise VersionConflictError("正文仍有较新的自动保存结果，请刷新后再冻结")
+                snapshot.require_freeze_version(
+                    expected_task_version, expected_content_revision,
+                    plan_id=revision["plan_id"], plan_revision=revision["plan_revision"],
+                )
+                task = snapshot.task
                 if task.get("active_publication_revision_id"):
                     raise VersionConflictError("已有有效冻结版本")
                 revision_number = int(

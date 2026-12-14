@@ -5,12 +5,9 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-import threading
-import time
 
 from fastapi.testclient import TestClient
 from playwright.sync_api import expect, sync_playwright
-import uvicorn
 
 
 def run(out: Path, repo: Path) -> None:
@@ -27,6 +24,7 @@ def run(out: Path, repo: Path) -> None:
     })
     sys.path.insert(0, str(repo / "apps/api/src"))
     sys.path.insert(0, str(repo / "apps/api/tests"))
+    from browser_server import browser_server
     from host_fixture import submit_fixture
     from visual_director.main import app
 
@@ -44,17 +42,9 @@ def run(out: Path, repo: Path) -> None:
         assert set(specimens) == {item["value"] for item in options}
         assert all("给好内容留一点呼吸的空间" in html or "data-editor-title" in html for html in specimens.values())
 
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
     try:
-        deadline = time.monotonic() + 10
-        while not server.started:
-            assert thread.is_alive() and time.monotonic() < deadline, "Isolated server didn't start"
-            time.sleep(.05)
-        port = server.servers[0].sockets[0].getsockname()[1]
-        url = f"http://127.0.0.1:{port}/tasks/{task['id']}"
-        with sync_playwright() as p:
+        with browser_server(app) as origin, sync_playwright() as p:
+            url = f"{origin}/tasks/{task['id']}"
             browser = p.chromium.launch(headless=True)
             try:
                 page = browser.new_page(viewport={"width": 1440, "height": 960})
@@ -123,18 +113,28 @@ def run(out: Path, repo: Path) -> None:
 
                 filters.get_by_role("button", name="全部").click()
                 expect(cards.get_by_role("button")).to_have_count(len(options))
-                for width in (1440, 1101, 1080, 1024, 768, 405, 375):
+                toggle = page.get_by_role("button", name="更换主题")
+                for width in (1440, 1101, 1100, 1024, 768, 641, 640, 405, 390, 375):
                     page.set_viewport_size({"width": width, "height": 860})
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+                    if width <= 1100:
+                        expect(toggle).to_have_attribute("aria-expanded", "false")
+                        expect(undo).to_be_visible()
+                        expect(cards).to_be_hidden()
+                        toggle.press("Enter")
+                    else:
+                        expect(toggle).to_be_hidden()
+                    expect(cards.get_by_role("button")).to_have_count(len(options))
                     assert cards.evaluate("el => el.scrollHeight > el.clientHeight"), width
                     if width <= 1100:
-                        expect(page.get_by_role("link", name="查看文章")).to_be_visible()
+                        filters.get_by_role("button", name="全部").focus()
+                        page.keyboard.press("Escape")
+                        expect(toggle).to_be_focused()
+                        expect(cards).to_be_hidden()
                 assert not failures, failures
             finally:
                 browser.close()
     finally:
-        server.should_exit = True
-        thread.join(timeout=10)
         app.state.repository.connection.close()
 
 

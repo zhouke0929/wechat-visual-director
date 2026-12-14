@@ -14,9 +14,10 @@ from pathlib import Path
 
 from PIL import Image
 
-from .component_catalog import RENDERER_VERSION, VISUAL_SYSTEM_ORDER, CORE_THEME_COMPONENTS
+from .component_catalog import RENDERER_VERSION, VISUAL_SYSTEM_ORDER
 from .generated_theme import render_generated_heading
-from .theme_layouts import ROLE_FIELDS, render_layout
+from .theme_layouts import render_layout
+from .theme_pack_v1 import V1_LAYOUT_FIELDS
 from .theme_pair_samples import review_pair
 from .theme_packs import THEME_PACK_MAX_BYTES, validate_theme_pack_bytes
 from .preview_profiles import BODY_PADDING_X, PREVIEW_CONFIG, REVIEW_PROFILES, preview_css, scale_preview_fonts
@@ -102,7 +103,7 @@ def build_theme_review(file: Path, output: Path, image: Path, references: list[P
     if file.stat().st_size > THEME_PACK_MAX_BYTES:
         raise ValueError("主题包超过大小限制")
     content = file.read_bytes()
-    manifest = validate_theme_pack_bytes(content, file.name, reserved_ids=VISUAL_SYSTEM_ORDER, core_components=CORE_THEME_COMPONENTS)
+    manifest = validate_theme_pack_bytes(content, file.name, reserved_ids=VISUAL_SYSTEM_ORDER)
     config = {"palette": manifest["palette"], "generated_design_system": manifest.get("design_system", {})}
     layouts = config["generated_design_system"].get("layouts", {})
     if not layouts:
@@ -117,7 +118,7 @@ def build_theme_review(file: Path, output: Path, image: Path, references: list[P
         for length in ("short", "long"):
             payload = review_payload(length == "long")
             specimens = []
-            roles = [role for role in ROLE_FIELDS if role in layouts and not (role == "divider" and length == "long")]
+            roles = [role for role in V1_LAYOUT_FIELDS if role in layouts and not (role == "divider" and length == "long")]
             for role in roles:
                 role_payload = payload
                 if role in {"before_after_timeline", "comparison_card"}:
@@ -157,7 +158,7 @@ def build_theme_review(file: Path, output: Path, image: Path, references: list[P
         "theme_version": manifest['version'], "renderer_version": RENDERER_VERSION,
         "theme_sha256": hashlib.sha256(content).hexdigest(), "pages": pages,
         "case_count": sum(len(p['roles']) for p in pages),
-        "missing_roles": [r for r in ROLE_FIELDS if r not in layouts],
+        "missing_roles": [r for r in V1_LAYOUT_FIELDS if r not in layouts],
         "real_image_fixture": True, "reference_count": len(reference_uris),
         "browser_geometry": "not_verified", "visual_review": "not_verified",
         "normal_article": "not_verified", "wechat_saved_roundtrip": "not_verified",

@@ -21,6 +21,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from .version import TASK_WORKFLOW_CONTRACT_VERSION, application_version, runtime_identity
 from .image_provider import IMAGE_PROVIDER_SETTINGS_SCHEMA_VERSION
+from .task_handoff import task_handoff
 from .onboarding import DEFAULT_PUBLIC_IP_ENDPOINTS, PublicIpProbe
 from .data_recovery import DATASET_DATABASE, DataRecoveryError, recover_dataset, scan_datasets
 
@@ -247,11 +248,15 @@ def _cleanup_backups(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     return {"ok": False, **result, "error": error}, 5
 
 
+def _is_local_api(base: str) -> bool:
+    local = re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?/api/v1", base)
+    return bool(local and 1 <= int(local.group(1) or 80) <= 65535)
+
+
 def _unfinished_service() -> tuple[str, dict[str, str]]:
     # No implicit startup, --api-base override or fallback to a different profile.
     base = os.environ.get("VISUAL_DIRECTOR_API_BASE", DEFAULT_API_BASE).removesuffix("/")
-    local = re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?/api/v1", base)
-    if not local or not 1 <= int(local.group(1) or 80) <= 65535:
+    if not _is_local_api(base):
         raise CliError("local_settings_required", "未完成稿只能在本机工作台操作，请检查启动配置。", exit_code=2)
     expected = _local_data_identity()
     try:
@@ -592,7 +597,7 @@ def _multipart_image(fields: dict[str, str], filename: str, content: bytes) -> t
     return b"".join(chunks), boundary
 
 
-def _multipart_theme_pack(path: Path) -> tuple[bytes, str]:
+def _multipart_theme_pack(path: Path, fields: dict[str, str]) -> tuple[bytes, str]:
     boundary = f"----visual-director-{uuid.uuid4().hex}"
     content_types = {
         ".json": "application/json",
@@ -600,8 +605,13 @@ def _multipart_theme_pack(path: Path) -> tuple[bytes, str]:
         ".vdtheme": "application/zip",
     }
     content_type = content_types.get(path.suffix.lower(), "application/octet-stream")
+    parts = [
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+        for name, value in fields.items()
+    ]
     body = b"".join(
         [
+            *parts,
             f"--{boundary}\r\n".encode(),
             (
                 f'Content-Disposition: form-data; name="theme_file"; filename="{path.name}"\r\n'
@@ -1213,7 +1223,7 @@ def _create_task(args: argparse.Namespace) -> dict[str, Any]:
     task_id = str(task.get("id") or "")
     review_url = _review_url(args.web_base, payload.get("review_path"), task_id)
     opened = bool(webbrowser.open(review_url, new=2)) if args.open and review_url else False
-    next_action = "human_review" if review_url else ("generate_editorial_brief" if planning_allowed else "fix_source")
+    next_action = task_handoff(task, reviewable=bool(review_url), planning_allowed=planning_allowed).next_action
     return {
         "ok": True,
         "schema_version": "task_create_result.v0.3",
@@ -1622,10 +1632,7 @@ def _task_status(args: argparse.Namespace) -> dict[str, Any]:
     preflight = summary.get("preflight_report") if isinstance(summary.get("preflight_report"), dict) else {}
     status = str(task.get("status") or "unknown")
     review_url = _review_url(args.web_base, payload.get("review_path"), args.task_id)
-    if review_url:
-        next_action = {"mock_draft_created": "mock_draft_created", "publication_frozen": "ready_to_confirm"}.get(status, "human_review")
-    else:
-        next_action = "generate_editorial_brief" if preflight.get("planning_allowed") else "fix_source"
+    handoff = task_handoff(task, reviewable=bool(review_url), planning_allowed=bool(preflight.get("planning_allowed")))
     return {
         "ok": True,
         "schema_version": "task_status_result.v0.1",
@@ -1633,30 +1640,60 @@ def _task_status(args: argparse.Namespace) -> dict[str, Any]:
         "status": status,
         "preflight_status": preflight.get("status"),
         "available_actions": payload.get("available_actions", []),
-        "next_action": next_action,
+        "next_action": handoff.next_action,
         "review_url": review_url,
         "last_error": payload.get("last_error"),
     }
+
+
+def _theme_pack_service(args: argparse.Namespace) -> str:
+    base = args.api_base.rstrip("/")
+    if not _is_local_api(base):
+        raise CliError("local_operator_required", "主题扩展包只能在本机工作台操作。", exit_code=2)
+    if not args.no_start:
+        _ensure_services(args.api_base, args.web_base, timeout=args.start_timeout)
+    return f"{base}/theme-packs"
+
+
+def _theme_pack_post(args: argparse.Namespace, suffix: str, body: bytes, content_type: str) -> dict[str, Any]:
+    url = _theme_pack_service(args)
+    try:
+        return _request_json(
+            "POST", f"{url}/{suffix}", body=body, timeout=20, local_only=True,
+            headers={"Content-Type": content_type, "X-Local-Intent": "local-operator"},
+        )
+    except (CliError, HTTPException, OSError) as exc:
+        if isinstance(exc, CliError) and exc.code in {"http_404", "http_405"}:
+            # Never fall back to POST /theme-packs: old servers silently overwrite.
+            raise CliError("theme_pack_upgrade_required", "此工作台不支持安全导入或撤销，请更新并重启本机服务。",
+                           exit_code=3) from exc
+        if isinstance(exc, CliError) and exc.code == "theme_pack_conflict":
+            raise CliError(
+                exc.code, "同标识的主题内容不同，未写入。请先向作者说明差异并确认：取消、另存为新主题或替换当前主题。"
+                "替换不改已有稿件，仅可撤销最近一次替换。确认后才可用 --action save_as 或 replace，"
+                "并通过 --expected-conflict 提供 --json 返回的 error.details.conflict.token。", exit_code=5, details=exc.details,
+            ) from exc
+        if isinstance(exc, CliError) and (suffix == "validate" or not exc.retryable):
+            raise
+        if suffix == "validate":
+            raise CliError("service_unavailable", "无法连接本机工作台校验主题。", exit_code=3, retryable=True) from exc
+        raise CliError("theme_pack_result_unknown", "未能确认操作结果。请先用 theme list 核对，不要自动重试。",
+                       exit_code=3) from exc
 
 
 def _theme_pack_submit(args: argparse.Namespace, *, install: bool) -> dict[str, Any]:
     path = Path(args.file).expanduser().resolve()
     if not path.is_file():
         raise CliError("theme_pack_file_missing", f"主题扩展包不存在：{path}", exit_code=2)
-    if not args.no_start:
-        _ensure_services(args.api_base, args.web_base, timeout=args.start_timeout)
-    body, boundary = _multipart_theme_pack(path)
-    suffix = "" if install else "/validate"
-    payload = _request_json(
-        "POST",
-        f"{args.api_base.rstrip('/')}/theme-packs{suffix}",
-        body=body,
-        headers={
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "X-Local-Intent": "local-operator",
-        },
-        timeout=20,
-    )
+    fields = {}
+    if install and (args.action or args.expected_conflict):
+        if (len(args.action) != 1 or len(args.expected_conflict) != 1
+                or not re.fullmatch("[a-f0-9]{64}", args.expected_conflict[0])):
+            raise CliError("theme_pack_confirmation_required", "请先让作者确认本次冲突处理方式，再提供对应的一组操作和确认码。",
+                           exit_code=2)
+        fields = {"action": args.action[0], "expected_conflict": args.expected_conflict[0]}
+    body, boundary = _multipart_theme_pack(path, fields)
+    payload = _theme_pack_post(args, "install" if install else "validate", body, f"multipart/form-data; boundary={boundary}")
     manifest = payload.get("manifest") if isinstance(payload.get("manifest"), dict) else {}
     theme_id = str(manifest.get("id") or "")
     report = payload.get("delivery_report") or {}
@@ -1677,22 +1714,50 @@ def _theme_pack_submit(args: argparse.Namespace, *, install: bool) -> dict[str, 
         "theme_id": theme_id,
     }
     if install:
+        outcome = payload.get("outcome")
+        allowed = {None: ("installed", "unchanged"), "save_as": ("saved_as", "unchanged"), "replace": ("replaced",)}
+        undo_token = payload.get("undo_token")
+        if (outcome not in allowed[fields.get("action")] or (outcome == "replaced" and not undo_token)
+                or (undo_token is not None and not re.fullmatch("[a-f0-9]{64}", str(undo_token)))):
+            raise CliError("theme_pack_result_invalid", "未能确认安装结果。请先用 theme list 核对，不要自动重试。")
+        result["outcome"] = outcome
+        if undo_token:
+            result["undo_token"] = undo_token
         result["gallery_url"] = f"{args.web_base.rstrip('/')}/theme-gallery/{theme_id}"
         if args.open:
             result["opened"] = bool(webbrowser.open(str(result["gallery_url"]), new=2))
     return result
 
 
+def _theme_pack_undo(args: argparse.Namespace) -> dict[str, Any]:
+    from .theme_packs import THEME_PACK_ID_RE
+
+    if (len(args.theme_id) != 1 or not THEME_PACK_ID_RE.fullmatch(args.theme_id[0])
+            or len(args.expected_undo) != 1 or not re.fullmatch("[a-f0-9]{64}", args.expected_undo[0])):
+        raise CliError("theme_pack_confirmation_required", "请先让作者确认恢复上次替换前的主题，再提供对应的主题标识和撤销码。",
+                       exit_code=2)
+    theme_id = args.theme_id[0]
+    result = _theme_pack_post(args, f"{theme_id}/undo-replace",
+                              json.dumps({"expected_undo": args.expected_undo[0]}).encode(), "application/json")
+    if (result.get("outcome") != "restored" or not isinstance(result.get("manifest"), dict)
+            or result["manifest"].get("id") != theme_id):
+        raise CliError("theme_pack_result_invalid", "未能确认撤销结果。请先用 theme list 核对，不要自动重试。")
+    return {
+        "ok": True, "schema_version": "theme_pack_undo_result.v0.1", "theme_id": theme_id,
+        "outcome": result["outcome"], "manifest": result["manifest"], "delivery_report": result.get("delivery_report"),
+        "gallery_url": f"{args.web_base.rstrip('/')}/theme-gallery/{theme_id}",
+    }
+
+
 def _theme_pack_list(args: argparse.Namespace) -> dict[str, Any]:
-    if not args.no_start:
-        _ensure_services(args.api_base, args.web_base, timeout=args.start_timeout)
-    payload = _request_json("GET", f"{args.api_base.rstrip('/')}/theme-packs")
+    payload = _request_json("GET", _theme_pack_service(args), headers={"X-Local-Intent": "local-operator"}, local_only=True)
     items = payload.get("items") if isinstance(payload.get("items"), list) else []
     return {
         "ok": True,
         "schema_version": "theme_pack_list_result.v0.1",
         "count": len(items),
         "items": items,
+        "undo_tokens": payload.get("undo_tokens", {}),
         "gallery_url": f"{args.web_base.rstrip('/')}/theme-gallery",
     }
 
@@ -1821,14 +1886,24 @@ def build_parser() -> argparse.ArgumentParser:
         ("validate", "只校验主题扩展包，不写入本机主题库"),
         ("install", "校验并安装主题扩展包"),
     ):
-        command = theme_subparsers.add_parser(command_name, help=command_help)
+        command = theme_subparsers.add_parser(command_name, help=command_help, allow_abbrev=False)
         _add_connection_args(command)
         command.add_argument("--file", required=True)
         command.add_argument("--no-start", action="store_true")
         command.add_argument("--start-timeout", type=float, default=45)
         if command_name == "install":
             command.add_argument("--open", action="store_true")
+            command.add_argument("--action", action="append", default=[], choices=["save_as", "replace"],
+                                 help="仅在作者明确同意后另存或替换同标识主题")
+            command.add_argument("--expected-conflict", action="append", default=[], help="本次冲突的 conflict.token")
         command.add_argument("--json", action="store_true", dest="json_output")
+    undo = theme_subparsers.add_parser("undo-replace", help="作者确认后恢复上次替换前的本机主题", allow_abbrev=False)
+    _add_connection_args(undo)
+    undo.add_argument("--theme-id", action="append", required=True)
+    undo.add_argument("--expected-undo", action="append", required=True, help="本次替换返回的 undo_token")
+    undo.add_argument("--no-start", action="store_true")
+    undo.add_argument("--start-timeout", type=float, default=45)
+    undo.add_argument("--json", action="store_true", dest="json_output")
     theme_list = theme_subparsers.add_parser("list", help="列出已安装的本机主题扩展包")
     _add_connection_args(theme_list)
     theme_list.add_argument("--no-start", action="store_true")
@@ -1944,6 +2019,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         elif args.command == "theme" and args.theme_command == "validate":
             payload, exit_code = _theme_pack_submit(args, install=False), 0
         elif args.command == "theme" and args.theme_command == "review":
+            from .theme_packs import ThemePackError
             from .theme_review import build_theme_review
             try:
                 payload = build_theme_review(Path(args.file), Path(args.output), Path(args.image), [Path(p) for p in args.reference_image])
@@ -1951,10 +2027,14 @@ def run(argv: Sequence[str] | None = None) -> int:
                     raise CliError("theme_production_check_failed", "主题试样已保存，但声明布局未通过正式渲染入口检查，请先修复接入。",
                                    details={"production_check": payload.get("production_check"), "review_file": payload.get("review_file")})
                 exit_code = 0
+            except ThemePackError as exc:
+                raise CliError("theme_review_failed", str(exc), details={"field_errors": exc.field_errors}) from exc
             except (OSError, ValueError) as exc:
                 raise CliError("theme_review_failed", str(exc)) from exc
         elif args.command == "theme" and args.theme_command == "install":
             payload, exit_code = _theme_pack_submit(args, install=True), 0
+        elif args.command == "theme" and args.theme_command == "undo-replace":
+            payload, exit_code = _theme_pack_undo(args), 0
         elif args.command == "theme" and args.theme_command == "list":
             payload, exit_code = _theme_pack_list(args), 0
         elif args.command == "task" and args.task_command == "create":

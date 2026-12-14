@@ -105,6 +105,7 @@ powershell -ExecutionPolicy Bypass -File "{launcher}" task create --file "<absol
    - `next_action=fix_source`：读取返回的 `findings`，只修复其中明确的问题，再用同一幂等语义重试；不要因段落长或组件少而改写原稿。
    - `next_action=generate_editorial_brief`：继续下面的宿主规划步骤。
    - `next_action=human_review`：已有成稿。如本次附有待补的原图或用户要求换原图，按下面第 3 步交接图片即可；打开 `review_url` 后停止，不重交规划。
+   - 已定稿或已有草稿操作：只返回原工作台链接和当前状态，不重排、不重发。若为 `verify_wechat_backend`，先请作者核实微信草稿箱。
    - `idempotency_replayed=true`：说明复用了同一输入的既有任务，不要再创建副本。
 3. 读取核心生成的块 ID、Schema 和历史避重上下文：
 

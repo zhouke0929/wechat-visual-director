@@ -87,7 +87,13 @@ def test_partial_pack_api_and_gallery_report_missing_layouts(tmp_path, monkeypat
             return next(item for item in plan['visual_system_metadata']['available_visual_systems'] if item['value'] == manifest['id'])
         assert current_option()['layout_coverage']['status'] == 'partial'
         manifest['design_system']['layouts'] = json.loads((root / 'skills/wechat-visual-director/assets/theme-pack-template.json').read_text(encoding='utf-8'))['design_system']['layouts']
-        updated = client.post('/api/v1/theme-packs', headers=headers, files={'theme_file': ('theme.json', json.dumps(manifest).encode(), 'application/json')})
+        files = {'theme_file': ('theme.json', json.dumps(manifest).encode(), 'application/json')}
+        conflict = client.post('/api/v1/theme-packs', headers=headers, files=files)
+        assert conflict.status_code == 409
+        assert current_option()['layout_coverage']['status'] == 'partial'
+        token = conflict.json()['error']['details']['conflict']['token']
+        updated = client.post('/api/v1/theme-packs', headers=headers, files=files,
+                              data={'action': 'replace', 'expected_conflict': token})
         assert updated.status_code == 200, updated.text
         assert current_option()['layout_coverage']['status'] == 'complete'
 

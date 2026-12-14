@@ -18,6 +18,7 @@ type Props = EditorCallbacks & {
   flushEditsRef?: RefObject<(() => Promise<void>) | null>;
   onProofLoaded?: (bodyHash: string | null, conflict: boolean) => void;
   src: string;
+  themeKey?: string;
   title: string;
 };
 
@@ -63,6 +64,34 @@ function previewHash(src: string): string {
   } catch {
     return "";
   }
+}
+
+type ReadingAnchor = { selector: string; fraction: number; offset: number };
+
+function readingAnchor(doc: Document): ReadingAnchor | null {
+  const { scrollTop, clientHeight } = doc.documentElement;
+  if (scrollTop <= 0 || !clientHeight) return null; // Keep the full opening visible.
+  // Compare near the top even when the theme panel changes the viewport height.
+  // Only measure on theme navigation, never on every scroll through a long draft.
+  const line = Math.min(144, clientHeight / 2);
+  let nearest: ReadingAnchor | null = null;
+  let distance = Infinity;
+  for (const block of doc.querySelectorAll<HTMLElement>(
+    "main > [data-editor-block-ids], main > .image-slot-anchor[id], main > .source-image-anchor[id]",
+  )) {
+    const { top, bottom, height } = block.getBoundingClientRect();
+    if (!height || bottom <= 0 || top >= clientHeight) continue;
+    const offset = Math.max(top, Math.min(line, bottom));
+    const gap = Math.abs(line - offset);
+    if (gap >= distance) continue;
+    const ids = block.dataset.editorBlockIds;
+    if (!ids && !block.id) continue;
+    const selector = ids ? `[data-editor-block-ids="${CSS.escape(ids)}"]` : `#${CSS.escape(block.id)}`;
+    nearest = { selector, fraction: (offset - top) / height, offset };
+    distance = gap;
+    if (!gap) break;
+  }
+  return nearest;
 }
 
 const PROOF_FONT_SCALE = PREVIEW_PROFILES.proof.font_scale;
@@ -698,13 +727,14 @@ export function ResilientPreviewFrame({
   onSave,
   onSaveStateChange,
   src,
+  themeKey,
   title,
 }: Props) {
   const previewMode = useContext(ArticlePreviewModeContext);
   const currentMode = useRef(previewMode);
   currentMode.current = previewMode;
   const [navigationSrc, setNavigationSrc] = useState(src);
-  const previousRequest = useRef({ src, contentRevision });
+  const previousRequest = useRef({ src, contentRevision, themeKey });
   const editingRef = useRef(false);
   const readyProof = useRef<(() => void) | null>(null);
   const [retry, setRetry] = useState(0);
@@ -715,6 +745,7 @@ export function ResilientPreviewFrame({
   const frameRef = useRef<HTMLIFrameElement>(null);
   const lastScrollTopRef = useRef(0);
   const restoreScrollTopRef = useRef<number | null>(null);
+  const readingAnchorRef = useRef<ReadingAnchor | null>(null);
   const previousSrcRef = useRef(src);
   const scrollCleanupRef = useRef<(() => void) | null>(null);
   const editorDocumentRef = useRef(editorDocument);
@@ -735,14 +766,20 @@ export function ResilientPreviewFrame({
 
   useLayoutEffect(() => {
     const previous = previousRequest.current;
-    previousRequest.current = { src, contentRevision };
+    previousRequest.current = { src, contentRevision, themeKey };
     if (previous.src === src) return;
     const frame = frameRef.current;
     const doc = frame?.contentDocument;
     const target = new URL(src, window.location.href);
+    const themeChanged = themeKey && previous.themeKey && previous.themeKey !== themeKey;
+    // Refreshing the editor can append expected_body_hash before the initial
+    // iframe navigation completes. The checked URL still targets this proof.
+    if (themeChanged || target.hash || target.pathname !== new URL(previous.src, window.location.href).pathname) {
+      readingAnchorRef.current = themeChanged && doc && !target.hash ? readingAnchor(doc) : null;
+    }
     // Only a text edit in this same proof is eligible. Theme changes, image
     // actions, retries and explicit anchor navigation retain the native loader.
-    if (!frame || !doc?.documentElement.dataset.workbenchPreviewMode || !editable
+    if (themeChanged || !frame || !doc?.documentElement.dataset.workbenchPreviewMode || !editable
       || !contentRevision || contentRevision === previous.contentRevision
       || previewHash(src) !== previewHash(previous.src)
       || target.origin !== window.location.origin
@@ -790,7 +827,7 @@ export function ResilientPreviewFrame({
       abort.abort();
       readyProof.current = null;
     };
-  }, [src, contentRevision, editable]);
+  }, [src, contentRevision, editable, themeKey]);
 
   useLayoutEffect(() => {
     const previousSrc = previousSrcRef.current;
@@ -874,12 +911,16 @@ export function ResilientPreviewFrame({
     scrollCleanupRef.current = () => view.removeEventListener("scroll", track);
   }
 
-  function restoreFrameScroll(frame: HTMLIFrameElement, scrollTop: number | null) {
+  function restoreFrameScroll(frame: HTMLIFrameElement, scrollTop: number | null, anchor?: ReadingAnchor | null) {
     if (scrollTop === null) return;
     // The article enables smooth anchor scrolling. Restoration is not an
     // anchor click: apply it before revealing this document, without animating.
     try {
-      frame.contentWindow?.scrollTo({ top: scrollTop, behavior: "instant" });
+      const rect = anchor && frame.contentDocument?.querySelector(anchor.selector)?.getBoundingClientRect();
+      const top = anchor && rect?.height
+        ? readFrameScrollTop(frame) + rect.top + rect.height * anchor.fraction - anchor.offset
+        : scrollTop;
+      frame.contentWindow?.scrollTo({ top, behavior: "instant" });
     } catch {
       // Cross-origin previews cannot be restored; current previews are same-origin.
     }
@@ -904,7 +945,8 @@ export function ResilientPreviewFrame({
     const scrollTopToRestore = restoreScrollTopRef.current;
     restoreScrollTopRef.current = null;
     applyWorkbenchPreviewProfile(frame, previewMode, editable, editorDocumentRef.current, callbacksRef.current);
-    restoreFrameScroll(frame, scrollTopToRestore);
+    restoreFrameScroll(frame, scrollTopToRestore, readingAnchorRef.current);
+    readingAnchorRef.current = null;
     bindFrameScrollTracking(frame);
     const loadVersion = loadVersionRef.current;
     let images: HTMLImageElement[];

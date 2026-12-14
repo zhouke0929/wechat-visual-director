@@ -84,33 +84,55 @@ def main():
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            context = browser.new_context(permissions=["clipboard-read", "clipboard-write"])
+            context = browser.new_context(reduced_motion="reduce", permissions=["clipboard-read", "clipboard-write"])
             page = context.new_page()
             page.on("pageerror", lambda error: errors.append(str(error)))
+            catalog = json.loads((ROOT / "site/data/themes.json").read_text(encoding="utf-8"))["themes"]
+            expected = {item["id"]: item["label"] for item in catalog}
+            assert len(catalog) == len(expected) == 26
+            assert not {"浅浮雕按钮", "票面与副联"}.intersection(expected.values())
             for width in (1440, 405):
                 page.set_viewport_size({"width": width, "height": 1000})
                 page.goto(f"http://127.0.0.1:{args.site_port}", wait_until="networkidle")
                 page.screenshot(path=str(output / f"site-{width}-hero.png"))
-                page.locator("#faq").scroll_into_view_if_needed()
-                page.screenshot(path=str(output / f"site-{width}-faq.png"))
+                page.locator(".chapter-trigger").click()
+                page.locator('.section-nav a[href="#themes"]').click()
+                picker = page.locator("#themeCatalog")
+                picker.wait_for()
+                options = picker.locator("option").evaluate_all("options => options.map(o => [o.value, o.label])")
+                assert len(options) == len(expected) and dict(options) == expected
                 choices = page.locator("#themeChoices button")
-                choices.first.wait_for()
-                assert choices.count() == 26
-                assert page.get_by_role("button", name="浅浮雕按钮", exact=True).count() == 0
-                assert page.get_by_role("button", name="票面与副联", exact=True).count() == 0
-                for button in choices.all():
-                    button.click()
-                    live = page.locator("#themeLive")
-                    assert live.get_attribute("data-theme") == button.get_attribute("data-theme")
+                live = page.locator("#themeLive")
+                featured = choices.evaluate_all("buttons => buttons.map(b => b.dataset.theme)")
+                assert len(featured) == len(set(featured)) == 6 and set(featured) <= expected.keys()
+                assert choices.first.is_visible() == (width == 405)
+                assert page.locator("#nextTheme").is_visible() == (width == 1440)
+                for index, theme_id in enumerate(featured):
+                    if width == 1440:
+                        if index:
+                            page.locator("#nextTheme").click()
+                    else:
+                        choices.nth(index).click()
+                    assert live.get_attribute("data-theme") == picker.input_value() == theme_id
+                    assert choices.nth(index).get_attribute("aria-pressed") == "true"
+                for theme_id, name in expected.items():
+                    picker.select_option(theme_id)
+                    assert live.get_attribute("data-theme") == theme_id
+                    assert page.locator("#themeLiveLabel").inner_text() == name
                     assert live.locator("[data-gallery-production-article] > main").count() == 1
                     assert live.locator('[data-editor-block-type="quote"]').count() >= 1
                     assert live.locator("img").evaluate_all(
                         "imgs => Promise.all(imgs.map(img => img.decode())).then(() => true)"
                     )
-                page.locator("#custom-themes").scroll_into_view_if_needed()
+                page.locator(".chapter-trigger").click()
+                page.locator('.section-nav a[href="#custom-themes"]').click()
+                page.locator("#faq").wait_for()
+                page.locator("#faq").screenshot(path=str(output / f"site-{width}-faq.png"))
                 page.screenshot(path=str(output / f"site-{width}.png"))
                 page.locator("[data-copy-theme]").click()
-                assert "一整套新的主题" in page.evaluate("navigator.clipboard.readText()")
+                page.wait_for_function("document.querySelector('[data-copy-theme]').textContent.includes('已复制')")
+                theme_prompt = page.evaluate("navigator.clipboard.readText()")
+                assert "可复用的公众号主题" in theme_prompt and "正文保持可编辑" in theme_prompt
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "site horizontal overflow"
                 checks.append(f"site {width}: 26 themes, complete articles, loaded images, theme prompt")
 
@@ -215,11 +237,11 @@ def main():
                     checks.append(f"unavailable theme {width}: visible diagnostic, healthy themes retained, detail recovery")
 
             # Denied clipboard must offer the correct manual prompt, not install text.
-            page.goto(f"http://127.0.0.1:{args.site_port}", wait_until="networkidle")
+            page.goto(f"http://127.0.0.1:{args.site_port}/#custom-themes", wait_until="networkidle")
             page.evaluate("Object.defineProperty(navigator, 'clipboard', {value:{writeText:async()=>{throw Error('denied')}}, configurable:true}); document.execCommand=()=>false")
             page.locator('[data-copy-theme]').click()
             assert page.locator('#installDialog').is_visible()
-            assert "一整套新的主题" in page.locator('#installPromptText').input_value()
+            assert page.locator('#installPromptText').input_value() == theme_prompt
             page.locator('.dialog-close').click()
             page.locator('[data-copy-install]').first.click()
             assert "安装或升级完整" in page.locator('#installPromptText').input_value()

@@ -29,11 +29,12 @@ type DialogProps = {
   kicker: string;
   title: ReactNode;
   busy?: boolean;
+  dismissLabel?: string;
   onDismiss: () => void;
   children: ReactNode;
 };
 
-export function MediaDialog({ className, label, kicker, title, busy, onDismiss, children }: DialogProps) {
+export function MediaDialog({ className, label, kicker, title, busy, onDismiss, dismissLabel = "关闭", children }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const dialog = ref.current!;
@@ -57,7 +58,7 @@ export function MediaDialog({ className, label, kicker, title, busy, onDismiss, 
     >
       <header className="media-dialog-header">
         <div><span>{kicker}</span><h3>{title}</h3></div>
-        <button className="workspace-button" disabled={busy} onClick={onDismiss} type="button">关闭</button>
+        <button className="workspace-button" disabled={busy} onClick={onDismiss} type="button">{dismissLabel}</button>
       </header>
       {children}
     </dialog>,

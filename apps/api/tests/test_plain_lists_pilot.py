@@ -4,17 +4,15 @@ from __future__ import annotations
 import json
 import os
 import re
-import threading
-import time
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
-import uvicorn
 from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 
+from browser_server import browser_server
 from host_fixture import bind_brief
 from midnight_theme_fixture import midnight_manifest
 from test_api_workflow import _png_bytes
@@ -234,7 +232,7 @@ def _check_delivery(markup: str) -> None:
     assert "静态说明" in article and "保留加粗" in article and "example.invalid" in markup
 
 
-@pytest.mark.parametrize("theme", ("light_reading", "pop_poster", "color_paper_corners", CUSTOM_BULLETS))
+@pytest.mark.parametrize("theme", ("light_reading", "pop_poster", "cinematic_story", "color_paper_corners", CUSTOM_BULLETS))
 def test_ordinary_lists_workbench_edits_duplicate_by_index_and_delivers(tmp_path, monkeypatch, theme):
     required = os.environ.get("WVD_REQUIRE_LIST_PILOT_BROWSER") == "1"
     workbench = Path(os.environ.get("VISUAL_DIRECTOR_WEB_DIST") or ROOT / "apps/web/dist")
@@ -257,7 +255,6 @@ def test_ordinary_lists_workbench_edits_duplicate_by_index_and_delivers(tmp_path
                                      api_base="https://wechat-pilot.invalid", requester=remote)
     app = create_app(str(tmp_path / "pilot.db"), image_provider=ManualImageProvider(),
                      wechat_publisher=publisher)
-    server = worker = None
     try:
         with TestClient(app) as client:
             if theme in CUSTOM_THEMES:
@@ -265,16 +262,7 @@ def test_ordinary_lists_workbench_edits_duplicate_by_index_and_delivers(tmp_path
             task_url, plan, (ordered, bullets, actions, _) = _prepare_task(client, theme)
             assert REF not in client.get(plan["preview_url"]).text
         monkeypatch.delenv(STEP_SWITCH)
-        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
-        worker = threading.Thread(target=server.run, daemon=True)
-        worker.start()
-        deadline = time.monotonic() + 12
-        while not server.started:
-            assert worker.is_alive() and time.monotonic() < deadline
-            time.sleep(.05)
-        port = server.servers[0].sockets[0].getsockname()[1]
-        base = f"http://127.0.0.1:{port}"
-        with playwright.sync_playwright() as browser_runtime:
+        with browser_server(app) as base, playwright.sync_playwright() as browser_runtime:
             try:
                 browser = browser_runtime.chromium.launch(headless=True)
             except playwright.Error as error:
@@ -354,8 +342,5 @@ def test_ordinary_lists_workbench_edits_duplicate_by_index_and_delivers(tmp_path
             finally:
                 browser.close()
     finally:
-        if server is not None and worker is not None:
-            server.should_exit = True
-            worker.join(timeout=10)
         app.state.repository.connection.close()
         _configure_registry(tmp_path / "clean")

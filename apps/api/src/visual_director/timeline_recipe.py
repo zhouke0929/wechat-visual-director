@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from .render_pilot import current_theme_styles_enabled
 from .semantic_content import BoundSemanticContent, SemanticField, field_inline
 
 if TYPE_CHECKING:
@@ -109,9 +110,10 @@ def render_timeline(content: BoundSemanticContent, variant: str, colors: dict[st
             f'<p style="margin:0;color:{ink};font-size:15px;font-weight:700;line-height:1.78;">{after}</p></section></section>'
         )
     if variant == "vector_shift":
+        label_ink = recipe.before_label_ink if recipe and current_theme_styles_enabled() else None
         return (
             f'<section style="{timeline_margin(recipe, 34)}padding:4px 0 8px;">'
-            f'<section style="width:80%;padding:15px 17px;border-radius:4px 28px 28px 18px;background-color:{accent_pale};"><span style="color:{accent};font-size:10px;font-weight:800;">变化前</span><p style="margin:7px 0 0;color:{ink};font-size:14px;line-height:1.77;">{before}</p></section>'
+            f'<section style="width:80%;padding:15px 17px;border-radius:4px 28px 28px 18px;background-color:{accent_pale};"><span style="color:{label_ink or accent};font-size:10px;font-weight:800;">变化前</span><p style="margin:7px 0 0;color:{ink};font-size:14px;line-height:1.77;">{before}</p></section>'
             f'<p style="height:29px;margin:0 0 0 47%;border-left:2px dotted {secondary};"><span style="display:inline-block;width:8px;height:8px;margin:20px 0 0 -5px;border-radius:50%;background-color:{secondary};"></span></p>'
             f'<section style="width:80%;margin-left:12%;padding:15px 17px;border-radius:28px 4px 18px 28px;background:linear-gradient(135deg,{secondary_pale},{pale});box-shadow:5px 5px 0 {sky_pale};"><span style="color:{primary};font-size:10px;font-weight:800;">变化后</span><p style="margin:7px 0 0;color:{ink};font-size:14px;font-weight:650;line-height:1.77;">{after}</p></section>'
             f'</section>'

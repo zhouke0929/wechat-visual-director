@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 from .component_catalog import VISUAL_SYSTEM_ORDER
-from .component_presentation import resolve_component_recipe
+from .component_presentation import LIST_SLOT_ROLES, resolve_component_recipe
 from .parser import ParsedArticle
 from .generated_theme import render_generated_semantic
 from .logic_path_renderer import render_logic_path
@@ -215,6 +215,9 @@ def render_bound_component(
     generated = render_generated_semantic(content, config or {})
     if generated is not None:
         return generated
+    if component_type in LIST_SLOT_ROLES and renderer_pilot_enabled():
+        selected = resolve_component_recipe(config or {}, component_type)
+        recipe = selected if selected.default_variant == variant else None
     extended = render_extended_semantic(
         content, variant, colors, quiet_folio=quiet_folio, recipe=recipe,
     )

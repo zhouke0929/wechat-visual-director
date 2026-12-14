@@ -105,13 +105,13 @@ def test_review_rejects_invalid_image_before_creating_output(tmp_path):
 
 def test_offline_review_does_not_initialize_or_change_theme_registry(tmp_path):
     from visual_director import theme_packs
-    previous = (theme_packs._pack_dir, theme_packs._reserved_ids, theme_packs._core_components, dict(theme_packs._installed))
+    previous = (theme_packs._pack_dir, theme_packs._reserved_ids, dict(theme_packs._installed))
     theme = tmp_path / 'theme.json'
     theme.write_text(json.dumps(manifest()), encoding='utf-8')
     photo = tmp_path / 'photo.png'
     Image.new('RGB', (10, 10)).save(photo)
     build_theme_review(theme, tmp_path / 'review', photo)
-    assert previous == (theme_packs._pack_dir, theme_packs._reserved_ids, theme_packs._core_components, dict(theme_packs._installed))
+    assert previous == (theme_packs._pack_dir, theme_packs._reserved_ids, dict(theme_packs._installed))
 
 
 def test_review_cli_reports_error_as_json_without_starting_service(tmp_path, capsys):

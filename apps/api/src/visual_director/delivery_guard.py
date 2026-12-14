@@ -6,7 +6,12 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import Any
 
+from .image_selection import adopted_candidate, is_adopted
 from .publication import hash_json
+
+
+class VersionConflictError(RuntimeError):
+    """The caller's view is no longer the edition being read or saved."""
 
 
 @dataclass(frozen=True)
@@ -15,6 +20,24 @@ class DeliverySnapshot:
     plan: dict[str, Any] | None
     replacements: list[dict[str, Any]]
     states: list[dict[str, Any]]
+
+    def matches_body(self, proof: dict[str, Any]) -> bool:
+        """Copy and edit exclude the cover. Older clipboard clients omit only the hash."""
+        guard = self.guard
+        return bool(guard and all(guard[key] == proof.get(key) for key in
+                                 ("task_id", "plan_id", "plan_revision", "content_revision"))
+                    and (proof.get("body_hash") is None or proof["body_hash"] == guard["body_hash"]))
+
+    def require_freeze_version(self, task_version: int, content_revision: int | None, *,
+                               plan_id: str, plan_revision: int) -> None:
+        """Run on the rendering snapshot and again inside the commit transaction."""
+        if self.task["version"] != task_version:
+            raise VersionConflictError("任务已被更新，请刷新后重试")
+        if (not self.plan or self.plan["id"] != plan_id or self.plan["revision"] != plan_revision):
+            raise VersionConflictError("方案已在其他位置更新，请读取最新方案后再冻结")
+        if (content_revision is not None
+                and int(self.task["content_edits"].get("revision") or 0) != content_revision):
+            raise VersionConflictError("正文仍有较新的自动保存结果，请刷新后再冻结")
 
     @cached_property
     def guard(self) -> dict[str, Any] | None:
@@ -32,12 +55,11 @@ class DeliverySnapshot:
         # compare the image at each actual position, including repeated uses.
         adopted = []
         for state in self.states:
-            if state["decision"] not in {"accepted", "replaced"}:
+            if not is_adopted(state):
                 continue
-            selected_id = state["selected_candidate_id"]
-            digest = next((c["output_sha256"] for c in state["candidates"]
-                           if c["id"] == selected_id), None)
-            adopted.append((state["image_slot_id"], selected_id, digest))
+            candidate = adopted_candidate(state)
+            adopted.append((state["image_slot_id"], state.get("selected_candidate_id"),
+                            candidate["output_sha256"] if candidate else None))
         source = [(r["block_id"], r["id"], r["output_sha256"])
                   for r in self.replacements if r["asset_role"] == "body_image"]
         cover = [(r["id"], r["output_sha256"])

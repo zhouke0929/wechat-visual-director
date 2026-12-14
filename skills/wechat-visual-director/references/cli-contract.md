@@ -69,6 +69,8 @@
 
 - `theme validate` 返回字段校验与 `delivery_report`（组件交付预演、风险项和微信实测状态），不写入本机主题库。本地通过不等于微信保存后已验证。
 - `theme install` 成功时返回 `valid=true`、`installed=true`、`theme_id` 与 `gallery_url`。只有这些字段同时成立才可以声称主题已安装。
+- `outcome=unchanged` 表示本机已有相同内容。`theme_pack_conflict` 时，向作者说明本机版与新文件的差别；未获选择就保留原版，不擅改 ID、不自动覆盖。确认后给同一安装命令追加 `--action save_as`（另存）或 `--action replace`（替换），以及 `--expected-conflict "<error.details.conflict.token>"`。若版本已变，重新核对，不自动重试。
+- 替换只保留最近一次撤销。作者明确要求撤销时，核对 `theme list --json` 中的当前主题，执行 `theme undo-replace --theme-id "<id>" --expected-undo "<undo_tokens[id]>" --json`；已有稿件仍用各自的主题快照。
 - `theme list` 只列本机用户扩展包；官方主题在主题样本册中始终可用。
 - `theme_pack_invalid` 的 `details.field_errors` 是可修复字段清单。编译/资产/正式渲染阻断为 `theme_pack_delivery_blocked`，写入失败为 `theme_pack_install_failed`，不得将它们报成成功；按 [主题包契约](theme-packs.md) 核对旧主题和备份。只修对应问题后重试，不绕过校验，不直接写主题目录。
 - 旧稿升级后，方案的 `render_refresh_available=true` 表示可在工作台点击“更新主题渲染”。API 对当前主题 PATCH `/api/v1/article-tasks/{task_id}/plans/{plan_id}/theme`，提交当前 `visual_system`、`expected_plan_revision` 和 `refresh_current=true`，只更新渲染，保留保存的主题配置、正文与配图。冻结稿须先由用户继续编辑，旧冻结版本保留；更新后仍须重新人工确认，不自动创建微信草稿。
@@ -94,6 +96,7 @@
 - `next_action=fix_source`：读取同一 JSON 中未解决的 `findings`，只修复明确的 Markdown 问题，不编造事实。
 - `next_action=generate_editorial_brief`：读取 `task context`，由当前宿主 Agent 或可选子智能体生成 Brief，在根级原样带回本次的 `context.source_binding`。标识不符时重读目标任务并重新规划，不直接替换标识。
 - `next_action=human_review`：把 `review_url` 交给用户，暂停 Agent 自主操作。
+- 重复导入已定稿的任务时，`task create` 和 `task status` 都按原任务进度提示。遇到 `ready_to_confirm` 或草稿相关状态，交还原工作台链接，不重新排版、不自动提交或重试。若为 `verify_wechat_backend`，请作者先核实微信草稿箱。
 - `next_action=generate_images_with_host`：仅当当前宿主暴露原生生图工具时，逐条执行 `requests[]` 并用 `image import` 回传；否则返回 `host_image_generation_unavailable`。
 - `next_action=revise_cover_from_saved_article`：本次没有可画的封面请求。用户已要求生成封面时，按[宿主生图桥接](host-images.md)读取已保存正文、修订构思，再取封面请求。组合请求中正文图仍可执行时，顶层动作仍为 `generate_images_with_host`，封面的恢复动作单独返回。
 - `next_action=host_image_handoff_blocked`：当前没有可执行请求；读取 `blocked_targets` 后停止，禁止自行补写 Prompt、生图或改走普通上传。

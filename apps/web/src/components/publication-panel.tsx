@@ -2,6 +2,7 @@
 
 import { useEffect, useImperativeHandle, useRef, useState, type RefObject } from "react";
 import { absoluteApiUrl, getTask, PublicationMetadataConflict } from "@/lib/api";
+import { metadataPending, sameDraft } from "@/lib/edit-guards";
 import { listLocalEdits, localEditPrefix, newEditId } from "@/lib/local-edits";
 import { ArticlePreviewViewport } from "@/components/article-preview-viewport";
 import { ResilientPreviewFrame } from "@/components/resilient-preview-frame";
@@ -85,11 +86,6 @@ function describeBlockers(blockers: PublicationBlocker[]) {
   });
 }
 
-function sameDraft(a: PublicationMetadata, b: PublicationMetadata) {
-  return a.author === b.author && a.digest === b.digest
-    && a.content_source_url === b.content_source_url && a.show_cover_pic === b.show_cover_pic;
-}
-
 type DraftCopy = { key: string; version: number; value: PublicationMetadata };
 
 function localDrafts(prefix: string): DraftCopy[] {
@@ -154,10 +150,11 @@ export function PublicationPanel({
   const fieldsRef = useRef<HTMLDetailsElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
 
+  function isDirty() {
+    return metadataPending(confirmed.current, latest.current, uncertain.current, saving.current !== null);
+  }
+
   useImperativeHandle(syncRef, () => {
-    // A → B → A can look clean while B is still in flight or its ACK was lost.
-    const isDirty = () => saving.current !== null || uncertain.current !== null
-      || !sameDraft(confirmed.current, latest.current);
     return {
       isDirty,
       current: () => confirmed.current,
@@ -192,7 +189,8 @@ export function PublicationPanel({
   }, [prefix]);
 
   async function saveUntilCurrent() {
-    while (uncertain.current || !sameDraft(confirmed.current, latest.current)) {
+    // This loop owns the active save; only unresolved writes or further edits need another pass.
+    while (metadataPending(confirmed.current, latest.current, uncertain.current)) {
       // Do not start a follow-up write from an editor the author has left.
       if (!detailsRef.current) throw new Error("已离开发布信息编辑页");
       const sent = latest.current;
@@ -238,7 +236,7 @@ export function PublicationPanel({
     latest.current = next;
     setMetadata(next);
     window.clearTimeout(timer.current);
-    if (!saving.current && !uncertain.current && sameDraft(confirmed.current, next)) {
+    if (!isDirty()) {
       removeCopy(copyKey.current);
       setSaveState("saved");
       return true;

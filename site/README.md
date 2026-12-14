@@ -79,27 +79,24 @@ if both clipboard paths fail, show a selectable prompt in an accessible dialog.
 The manual dialog must show the prompt associated with the clicked button,
 whether installation or custom-theme creation.
 
-Browser regression (Playwright + Microsoft Edge; no workbench or private data):
-
-The editorial version is currently a local design review. The legacy showcase
-harness below still assumes 26 individual theme buttons and homepage iframes;
-update those assertions and the promotional capture path before publishing.
-This version has been checked in the in-app browser at 320, 393, 768, 1024 and
-1440 pixels, including all 26 selections, fixed phone geometry, specimen
-switching, video playback and both copy actions.
+Browser regression (public fixtures only; build `apps/web` first for the
+workbench gallery). From the repository root:
 
 ```bash
-python scripts/check-product-showcase-ui.py --artifacts tmp/showcase
-python scripts/test_theme_gallery_browser.py
+python -m pip install -e "apps/api[dev,browser]"
+python -m playwright install chromium
+python scripts/check-product-showcase-ui.py --channel chromium --artifacts .tmp/showcase
+python scripts/test_theme_gallery_browser.py --with-unavailable-fixture
 ```
 
-By default it routes public assets from this checkout inside the test browser,
+The first script routes public assets from this checkout inside the test browser,
 so no server is required. Pass `--url http://127.0.0.1:<port>/` to test a running
-preview or the deployed site. It checks all themes at five widths, six viewport
-widths overall, keyboard selection, direct theme links, phone scroll boundaries
-and narrow-screen fit, copy layout stability,
-manual-copy fallback, catalog retry and no-JS
-article links. Use `--refresh-theme-image` after a theme-gallery change to
+preview or the deployed site. It checks all themes at six viewport sizes,
+desktop card navigation, featured choices where visible, the complete theme
+selector, phone scroll boundaries, article dialogs, manual-copy fallback,
+catalog retry and no-JS article links. The second script serves the gallery
+from an isolated local fixture and checks recovery when a sample is unavailable.
+Use `--refresh-theme-image` after a theme-gallery change to
 refresh only the README gallery screenshot. `--refresh-promotional-assets` refreshes the hero,
 article excerpts and theme screenshots used in README/social sharing; do not
 overwrite approved art. README keeps three visual groups: finished editions,

@@ -1,37 +1,61 @@
 "use client";
 
-import { themeCoverageLabel } from "@/lib/theme-coverage";
+import { themeReview } from "@/lib/theme-coverage";
 import { groupThemes, themeGroupLabel } from "@/lib/theme-groups";
 import { WorkspacePageIntro } from "@/components/workspace-page";
 import { WorkbenchHeader } from "@/components/workbench-header";
+import { PanelRetry } from "@/components/panel-retry";
+import ImportDialog, { type PendingThemeChange } from "./import-dialog";
 
 import Link from "@/lib/router";
 import { ChangeEvent, MouseEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { deleteThemePack, getThemeGallerySummary, installThemePack, themePackExportUrl } from "@/lib/api";
-import type { ThemeGallerySummary } from "@/lib/types";
+import { deleteThemePack, getThemeGallerySummary, installThemePack, themePackExportUrl, ThemeConflict, undoThemeReplacement } from "@/lib/api";
+import type { ThemeGallerySummary, ThemeImportResult } from "@/lib/types";
 import styles from "./theme-gallery.module.css";
 
 export default function ThemeGalleryPage() {
   const [themes, setThemes] = useState<ThemeGallerySummary[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [activeCollection, setActiveCollection] = useState<"official" | "custom">("official");
+  const [sample, setSample] = useState("");
+  const [activeCollection, setCollection] = useState<"official" | "custom">(
+    () => new URLSearchParams(window.location.search).get("collection") === "custom" ? "custom" : "official",
+  );
   const [activeGroup, setActiveGroup] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<PendingThemeChange | null>(null);
+  const [reload, setReload] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const sequence = useRef(0);
+
+  function setActiveCollection(collection: typeof activeCollection) {
+    setCollection(collection);
+    const url = new URL(window.location.href);
+    if (collection === "custom") url.searchParams.set("collection", "custom");
+    else url.searchParams.delete("collection");
+    window.history.replaceState(window.history.state, "", url);
+  }
 
   useLayoutEffect(() => { window.scrollTo(0, 0); }, []);
 
   const refresh = async () => {
-    const collection = await getThemeGallerySummary();
-    setThemes(collection);
-    setLoaded(true);
-    return collection;
+    const request = ++sequence.current;
+    try {
+      const collection = await getThemeGallerySummary();
+      if (sequence.current !== request) return;
+      setThemes(collection);
+      setLoaded(true);
+      setReload(false);
+    } catch {
+      if (sequence.current === request) setReload(true);
+    }
   };
 
   useEffect(() => {
-    refresh().catch((reason: Error) => setError(reason.message));
+    void refresh();
+    return () => { sequence.current++; };
   }, []);
 
   const officialThemes = useMemo(() => themes.filter((theme) => theme.source !== "custom"), [themes]);
@@ -43,39 +67,58 @@ export default function ThemeGalleryPage() {
     ? officialGroups.find((group) => group.label === activeGroup)?.options ?? officialThemes
     : collectionThemes;
 
-  const handleInstall = async (event: ChangeEvent<HTMLInputElement>) => {
+  const handleInstall = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
-    if (!file) return;
+    if (file) void writeTheme(() => installThemePack(file), file);
+  };
+
+  async function writeTheme(write: () => Promise<ThemeImportResult>, file?: File) {
+    if (busy) return;
     setBusy(true);
     setError("");
     setNotice("");
+    setSample("");
     try {
-      const installed = await installThemePack(file);
-      const collection = await refresh();
+      const result = await write();
+      const action = {
+        installed: "已导入", replaced: "已替换，可在卡片上撤销", saved_as: "已另存，原主题已保留",
+        unchanged: "已在主题库中，没有重复导入", restored: "已恢复到上一版",
+      }[result.outcome];
+      const kept = result.delivery_report?.installation_warnings?.includes("original_theme_file_retained");
+      setNotice(`「${result.manifest.name}」${action}。${kept ? "原来的损坏文件已保留。" : ""}`);
+      setSample(result.manifest.id);
       setActiveCollection("custom");
-      const coverage = collection.find((theme) => theme.id === installed.id)?.delivery_report?.coverage;
-      setNotice(coverage?.status === "partial"
-        ? `${installed.name} 已安装为未完成试样（${coverage.covered_count}/${coverage.total_count}），请让 Agent 补齐剩余布局。`
-        : `${installed.name} 已通过本地交付检查并安装到本机，请查看整篇视觉效果；微信保存效果仍需单独核对。`);
+      await refresh();
+      setPending(null);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "主题扩展包安装失败");
+      if (reason instanceof ThemeConflict && file) {
+        setPending({ type: "import", file, conflict: reason.conflict });
+        return;
+      }
+      setPending(null);
+      setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : "未收到操作结果，请先核对主题库。");
+      await refresh();
     } finally {
       setBusy(false);
     }
-  };
+  }
 
   const handleDelete = async (event: MouseEvent, theme: ThemeGallerySummary) => {
     event.preventDefault();
     event.stopPropagation();
-    if (!window.confirm(`从本机删除“${theme.label}”？文章内容不会被删除。`)) return;
+    if (!theme.revision || !window.confirm(`从本机删除“${theme.label}”及其备份？文章内容不会被删除。`)) return;
     setBusy(true);
+    setError("");
+    setNotice("");
+    setSample("");
     try {
-      await deleteThemePack(theme.id);
+      await deleteThemePack(theme.id, theme.revision);
       await refresh();
       setNotice(`${theme.label} 已从本机主题库移除。`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "删除失败");
+      await refresh();
     } finally {
       setBusy(false);
     }
@@ -119,20 +162,31 @@ export default function ThemeGalleryPage() {
             ref={fileInput}
             type="file"
           />
-          <button className="workspace-button" disabled={busy} onClick={() => fileInput.current?.click()} type="button" title="仅接收声明式主题扩展包，不执行 CSS 或脚本">
-            {busy ? "正在校验…" : "导入主题扩展包"}
+          <button className="workspace-button" ref={trigger} disabled={busy} onClick={() => fileInput.current?.click()} type="button" title="仅接收声明式主题扩展包，不执行 CSS 或脚本">
+            {busy ? "正在处理…" : "导入主题扩展包"}
           </button>
         </div>
       </nav>
 
-      {error ? <p className={styles.error}>{error}</p> : null}
-      {notice ? <p className={styles.notice}>{notice}</p> : null}
+      {error ? <p role="alert" className={styles.error}>{error}</p> : null}
+      {notice ? <p role="status" className={styles.notice}>{notice}
+        {sample && <Link href={`/theme-gallery/${sample}`}>查看样张 →</Link>}
+      </p> : null}
+      {reload && <div className={styles.feedback}><PanelRetry label="主题库" pending={busy}
+        message="主题列表没有刷新，请先重新加载。" retry={async () => { setBusy(true); await refresh(); setBusy(false); }} /></div>}
+      {pending && <ImportDialog change={pending} busy={busy} dismiss={() => {
+        setPending(null);
+        if (pending.type === "import") requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
+      }}
+        onImport={(file, decision) => void writeTheme(() => installThemePack(file, decision))}
+        onUndo={(id, token) => void writeTheme(() => undoThemeReplacement(id, token))}
+      />}
       {unavailableThemes.length > 0 && <section className={styles.error} role="status" aria-label="暂不可用的主题">
         <strong>{unavailableThemes.length} 个自定义主题暂不可用，正常主题仍可浏览。</strong>
         <ul>{unavailableThemes.map((theme) => <li key={theme.id}>{theme.label}：{theme.diagnostic?.message}（{theme.diagnostic?.code}）</li>)}</ul>
         <p>请让 Agent 检查这些主题并修复后重新导入；原文件没有被自动删除。</p>
       </section>}
-      {!error && !loaded ? <p className={styles.loading}>正在装订主题样本……</p> : null}
+      {!reload && !error && !loaded ? <p className={styles.loading}>正在装订主题样本……</p> : null}
 
       {activeCollection === "custom" && loaded && !error && customThemes.length === 0 ? (
         <section className={styles.emptyCollection}>
@@ -157,19 +211,22 @@ export default function ThemeGalleryPage() {
         </div>
       )}
 
-      {visibleThemes.length > 0 && <section className={styles.themeGrid} aria-label={`${activeCollection === "official" ? "官方" : "我的"}视觉主题`}>
-        {visibleThemes.map((theme, index) => (
+      {visibleThemes.length > 0 && <section className={`${styles.themeGrid} ${activeCollection === "custom" ? styles.customGrid : ""}`} aria-label={`${activeCollection === "official" ? "官方" : "我的"}视觉主题`}>
+        {visibleThemes.map((theme, index) => {
+          const review = theme.source === "custom" ? themeReview(theme.delivery_report) : null;
+          const undoToken = theme.undo_token;
+          return (
           <article className={styles.themeCard} key={theme.id}>
             <Link className={styles.cardLink} href={`/theme-gallery/${theme.id}`}>
               <div className={styles.cardTop}>
                 <span>{String(index + 1).padStart(2, "0")}</span>
-                <small>{theme.source === "custom" ? "我的主题" : themeGroupLabel(theme)}</small>
+                <small>{review?.status ?? themeGroupLabel(theme)}</small>
               </div>
               <div className={styles.palette} aria-label={`${theme.label}色板`}>
                 {theme.palette.map((color, i) => <i key={i} style={{ backgroundColor: color }} />)}
               </div>
               <h2>{theme.label}</h2>
-              {theme.delivery_report?.coverage && <p className={styles.coverage}>{themeCoverageLabel(theme.delivery_report.coverage)}</p>}
+              {review?.layout && <p className={styles.coverage}>{review.layout}</p>}
               <p className={styles.description}>{theme.description}</p>
               <p className={styles.cardTags}>{theme.ideal_for.join(" · ")}</p>
               {theme.source !== "custom" && (
@@ -181,16 +238,19 @@ export default function ThemeGalleryPage() {
             </Link>
             {theme.source === "custom" && (
               <footer className={styles.cardFooter}>
-                <span>{foundationCount(theme) + theme.semantic_component_count} 个部件</span>
+                {undoToken ? <button className={styles.undo} type="button" disabled={busy || reload} onClick={() =>
+                  setPending({ type: "undo", id: theme.id, name: theme.label, token: undoToken })}>撤销替换</button>
+                  : <span>{foundationCount(theme) + theme.semantic_component_count} 个部件</span>}
                 <div className={styles.cardActions}>
                   <button onClick={(event) => handleExport(event, theme)} type="button">导出</button>
-                  <button disabled={busy} onClick={(event) => handleDelete(event, theme)} type="button">删除</button>
-                  <Link className={styles.detailLink} href={`/theme-gallery/${theme.id}`}>{theme.delivery_report?.coverage?.status === "partial" ? "查看试样 →" : "查看主题 →"}</Link>
+                  <button disabled={busy || reload || !theme.revision} onClick={(event) => handleDelete(event, theme)} type="button">删除</button>
+                  <Link className={styles.detailLink} href={`/theme-gallery/${theme.id}`}>查看样张 →</Link>
                 </div>
               </footer>
             )}
           </article>
-        ))}
+          );
+        })}
       </section>}
     </main>
   );

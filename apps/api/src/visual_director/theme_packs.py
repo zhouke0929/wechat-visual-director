@@ -7,19 +7,24 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 import threading
+import uuid
 import zipfile
+from contextlib import contextmanager
 from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, Iterable
 
 from .theme_layouts import validate_layouts
+from .theme_pack_v1 import THEME_PACK_SCHEMA_VERSION, V1_THEME_COMPONENTS
 
 
-THEME_PACK_SCHEMA_VERSION = "visual_director.theme_pack.v1"
 THEME_PACK_FILE_NAME = "theme.json"
+_STATE_FILE = ".theme-state.json"
+_ORIGINAL_FILE = ".unavailable-original.json"
 THEME_PACK_MAX_BYTES = 2 * 1024 * 1024
 ORIGINAL_BUNDLED_THEME_IDS = (
     "weekend_fieldnotes",
@@ -107,52 +112,146 @@ GENERATED_DENSITIES = ("airy", "balanced", "compact")
 
 class ThemePackError(ValueError):
     def __init__(self, message: str, *, field_errors: list[dict[str, str]] | None = None,
-                 code: str = "theme_pack_invalid", delivery_report: dict[str, Any] | None = None):
+                 code: str = "theme_pack_invalid", delivery_report: dict[str, Any] | None = None,
+                 conflict: dict[str, Any] | None = None):
         super().__init__(message)
         self.field_errors = field_errors or []
         self.code = code
         self.delivery_report = delivery_report
+        self.conflict = conflict
 
 
 _lock = threading.RLock()
 _pack_dir: Path | None = None
 _reserved_ids: frozenset[str] = frozenset()
-_core_components: tuple[str, ...] = ()
 _installed: dict[str, dict[str, Any]] = {}
 _load_errors: list[dict[str, Any]] = []
+
+
+def _protected_ids() -> frozenset[str]:
+    from .component_catalog import VISUAL_SYSTEM_ORDER
+
+    return _reserved_ids.union(VISUAL_SYSTEM_ORDER, RETIRED_OFFICIAL_THEME_IDS)
+
+
+def _check_entry(path: Path, *, directory: bool = False) -> None:
+    info = path.lstat()
+    expected = stat.S_ISDIR if directory else stat.S_ISREG
+    if (not expected(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or (not directory and info.st_nlink > 1)):
+        raise OSError("Not a plain theme file or directory")
+
+
+def _check_owned_directory(path: Path) -> None:
+    _check_entry(path, directory=True)
+    for child in path.iterdir():
+        if child.name not in {THEME_PACK_FILE_NAME, _STATE_FILE, _ORIGINAL_FILE}:
+            raise OSError("Unrecognized file in theme directory")
+        _check_entry(child)
+
+
+@contextmanager
+def _writer(root: Path):
+    # Keep the empty lock outside the pack inventory. Closing the handle also
+    # releases ownership on process death. Never unlink a lock with waiters.
+    try:
+        path = root.with_name(f".{root.name}.lock")
+        if os.path.lexists(path):
+            _check_entry(path)
+        with path.open("a+b") as handle:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            # A killed process can leave only the backup between two renames.
+            for backup in root.glob(".*.backup"):
+                theme_id = backup.name[1:-len(".backup")]
+                if not THEME_PACK_ID_RE.fullmatch(theme_id) or theme_id in _protected_ids():
+                    continue
+                destination = root / theme_id
+                if not os.path.lexists(destination):
+                    try:
+                        _check_owned_directory(backup)
+                        _check_entry(backup / THEME_PACK_FILE_NAME)
+                        os.replace(backup, destination)
+                    except OSError:
+                        # Keep the unresolved backup. It blocks this id only.
+                        continue
+            yield
+    except OSError as exc:
+        raise ThemePackError("无法完成主题文件操作，已有主题或其备份已保留。请检查文件后重试。",
+                             code="theme_pack_install_failed") from exc
 
 
 def configure_theme_packs(
     pack_dir: Path,
     *,
     reserved_ids: Iterable[str],
-    core_components: Iterable[str],
+    core_components: Iterable[str] | None = None,
 ) -> None:
-    global _pack_dir, _reserved_ids, _core_components, _installed, _load_errors
+    # Legacy callers may pass core_components. The v1 contract is not registry state.
+    global _pack_dir, _reserved_ids
     with _lock:
         _pack_dir = pack_dir.resolve()
         _reserved_ids = frozenset(str(value) for value in reserved_ids)
-        _core_components = tuple(str(value) for value in core_components)
         _pack_dir.mkdir(parents=True, exist_ok=True)
-        loaded: dict[str, dict[str, Any]] = {}
-        errors = []
-        for manifest_path in sorted(_pack_dir.glob(f"*/{THEME_PACK_FILE_NAME}")):
-            if manifest_path.parent.name.startswith("."):
-                continue  # Never register transaction staging or backup folders.
-            if manifest_path.parent.name in BUNDLED_THEME_IDS or manifest_path.parent.name in RETIRED_OFFICIAL_THEME_IDS:
-                continue  # Keep a pre-promotion local copy on disk without shadowing the official one.
-            try:
-                manifest = validate_theme_pack_manifest(
-                    json.loads(manifest_path.read_text(encoding="utf-8-sig"))
-                )
-            except (OSError, UnicodeError, json.JSONDecodeError, ThemePackError) as exc:
-                errors.append({"id": f"unavailable:{manifest_path.parent.name}", "label": manifest_path.parent.name,
-                               "code": "theme_pack_load_failed", "message": "主题文件无法加载，请修复后重新导入。原文件未删除。",
-                               "field_errors": getattr(exc, "field_errors", [])})
-                continue
-            loaded[manifest["id"]] = manifest
-        _installed = loaded
-        _load_errors = errors
+        try:
+            with _writer(_pack_dir):
+                _reload_registry(_pack_dir)
+        except ThemePackError as exc:
+            if exc.code != "theme_pack_install_failed":
+                raise
+            # A read-only installation can still display the live themes.
+            # Actual writes never use this fallback.
+            _reload_registry(_pack_dir)
+
+
+@contextmanager
+def theme_pack_read():
+    """Keep a group of registry reads on the same in-process generation."""
+    with _lock:
+        yield
+
+
+def _reload_registry(root: Path, *, writing: str | None = None) -> None:
+    global _installed, _load_errors
+    loaded: dict[str, dict[str, Any]] = {}
+    errors = []
+    protected_ids = _protected_ids()
+    for manifest_path in sorted(root.glob(f"*/{THEME_PACK_FILE_NAME}")):
+        if manifest_path.parent.name.startswith("."):
+            continue  # Never register transaction staging or backup folders.
+        if manifest_path.parent.name.lower() in protected_ids:
+            continue  # Keep a pre-promotion local copy on disk without shadowing the official one.
+        try:
+            _check_entry(manifest_path.parent, directory=True)
+            _check_entry(manifest_path)
+            manifest = validate_theme_pack_manifest(
+                json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+            )
+            if manifest_path.parent.name != manifest["id"]:
+                raise OSError("Theme directory and manifest id do not match")
+        except (OSError, ValueError, RecursionError) as exc:
+            if manifest_path.parent.name == writing:
+                if isinstance(exc, OSError):
+                    raise
+                # A diagnosed, invalid v1 file can be repaired by reimport.
+                # Do not silently treat a newly unreadable theme as absent.
+                if not any(item["id"] == f"unavailable:{writing}" for item in _load_errors):
+                    raise _changed() from exc
+            fields = getattr(exc, "field_errors", [])
+            reason = next((e["message"] for e in fields if e["field"] == "base_theme"), None)
+            message = reason or "主题文件无法加载，请修复后重新导入"
+            errors.append({"id": f"unavailable:{manifest_path.parent.name}", "label": manifest_path.parent.name,
+                           "code": "theme_pack_load_failed", "message": f"{message}。原文件未删除。",
+                           "field_errors": fields})
+            continue
+        loaded[manifest["id"]] = manifest
+    _installed = loaded
+    _load_errors = errors
 
 
 def theme_pack_directory() -> Path:
@@ -316,11 +415,11 @@ def _validate_generated_design_system(
 
 def validate_theme_pack_manifest(payload: Any, *, reserved_ids: Iterable[str] | None = None,
                                  core_components: Iterable[str] | None = None) -> dict[str, Any]:
-    # Offline tools validate against the official catalog without initializing
-    # or mutating the user's installed-theme registry.
-    reserved = (_reserved_ids | frozenset(BUNDLED_THEME_IDS) | RETIRED_OFFICIAL_THEME_IDS
-                if reserved_ids is None else frozenset(reserved_ids))
-    components = _core_components if core_components is None else tuple(core_components)
+    from .component_catalog import LEGACY_VISUAL_SYSTEM_ORDER, VISUAL_SYSTEM_ORDER
+
+    # Offline checks may supply their own reserved namespace. Reserving a name
+    # never makes it a valid parent, and retired names cannot be reclaimed.
+    reserved = _protected_ids() if reserved_ids is None else RETIRED_OFFICIAL_THEME_IDS.union(reserved_ids)
     if not isinstance(payload, dict):
         raise ThemePackError("主题扩展包清单必须是 JSON 对象")
     manifest = copy.deepcopy(payload)
@@ -353,7 +452,9 @@ def validate_theme_pack_manifest(payload: Any, *, reserved_ids: Iterable[str] | 
     theme_id = _short_text(manifest, "id", errors, maximum=48)
     if theme_id and not THEME_PACK_ID_RE.fullmatch(theme_id):
         _field_error(errors, "id", "只能使用小写字母、数字和下划线，并以字母开头")
-    if theme_id in reserved:
+    if theme_id in RETIRED_OFFICIAL_THEME_IDS:
+        _field_error(errors, "id", f"主题标识 {theme_id} 已为旧稿保留，请使用其他标识")
+    elif theme_id in reserved:
         _field_error(errors, "id", "不能覆盖官方主题")
 
     name = _short_text(manifest, "name", errors, maximum=32)
@@ -362,7 +463,12 @@ def validate_theme_pack_manifest(payload: Any, *, reserved_ids: Iterable[str] | 
     version = _short_text(manifest, "version", errors, maximum=32)
     author = _short_text(manifest, "author", errors, maximum=60)
     base_theme = _short_text(manifest, "base_theme", errors, maximum=48)
-    if base_theme and base_theme not in reserved:
+    # Shipped JSON packs inherit directly from code themes. A user pack can
+    # inherit either kind of active official theme, never another user pack.
+    parents = LEGACY_VISUAL_SYSTEM_ORDER if theme_id in BUNDLED_THEME_IDS else VISUAL_SYSTEM_ORDER
+    if base_theme in RETIRED_OFFICIAL_THEME_IDS:
+        _field_error(errors, "base_theme", f"父主题 {base_theme} 已下架，请改用当前可选的官方主题")
+    elif base_theme and base_theme not in parents:
         _field_error(errors, "base_theme", "必须继承一套现有官方主题")
 
     ideal_for = _text_list(manifest, "ideal_for", errors, maximum=6)
@@ -453,8 +559,9 @@ def validate_theme_pack_manifest(payload: Any, *, reserved_ids: Iterable[str] | 
         if component_contract.get("mode") != "inherit":
             _field_error(errors, "component_contract.mode", "v1 只允许 inherit")
         coverage = component_contract.get("coverage")
-        if coverage != list(components):
-            _field_error(errors, "component_contract.coverage", "必须覆盖全部标准语义组件且顺序一致")
+        # Keep the keyword for existing tools, but never let callers redefine v1.
+        if coverage != list(V1_THEME_COMPONENTS):
+            _field_error(errors, "component_contract.coverage", "必须按 v1 契约的顺序覆盖全部标准语义组件")
         if component_contract.get("edit_contract") != "semantic_dom_v1":
             _field_error(errors, "component_contract.edit_contract", "必须是 semantic_dom_v1")
 
@@ -462,7 +569,9 @@ def validate_theme_pack_manifest(payload: Any, *, reserved_ids: Iterable[str] | 
     if forbidden:
         _field_error(errors, "manifest", f"不允许可执行或结构覆盖字段：{', '.join(sorted(forbidden))}")
     if errors:
-        raise ThemePackError("主题扩展包未通过校验", field_errors=errors)
+        # Plain-text CLI output has no field_errors panel.
+        reason = next((e["message"] for e in errors if e["field"] in {"id", "base_theme"}), None)
+        raise ThemePackError(reason or "主题扩展包未通过校验", field_errors=errors)
 
     normalized_manifest = {
         "schema_version": THEME_PACK_SCHEMA_VERSION,
@@ -481,7 +590,7 @@ def validate_theme_pack_manifest(payload: Any, *, reserved_ids: Iterable[str] | 
         "tone": tone,
         "component_contract": {
             "mode": "inherit",
-            "coverage": list(components),
+            "coverage": list(V1_THEME_COMPONENTS),
             "edit_contract": "semantic_dom_v1",
         },
     }
@@ -504,12 +613,11 @@ def theme_pack_load_errors() -> list[dict[str, Any]]:
 
 @lru_cache(maxsize=len(BUNDLED_THEME_IDS))
 def _bundled_theme_pack(theme_id: str) -> dict[str, Any]:
-    from .component_catalog import CORE_THEME_COMPONENTS, LEGACY_VISUAL_SYSTEM_ORDER
+    from .component_catalog import LEGACY_VISUAL_SYSTEM_ORDER
 
     resource = files(__package__).joinpath("bundled_themes", f"{theme_id}.json")
     manifest = validate_theme_pack_manifest(json.loads(resource.read_text(encoding="utf-8")),
-                                            reserved_ids=LEGACY_VISUAL_SYSTEM_ORDER,
-                                            core_components=CORE_THEME_COMPONENTS)
+                                            reserved_ids=LEGACY_VISUAL_SYSTEM_ORDER)
     if manifest["id"] != theme_id:
         raise ThemePackError("内置主题文件与官方目录不一致")
     return manifest
@@ -609,7 +717,7 @@ def _read_pack_bytes(content: bytes, filename: str) -> dict[str, Any]:
     if suffix == ".json":
         try:
             return json.loads(content.decode("utf-8-sig"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (ValueError, RecursionError) as exc:
             raise ThemePackError("主题 JSON 无法解析") from exc
     if suffix not in {".zip", ".vdtheme"}:
         raise ThemePackError("只支持 .json、.zip 或 .vdtheme 主题扩展包")
@@ -638,7 +746,9 @@ def _read_pack_bytes(content: bytes, filename: str) -> dict[str, Any]:
             return json.loads(archive.read(candidate_info).decode("utf-8-sig"))
     except zipfile.BadZipFile as exc:
         raise ThemePackError("主题扩展包不是有效压缩文件") from exc
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except ThemePackError:
+        raise
+    except (ValueError, RecursionError) as exc:
         raise ThemePackError("theme.json 无法解析") from exc
 
 
@@ -666,56 +776,252 @@ def validate_theme_pack_delivery_bytes(content: bytes, filename: str) -> tuple[d
     return manifest, check_theme_pack_delivery(manifest)
 
 
-def install_theme_pack_bytes(content: bytes, filename: str, *, with_report: bool = False) -> dict[str, Any]:
-    # All checks finish before any filesystem/cache mutation, including updates.
-    manifest, report = validate_theme_pack_delivery_bytes(content, filename)
+def _changed() -> ThemePackError:
+    return ThemePackError("主题或待导入文件有变化，请重新核对后再操作。", code="theme_pack_changed")
+
+
+def _digest(*parts: Any) -> str:
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _revision(directory: Path, *, expected_manifest: dict[str, Any] | None = None) -> str | None:
+    if not os.path.lexists(directory):
+        if os.path.lexists(directory.with_name(f".{directory.name}.backup")):
+            raise OSError("Unresolved theme backup")
+        return None
+    _check_owned_directory(directory)
+    raw = (directory / THEME_PACK_FILE_NAME).read_bytes()
+    if expected_manifest is not None:
+        live = validate_theme_pack_manifest(json.loads(raw.decode("utf-8-sig")))
+        if live != expected_manifest:
+            return None
+    state = directory / _STATE_FILE
+    original = directory / _ORIGINAL_FILE
+    # Legacy installations only have theme.json. All new writes add a unique
+    # generation, so A → B → A never reactivates the first confirmation.
+    return _digest(str(directory), hashlib.sha256(raw).hexdigest(),
+                   hashlib.sha256(state.read_bytes()).hexdigest() if state.exists() else None,
+                   hashlib.sha256(original.read_bytes()).hexdigest() if original.exists() else None)
+
+
+def theme_pack_revision(theme_id: str, *, expected_manifest: dict[str, Any] | None = None) -> str | None:
     with _lock:
-        destination = theme_pack_directory() / manifest["id"]
-        temporary = None
-        backup = destination.with_name(f".{destination.name}.backup")
+        current = _installed.get(theme_id)
+        if not current or (expected_manifest is not None and current != expected_manifest):
+            return None
         try:
-            temporary = Path(tempfile.mkdtemp(prefix=f".{manifest['id']}.", dir=theme_pack_directory()))
-            (temporary / THEME_PACK_FILE_NAME).write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            if backup.exists() and not destination.exists():
-                # An interrupted rollback left the old theme in its backup.
-                os.replace(backup, destination)
-            if backup.exists():
-                shutil.rmtree(backup)
-            if destination.exists():
-                os.replace(destination, backup)
-            try:
-                os.replace(temporary, destination)
-            except OSError:
-                if backup.exists() and not destination.exists():
-                    os.replace(backup, destination)
-                raise
-            _installed[manifest["id"]] = manifest
-            _load_errors[:] = [item for item in _load_errors if item["id"] != f"unavailable:{manifest['id']}"]
-            if backup.exists():
-                try:
-                    shutil.rmtree(backup)
-                except OSError:
-                    report["installation_warnings"] = ["old_theme_backup_retained"]
-        except OSError as exc:
-            raise ThemePackError("主题写入未完成，未确认安装成功；已有主题或其备份保持保留。", code="theme_pack_install_failed") from exc
-        finally:
-            if temporary is not None and temporary.exists():
-                shutil.rmtree(temporary, ignore_errors=True)
-    result = {"manifest": manifest, "delivery_report": report} if with_report else manifest
-    return copy.deepcopy(result)
+            return _revision(theme_pack_directory() / theme_id, expected_manifest=current)
+        except (OSError, ValueError, RecursionError):
+            return None
 
 
-def delete_theme_pack(theme_id: str) -> bool:
-    if theme_id in _reserved_ids or theme_id in BUNDLED_THEME_IDS:
-        raise ThemePackError("官方主题不能删除")
-    destination = theme_pack_directory() / theme_id
-    if not destination.is_dir():
-        return False
-    shutil.rmtree(destination)
+def _undo_info(directory: Path, current: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
+    try:
+        state = json.loads((directory / _STATE_FILE).read_text(encoding="utf-8"))
+        if not isinstance(state, dict) or "previous" not in state:
+            return None
+        previous = validate_theme_pack_manifest(state["previous"])
+        token = _digest(state["generation"], current, previous)
+        if previous["id"] == current["id"] and state["undo_token"] == token:
+            return previous, token
+    except (KeyError, ValueError, OSError, RecursionError):
+        pass  # Damaged undo data must not disable the live theme.
+    return None
+
+
+def theme_pack_undo_token(theme_id: str, *, expected_manifest: dict[str, Any] | None = None) -> str | None:
     with _lock:
+        current = _installed.get(theme_id)
+        if not current or (expected_manifest is not None and expected_manifest != current):
+            return None
+        directory = theme_pack_directory() / theme_id
+        try:
+            _check_owned_directory(directory)
+            live = validate_theme_pack_manifest(json.loads((directory / THEME_PACK_FILE_NAME).read_text(encoding="utf-8-sig")))
+            info = _undo_info(directory, current) if live == current else None
+        except (ValueError, OSError, RecursionError):
+            return None
+        return info[1] if info else None
+
+
+def _remove_backup(backup: Path) -> None:
+    if os.path.lexists(backup):
+        _check_owned_directory(backup)
+        shutil.rmtree(backup)
+
+
+def _stage_original(destination: Path, temporary: Path, *, repairing: bool) -> None:
+    # The original may not even be UTF-8. Preserve its bytes, never an
+    # arbitrary tree, and carry it forward independently of one-level undo.
+    saved = destination / _ORIGINAL_FILE
+    if not repairing and not saved.exists():
+        return
+    source = destination / THEME_PACK_FILE_NAME if repairing else saved
+    _check_entry(source)
+    raw = source.read_bytes()
+    if repairing and saved.exists() and saved.read_bytes() != raw:
+        raise ThemePackError("已保留另一份损坏的原文件，请先备份两份文件再修复。",
+                             code="theme_pack_install_failed")
+    staged = temporary / _ORIGINAL_FILE
+    staged.write_bytes(raw)
+    if staged.read_bytes() != raw:
+        raise OSError("Incomplete original theme backup")
+
+
+def _publish(manifest: dict[str, Any], report: dict[str, Any], revision: str | None,
+             previous: dict[str, Any] | None = None, *, repairing: bool = False) -> str | None:
+    """Swap the manifest and its one-step undo together under the writer lock."""
+    destination = theme_pack_directory() / manifest["id"]
+    backup = destination.with_name(f".{destination.name}.backup")
+    state: dict[str, Any] = {"generation": uuid.uuid4().hex}
+    if previous:
+        state.update(previous=previous, undo_token=_digest(state["generation"], manifest, previous))
+    temporary = Path(tempfile.mkdtemp(prefix=f".{manifest['id']}.", dir=theme_pack_directory()))
+    try:
+        if revision is not None:
+            _stage_original(destination, temporary, repairing=repairing)
+        if repairing:
+            report.setdefault("installation_warnings", []).append("original_theme_file_retained")
+        for filename, value in ((THEME_PACK_FILE_NAME, manifest), (_STATE_FILE, state)):
+            payload = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+            path = temporary / filename
+            path.write_text(payload, encoding="utf-8")
+            if path.read_text(encoding="utf-8") != payload:
+                raise OSError("Incomplete theme write")
+        if _revision(destination) != revision:
+            raise _changed()
+        if revision is not None:
+            _remove_backup(backup)
+            os.replace(destination, backup)
+        try:
+            os.replace(temporary, destination)
+        except OSError:
+            if revision is not None and not os.path.lexists(destination):
+                os.replace(backup, destination)
+            raise
+        _installed[manifest["id"]] = manifest
+        _load_errors[:] = [item for item in _load_errors if item["id"] != f"unavailable:{manifest['id']}"]
+        try:
+            _remove_backup(backup)
+        except OSError:
+            report.setdefault("installation_warnings", []).append("old_theme_backup_retained")
+    finally:
+        if temporary.exists():
+            shutil.rmtree(temporary, ignore_errors=True)
+    return state.get("undo_token")
+
+
+def _conflict(current: dict[str, Any], incoming: dict[str, Any], revision: str) -> dict[str, Any]:
+    def summary(manifest):
+        return {key: manifest[key] for key in ("id", "name", "version", "palette", "description")}
+
+    return {"current": copy.deepcopy(summary(current)), "incoming": summary(incoming),
+            "changed_fields": sorted(key for key in current.keys() | incoming.keys()
+                                     if current.get(key) != incoming.get(key)),
+            "token": _digest(revision, current, incoming)}
+
+
+def _copy_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
+    # A stable id makes an identical save-as retry idempotent even on restart.
+    stem = f"_copy_{_digest(manifest)[:10]}"
+
+    def copy_at(index: int) -> dict[str, Any]:
+        suffix = stem + (f"_{index}" if index > 1 else "")
+        label = f"（副本 {index}）" if index > 1 else "（副本）"
+        return {**manifest, "id": manifest["id"][:48 - len(suffix)] + suffix,
+                "name": manifest["name"][:32 - len(label)] + label}
+
+    # An earlier occupied slot may now be free. Look for the existing copy
+    # before assigning the first free name.
+    for item in _installed.values():
+        match = re.search(stem + r"(?:_([0-9]+))?$", item["id"])
+        if match and item == copy_at(int(match[1] or 1)):
+            return item
+    names = {item["name"] for item in _installed.values()}
+    index = 1
+    while True:
+        candidate = copy_at(index)
+        if (candidate["id"] not in _protected_ids() and candidate["name"] not in names
+                and not os.path.lexists(theme_pack_directory() / candidate["id"])):
+            return validate_theme_pack_manifest(candidate)
+        index += 1
+
+
+def install_theme_pack_bytes(content: bytes, filename: str, *, with_report: bool = False,
+                             action: str | None = None, expected_conflict: str | None = None) -> dict[str, Any]:
+    # Keep the original delivery gate ahead of any mutation, even on updates.
+    manifest, report = validate_theme_pack_delivery_bytes(content, filename)
+    if action not in (None, "replace", "save_as") or (action is None) != (expected_conflict is None):
+        raise _changed()
+    with _lock, _writer(theme_pack_directory()):
+        root = theme_pack_directory()
+        revision = _revision(root / manifest["id"])
+        _reload_registry(root, writing=manifest["id"])  # Another process may have written since startup.
+        current = _installed.get(manifest["id"])
+        outcome = "installed"
+        if current is not None and current != manifest:
+            conflict = _conflict(current, manifest, revision)
+            if action is None:
+                raise ThemePackError("已有同标识、内容不同的主题。请另存为新主题，或确认替换。",
+                                     code="theme_pack_conflict", conflict=conflict)
+            if expected_conflict != conflict["token"]:
+                raise _changed()
+            if action == "save_as":
+                manifest = _copy_manifest(manifest)
+                revision = _revision(root / manifest["id"])
+                current = _installed.get(manifest["id"])
+                if revision is not None and current != manifest:
+                    raise _changed()
+                report = check_theme_pack_delivery(manifest)
+                outcome = "saved_as"
+            else:
+                outcome = "replaced"
+        elif action is not None:
+            raise _changed()
+        if current == manifest:
+            outcome = "unchanged"
+            undo = theme_pack_undo_token(manifest["id"])
+        else:
+            undo = _publish(manifest, report, revision, previous=current,
+                            repairing=revision is not None and current is None)
+        result = {"manifest": manifest, "delivery_report": report, "outcome": outcome}
+        if undo:
+            result["undo_token"] = undo
+        return copy.deepcopy(result if with_report else manifest)
+
+
+def undo_theme_pack_replace(theme_id: str, expected_undo: str) -> dict[str, Any]:
+    with _lock, _writer(theme_pack_directory()):
+        if not expected_undo or not THEME_PACK_ID_RE.fullmatch(theme_id) or theme_id in _protected_ids():
+            raise _changed()
+        directory = theme_pack_directory() / theme_id
+        revision = _revision(directory)
+        _reload_registry(theme_pack_directory())
+        current = _installed.get(theme_id)
+        info = _undo_info(directory, current) if current else None
+        if not info or info[1] != expected_undo:
+            raise _changed()
+        previous = info[0]
+        report = check_theme_pack_delivery(previous)
+        _publish(previous, report, revision)
+        return copy.deepcopy({"manifest": previous, "delivery_report": report, "outcome": "restored"})
+
+
+def delete_theme_pack(theme_id: str, *, expected_revision: str | None = None) -> bool:
+    with _lock, _writer(theme_pack_directory()):
+        if not THEME_PACK_ID_RE.fullmatch(theme_id) or theme_id.lower() in _protected_ids():
+            raise ThemePackError("不能删除官方主题或无效的主题标识")
+        destination = theme_pack_directory() / theme_id
+        if expected_revision is not None and expected_revision != _revision(destination):
+            raise _changed()
+        if not os.path.lexists(destination):
+            return False
+        _check_owned_directory(destination)
+        _remove_backup(destination.with_name(f".{theme_id}.backup"))
+        shutil.rmtree(destination)
         _installed.pop(theme_id, None)
         _load_errors[:] = [item for item in _load_errors if item["id"] != f"unavailable:{theme_id}"]
-    return True
+        return True
 
 
 def export_theme_pack(theme_id: str) -> bytes:

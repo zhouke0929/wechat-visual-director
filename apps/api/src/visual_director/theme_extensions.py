@@ -9,7 +9,9 @@ from .heading_numbers import has_explicit_heading_number
 from .logic_path_content import LogicPathField, marker_alignment_css, step_field_attributes, step_field_text
 from .ordinary_list_content import ListValue, OrdinaryListField, ordinary_list_row
 from .semantic_content import BoundSemanticContent, SemanticField, bind_semantic_content
-from .component_presentation import ComponentRecipe
+from .component_presentation import ComponentRecipe, resolve_component_recipe
+from .cinema_lists import render_storyboard
+from .render_pilot import renderer_pilot_enabled
 from .timeline_recipe import timeline_field, timeline_margin
 from .parser import ParsedArticle
 from .reading_rules import LIST_BODY, STEP_BODY, apply_reading_css
@@ -337,10 +339,10 @@ def _palette(palette: dict[str, str]) -> dict[str, str]:
     }
 
 
-def _sticker(name: str, style: str, alt: str = "") -> str:
+def _sticker(name: str, style: str, alt: str = "", *, max_width: str = "100%") -> str:
     return (
         f'<img src="/api/v1/theme-assets/{html.escape(name)}" alt="{html.escape(alt)}" '
-        f'style="display:block;max-width:100%;height:auto;{style}" />'
+        f'style="display:block;max-width:{max_width};height:auto;{style}" />'
     )
 
 
@@ -352,12 +354,13 @@ def _sticker_overlay(
     translate_y: str = "-42%",
     opacity: str = ".84",
     rotate: str = "0deg",
+    max_width: str = "100%",
 ) -> str:
     """Overlay a decoration without letting its transparent canvas add whitespace."""
     return (
         '<section data-decoration-layer="overlay" '
         f'style="height:0;line-height:0;overflow:visible;text-align:{align};">'
-        f'{_sticker(name, f"display:inline-block;width:{width};margin:0 2%;opacity:{opacity};transform:translateY({translate_y}) rotate({rotate});vertical-align:top;")}'
+        f'{_sticker(name, f"display:inline-block;width:{width};margin:0 2%;opacity:{opacity};transform:translateY({translate_y}) rotate({rotate});vertical-align:top;", max_width=max_width)}'
         '</section>'
     )
 
@@ -631,6 +634,16 @@ def _payload_html(
 ) -> str:
     kind = payload["kind"]
     label = COMPONENT_LABELS.get(component_type, component_type)
+    if grammar == "cinema" and kind == "list" and recipe and recipe.layout == "storyboard_track":
+        # The slate is part of the route header, not an extra overlay on every list.
+        return render_storyboard(
+            component_type, label, payload.get("ordered"), p, recipe,
+            _list_payload_rows(payload["items"], item_inline),
+            _list_paragraph_renderer(payload["items"], component_type),
+            heading=_list_heading(grammar, component_type, label),
+            clapper=_sticker_overlay("cinema-clapper.png", "23%", max_width="76px",
+                                     translate_y="-64%", opacity=".88") if component_type == "logic_path" else "",
+        )
     if grammar in REDESIGNED_GRAMMARS:
         return _decorate_payload(
             grammar,
@@ -1042,8 +1055,12 @@ def render_extended_list(
     if theme_id is None:
         return None
     payload = {"kind": "list", "items": items, "ordered": ordered}
-    component_type = semantic_role
-    return _payload_html(EXTENDED_THEME_KITS[theme_id]["grammar"], component_type, payload, _palette(config["palette"]), quiet_folio=config.get("theme_id") == "oriental_archive")
+    grammar = EXTENDED_THEME_KITS[theme_id]["grammar"]
+    recipe = None
+    if grammar == "cinema" and renderer_pilot_enabled():
+        recipe = resolve_component_recipe(config, "ordered_list" if ordered else "unordered_list")
+    return _payload_html(grammar, semantic_role, payload, _palette(config["palette"]),
+                         quiet_folio=config.get("theme_id") == "oriental_archive", recipe=recipe)
 
 
 def _distinct_table(rows: list[list[str]], grammar: str, p: dict[str, str], *, quiet_folio: bool = False, reading: ReadingProfile | None = None) -> str | None:

@@ -86,6 +86,8 @@ export type ThemeGalleryItem = {
   theme_group_order?: number;
   base_theme: string;
   pack_version?: string;
+  revision?: string | null;
+  undo_token?: string | null;
   wechat_acceptance?: {
     status: "owner_reported_pass";
     paths: Array<"clipboard" | "api_draft">;
@@ -95,6 +97,7 @@ export type ThemeGalleryItem = {
     coverage?: ThemeLayoutCoverage;
     local_delivery: "blocking" | "review_required" | "static_pass" | "not_checked";
     wechat_saved_roundtrip: "not_verified";
+    installation_warnings?: string[];
     capabilities: Record<string, string[]>;
     rehearsal: { status: "pass" | "blocking" | "not_applicable"; production?: { status: string; checked_roles: string[] } };
     design_review?: { status: string; unchanged_template_roles: string[] };
@@ -117,7 +120,21 @@ export type ThemeGalleryItem = {
 };
 
 export type ThemeGallerySummary = Pick<ThemeGalleryItem, "id" | "label" | "english" | "description" | "ideal_for" | "palette" | "source" | "theme_group" | "theme_group_order" | "semantic_component_count" | "diagnostic" | "availability" | "delivery_report">
-  & Partial<Pick<ThemeGalleryItem, "foundation_specimens" | "rhythm_primitives">> & { foundation_count?: number };
+  & Partial<Pick<ThemeGalleryItem, "foundation_specimens" | "rhythm_primitives" | "pack_version" | "revision" | "undo_token" | "wechat_acceptance">> & { foundation_count?: number };
+
+export type ThemeImportConflict = {
+  current: Pick<ThemePackManifest, "id" | "name" | "version" | "palette" | "description">;
+  incoming: ThemeImportConflict["current"];
+  changed_fields: string[];
+  token: string;
+};
+
+export type ThemeImportResult = {
+  manifest: ThemePackManifest;
+  delivery_report: ThemeGalleryItem["delivery_report"];
+  outcome: "installed" | "unchanged" | "saved_as" | "replaced" | "restored";
+  undo_token?: string;
+};
 
 export type ThemePackManifest = {
   schema_version: "visual_director.theme_pack.v1";

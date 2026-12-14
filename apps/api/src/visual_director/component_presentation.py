@@ -6,6 +6,7 @@ or the IDs of the themes that happen to use the component.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from math import isfinite
@@ -19,6 +20,9 @@ class ComponentRecipe:
     outer_before_px: int | float | None = None
     outer_after_px: int | float | None = None
     field_sizes_px: Mapping[str, int | float] = field(default_factory=lambda: MappingProxyType({}))
+    emphasis_fill: str | None = None
+    emphasis_ink: str | None = None
+    before_label_ink: str | None = None
 
     def field_css(self, style: str, field: str) -> str:
         size = self.field_sizes_px.get(field)
@@ -48,11 +52,19 @@ class ComponentRecipe:
 
 _EMPTY = ComponentRecipe()
 _FIELDS = {"before_after_timeline": frozenset({"left", "right"})}
+PLAIN_LIST_ROLES = frozenset({"ordered_list", "unordered_list"})
+LIST_SLOT_ROLES = frozenset({"logic_path", "numbered_insight", "action_checklist", "section_summary"})
 
 
 def _number(value: object, lower: int, upper: int, key: str) -> int | float:
     if type(value) not in (int, float) or not lower <= value <= upper or not isfinite(value):
         raise ValueError(f"Invalid component recipe {key}: expected a number in [{lower}, {upper}]")
+    return value
+
+
+def _ink(value: object, key: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        raise ValueError(f"Invalid component recipe {key}: expected #RRGGBB")
     return value
 
 
@@ -62,6 +74,29 @@ def _parse(raw: object) -> dict[str, ComponentRecipe]:
         raise ValueError("Invalid component_recipes snapshot: expected version 1 and a roles object")
     recipes: dict[str, ComponentRecipe] = {}
     for role, definition in raw["roles"].items():
+        if isinstance(definition, Mapping) and definition.get("layout") == "storyboard_track":
+            # Ordinary lists have no selectable slot variant. Semantic slots must
+            # match both the saved artwork and the user's current variant.
+            variant = f"cinematic_story__{role}" if role in LIST_SLOT_ROLES else None
+            keys = {"layout", "field_sizes_px"} | ({"default_variant"} if variant else set())
+            sizes = definition.get("field_sizes_px")
+            if ((role not in PLAIN_LIST_ROLES and variant is None) or set(definition) != keys
+                    or definition.get("default_variant") != variant
+                    or not isinstance(sizes, Mapping) or set(sizes) != {"item"}):
+                raise ValueError(f"Invalid or unsupported component recipe: {role}")
+            recipes[role] = ComponentRecipe(
+                layout="storyboard_track", default_variant=variant,
+                field_sizes_px=MappingProxyType({"item": _number(sizes["item"], 10, 42, "item")}),
+            )
+            continue
+        if role == "paragraph":
+            if definition == {"emphasis_fill": "secondary_pale"}:
+                recipes[role] = ComponentRecipe(emphasis_fill="secondary_pale")
+            elif isinstance(definition, Mapping) and set(definition) == {"emphasis_ink"}:
+                recipes[role] = ComponentRecipe(emphasis_ink=_ink(definition["emphasis_ink"], "paragraph.emphasis_ink"))
+            else:
+                raise ValueError(f"Invalid or unsupported component recipe: {role}")
+            continue
         if role == "logic_path":
             # Allow only artwork/layout pairs implemented by a projector.
             if not isinstance(definition, Mapping) or definition not in (
@@ -73,13 +108,16 @@ def _parse(raw: object) -> dict[str, ComponentRecipe]:
             recipes[role] = ComponentRecipe(layout=definition["layout"], default_variant=definition["default_variant"])
             continue
         if (role not in _FIELDS or not isinstance(definition, Mapping) or not definition
-                or set(definition) - {"layout", "default_variant", "outer_before_px", "outer_after_px", "field_sizes_px"}):
+                or set(definition) - {"layout", "default_variant", "outer_before_px", "outer_after_px", "field_sizes_px",
+                                      "before_label_ink"}):
             raise ValueError(f"Invalid or unsupported component recipe: {role}")
         layout = definition.get("layout")
         default_variant = definition.get("default_variant")
         if ("layout" in definition) != ("default_variant" in definition):
             raise ValueError(f"{role} requires layout and default_variant together")
         if "layout" in definition:
+            if "before_label_ink" in definition:
+                raise ValueError("before_label_ink applies only to the native vector_shift timeline")
             from .component_catalog import allowed_variants
             from .timeline_recipe import TIMELINE_LAYOUTS
             if not isinstance(layout, str) or layout not in TIMELINE_LAYOUTS:
@@ -92,6 +130,7 @@ def _parse(raw: object) -> dict[str, ComponentRecipe]:
             raise ValueError(f"Invalid {role} field_sizes_px: expected named authored fields")
         recipes[role] = ComponentRecipe(
             layout=layout, default_variant=default_variant,
+            before_label_ink=_ink(definition["before_label_ink"], "before_label_ink") if "before_label_ink" in definition else None,
             outer_before_px=_number(definition["outer_before_px"], 0, 64, "outer_before_px") if "outer_before_px" in definition else None,
             outer_after_px=_number(definition["outer_after_px"], 0, 64, "outer_after_px") if "outer_after_px" in definition else None,
             field_sizes_px=MappingProxyType({k: _number(v, 10, 42, k) for k, v in sizes.items()}),

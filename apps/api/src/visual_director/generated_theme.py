@@ -7,6 +7,7 @@ from typing import Any
 
 from .parser import ParsedArticle
 from .component_presentation import resolve_component_recipe
+from .render_pilot import current_theme_styles_enabled
 from .timeline_recipe import timeline_field
 from .heading_numbers import has_explicit_heading_number
 from .logic_path_content import LogicPathField, step_field_attributes, step_field_css, step_field_text
@@ -66,10 +67,13 @@ def render_generated_paragraph(content: str, config: dict[str, Any], *, lead: bo
     custom = render_layout("lead", {"body": content}, config, field_roles={"body": LEAD}, reading=reading) if lead else None
     if custom is not None:
         return custom
-    design, palette = _metrics(config)
+    design, _ = _metrics(config)
     density = {"airy": 1.2, "balanced": 1, "compact": .85}[design["rhythm"]["density"]]
     margin = round(18 * density)
-    inline = _inline(content).replace("<strong>", f'<strong data-content-role="inline-emphasis" style="{generated_inline_emphasis_style(config)}">')
+    inline = _inline(content)
+    if "<strong>" in inline:
+        emphasis = generated_inline_emphasis_style(config, paragraph=not lead)
+        inline = inline.replace("<strong>", f'<strong data-content-role="inline-emphasis" style="{emphasis}">')
     style = authored_host_css(f"margin:0 0 {margin}px;{text_style(config)}text-align:justify;overflow-wrap:anywhere;", LEAD if lead else BODY, reading)
     return f'<p style="{style}">{authored_emphasis(inline, reading)}</p>'
 
@@ -161,7 +165,7 @@ def _marker(config: dict[str, Any], value: str) -> str:
     return f'<span style="display:inline-block;width:29px;height:29px;border:1px solid {p["primary"]};border-radius:50%;background-color:{p["surface"]};color:{p["primary"]};font:800 10px/28px Georgia;text-align:center;vertical-align:top;">{value}</span>'
 
 
-def generated_inline_emphasis_style(config: dict[str, Any]) -> str | None:
+def generated_inline_emphasis_style(config: dict[str, Any], *, paragraph: bool = False) -> str | None:
     design, p = _metrics(config)
     if not design:
         return None
@@ -169,7 +173,12 @@ def generated_inline_emphasis_style(config: dict[str, Any]) -> str | None:
     if frame in {"arched", "offset_shadow"}:
         return f'padding:0 4px;border-bottom:6px solid {p["secondary_pale"]};color:{p["primary"]};font-weight:800;'
     if frame in {"stitched", "open_corner"}:
-        return f'padding:0 3px;border-bottom:2px dashed {p["secondary"]};color:{p["primary"]};font-weight:800;'
+        style = f'padding:0 3px;border-bottom:2px dashed {p["secondary"]};color:{p["primary"]};font-weight:800;'
+        if paragraph and current_theme_styles_enabled():
+            fill = resolve_component_recipe(config, "paragraph").emphasis_fill
+            if fill:
+                style += f"background-color:{p[fill]};"
+        return style
     return f'padding:1px 4px;background-color:{p["secondary_pale"]};color:{p["primary"]};font-weight:800;'
 
 
@@ -587,7 +596,7 @@ def generated_rhythm_primitives(config: dict[str, Any]) -> list[dict[str, str]]:
         return []
     heading = render_generated_heading("先理解问题，再决定行动", 2, 1, config) or ""
     subheading = render_generated_heading("把信息分成三个判断层级", 3, 1, config) or ""
-    emphasis = generated_inline_emphasis_style(config) or ""
+    emphasis = generated_inline_emphasis_style(config, paragraph=True) or ""
     divider = render_generated_break(config) or ""
     frame = generated_image_placeholder_style(config) or ""
     image = f'<section style="{frame}"><section style="height:145px;background-color:{p["pale"]};padding-top:35px;box-sizing:border-box;">{_motif(config)}</section><p style="margin:10px 0 0;color:{p["ink"]};font-size:11px;line-height:1.55;">图示 · 图片承接场景，正文负责解释</p></section>'

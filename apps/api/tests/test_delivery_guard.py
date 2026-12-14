@@ -1,6 +1,7 @@
 """A workbench must deliver what its own window previewed, not another window's edits."""
 
 import hashlib
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -83,6 +84,20 @@ def _conflict(result):
     assert result.status_code == 409, result.text[:400]
     assert result.json()["error"]["code"] == "version_conflict"
     assert "html" not in result.json()
+
+
+@pytest.mark.parametrize("field", ["plan_id", "task_id", "plan_revision", "content_revision"])
+def test_edit_cannot_mix_a_current_hash_with_another_proof(windows, field):
+    a, _, url, _, _ = windows
+    expected = _preview(a, url)
+    guard = expected["expected_delivery_guard"]
+    altered = {**guard, field: "other" if isinstance(guard[field], str) else guard[field] + 1}
+    response = a.patch(url + "/content-editor", json={
+        "expected_revision": guard["content_revision"], "target": "block", "block_id": "block-007",
+        "content": "不能把另一版稿子的内容保存到这里。", "expected_delivery_guard": altered,
+    })
+    _conflict(response)
+    assert _preview(a, url) == expected
 
 
 @pytest.mark.parametrize("change", ["theme", "text", "selected", "source", "metadata"])
@@ -201,6 +216,24 @@ def test_cover_recrop_invalidates_freeze_only_even_if_task_counter_was_refetched
     assets = a.app.state.repository.list_publication_assets(revision["id"])
     cover, = [item for item in assets if item["asset_role"] == "cover"]
     assert cover["output_sha256"] == changed.json()["workspace"]["selected_cover"]["output_sha256"]
+
+
+def test_frozen_legacy_task_without_report_is_readable_and_unchanged(windows):
+    a, _, url, _, _ = windows
+    request = _preview(a, url)
+    frozen = _freeze(a, url, request)
+    assert frozen.status_code == 201, frozen.text
+    task_id = frozen.json()["task"]["id"]
+    repo = a.app.state.repository
+    summary = repo.get_task(task_id)["input_summary"]
+    summary.pop("preflight_report")
+    with repo.connection:
+        repo.connection.execute("UPDATE tasks SET input_summary_json = ? WHERE id = ?", (json.dumps(summary), task_id))
+    result = a.get(url)
+    assert result.status_code == 200, result.text
+    assert result.json()["next_action"] == "ready_to_confirm"
+    assert "preflight_report" not in repo.get_task(task_id)["input_summary"]
+    assert _freeze(a, url, request).json()["revision"]["id"] == frozen.json()["revision"]["id"]
 
 
 def test_new_candidates_do_not_change_preview_copy_freeze_or_mock_draft(windows):

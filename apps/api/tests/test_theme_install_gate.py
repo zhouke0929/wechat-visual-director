@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from test_backup_catalog import isolated_app  # noqa: F401 - main also opens the default app on import
 from visual_director import cli, theme_gallery, theme_packs
 from visual_director.component_catalog import CORE_THEME_COMPONENTS, VISUAL_SYSTEM_ORDER
-from visual_director.main import create_app
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -21,6 +22,13 @@ def manifest():
 
 def content(value=None):
     return json.dumps(value or manifest(), ensure_ascii=False).encode("utf-8")
+
+
+def replacement(value):
+    with pytest.raises(theme_packs.ThemePackError) as error:
+        theme_packs.install_theme_pack_bytes(content(value), "theme.json")
+    assert error.value.code == "theme_pack_conflict"
+    return {"action": "replace", "expected_conflict": error.value.conflict["token"]}
 
 
 @pytest.fixture
@@ -49,8 +57,8 @@ def test_partial_authored_prototype_is_not_confused_with_renderer_failure(pack_d
 
 
 @pytest.mark.parametrize("install", [False, True])
-def test_api_blocks_production_failure_before_creating_or_replacing_a_pack(tmp_path, monkeypatch, install):
-    app = create_app(str(tmp_path / "gate.db"))
+def test_api_blocks_production_failure_before_creating_or_replacing_a_pack(tmp_path, monkeypatch, install, isolated_app):
+    app = isolated_app(str(tmp_path / "gate.db"))
     old = theme_packs.install_theme_pack_bytes(content(), "theme.json")
     path = theme_packs.theme_pack_directory() / old["id"] / "theme.json"
     original = path.read_bytes()
@@ -61,7 +69,7 @@ def test_api_blocks_production_failure_before_creating_or_replacing_a_pack(tmp_p
     original_renderer = foundation_prose.render_generated_paragraph
     monkeypatch.setattr(foundation_prose, "render_generated_paragraph",
                         lambda text, config, *, lead=False, reading=None: original_renderer(text, config, lead=False, reading=reading))
-    with TestClient(app) as client:
+    with closing(app.state.repository.connection), TestClient(app) as client:
         endpoint = "/api/v1/theme-packs" + ("" if install else "/validate")
         response = client.post(endpoint, headers=HEADERS, files={"theme_file": ("theme.json", content(value), "application/json")})
     assert response.status_code == 422
@@ -107,8 +115,9 @@ def test_failed_filesystem_replacement_restores_old_file_and_registry(pack_dir, 
         return real_replace(source, target)
 
     monkeypatch.setattr(theme_packs.os, "replace", fail_candidate)
+    decision = replacement(value)
     with pytest.raises(theme_packs.ThemePackError) as error:
-        theme_packs.install_theme_pack_bytes(content(value), "theme.json")
+        theme_packs.install_theme_pack_bytes(content(value), "theme.json", **decision)
     assert error.value.code == "theme_pack_install_failed"
     assert (destination / "theme.json").read_bytes() == original
     assert theme_packs.theme_pack(old["id"]) == old
@@ -127,7 +136,7 @@ def test_backup_cleanup_failure_is_not_reported_as_failed_install(pack_dir, monk
         return real_remove(path, *args, **kwargs)
 
     monkeypatch.setattr(theme_packs.shutil, "rmtree", keep_backup)
-    result = theme_packs.install_theme_pack_bytes(content(value), "theme.json", with_report=True)
+    result = theme_packs.install_theme_pack_bytes(content(value), "theme.json", with_report=True, **replacement(value))
     assert result["manifest"]["version"] == "2.0.0"
     assert result["delivery_report"]["installation_warnings"] == ["old_theme_backup_retained"]
     theme_packs.configure_theme_packs(pack_dir, reserved_ids=VISUAL_SYSTEM_ORDER, core_components=CORE_THEME_COMPONENTS)

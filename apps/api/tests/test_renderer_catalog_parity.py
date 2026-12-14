@@ -48,6 +48,24 @@ STEP_WEIGHT_SAMPLES = {
     "business_review/logic_path": "6de469fa0e464bcbbb8d95ebb84a6d3c6b368cfd800566836a4177c66c9c0f72",
     "business_review/logic_path_stress": "09551f500cf14043912610d35c5f4d0ea499ea0aeaa56375c4ce012ed6bc9f35",
 }
+# Approved S5/17 proofs, 15px. Old plans and the legacy oracle retain the previous track.
+STORYBOARD_SAMPLES = {
+    "cinematic_story/unordered_list": "c4471fdb2e08af175b3ba3f1980b5d46d4b01cc5f78784a0b41f3458b0e388b3",
+    "cinematic_story/ordered_list": "6309773a801069437fa4d245db76eb371a78590287f8926cf3e98073b957d5d1",
+    "cinematic_story/action_checklist": "499235ff19243db6b0a36a69399ef72a1a79ee8dee33baa6ef9300f2811d736f",
+    "cinematic_story/logic_path": "688c30f34d99b70252dfe1f02e0cc755f4af81cee5650569b9a2bf4ce2be1f33",
+    "cinematic_story/numbered_insight": "36bc368c28d327cb4275e6858d35187ffa060f9140297dee728ec29e8294a735",
+    "cinematic_story/section_summary": "01e4d207f0cb8f954ad10ee074e7e6df5a376be9424a79bc61a2ed681cbb0318",
+    "cinematic_story/whole_article": "98655680214a0e0bd9d8bb8a18ce7fbedf83f85a82121160332fb58df9d8d67a",
+    "cinematic_story/logic_path_stress": "a2ed966684a28b915e07eb09d9b1e6d0ebdeac50ab0449eec30947de54be161c",
+}
+# S5/18: change only the pinned v1 “变化前” label (#FF826E to #BC453A)
+# and the paragraph's inline emphasis (#D66B4D to #B64C34).
+APPROVED_INK_SAMPLES = {
+    "future_tech/before_after_timeline": "92af0435957fee4d454100a5458c3975fa0ba6a1c6805e10c27a6cbdbfb997b1",
+    "warm_humanist/paragraph": "354209311ef7b09ba31bc3079fb6910d4757e8805709109367fbf21a0c1fc919",
+    "warm_humanist/whole_article": "8c3239df994812884f58352a7b860ea8a0582d359a90ce5468bfa9a7bf803a42",
+}
 FOUNDATIONS = frozenset("hero lead paragraph section_heading subheading quote unordered_list "
                         "ordered_list image_caption table divider source reference_list closing_cta".split())
 SEMANTIC = frozenset("question_hook numbered_insight evidence_callout before_after_timeline logic_path "
@@ -156,7 +174,7 @@ def fixed_catalog(monkeypatch, tmp_path):
     monkeypatch.setenv("VISUAL_DIRECTOR_THEME_PACK_DIR", str(tmp_path / "packs"))
     # configure_theme_packs replaces the process registry. Restore its actual
     # previous state (including a configured host or a never-initialized one).
-    registry = {k: getattr(theme_packs, k) for k in ("_pack_dir", "_reserved_ids", "_core_components", "_installed", "_load_errors")}
+    registry = {k: getattr(theme_packs, k) for k in ("_pack_dir", "_reserved_ids", "_installed", "_load_errors")}
     with patch.multiple(theme_packs, **registry):
         theme_packs.configure_theme_packs(tmp_path / "packs", reserved_ids=VISUAL_SYSTEM_ORDER, core_components=CORE_THEME_COMPONENTS)
         golden = json.loads(ORACLE.read_text(encoding="utf-8"))
@@ -179,8 +197,13 @@ def test_complete_catalog_matches_pinned_renderer(mode, fixed_catalog):
         expected.update(APPROVED_POSTER_STEPS)
         expected.update(STEP_WEIGHT_SAMPLES)
         expected.update(GRID_REGISTER_SAMPLES)
+        expected.update(STORYBOARD_SAMPLES)
+        expected.update(APPROVED_INK_SAMPLES)
         # Campus evidence card: single-line radio sticker above the note.
         expected["youth_campus/evidence_callout"] = "03f24b1dd1b1298938bb827a87aa1be51f565b8857e02b5e1ccabf7d8075a826"
+        # Storybook: the pinned paragraph's existing strong gets a pale fill, nothing else.
+        expected["toy_storybook/paragraph"] = "b941f820dbe37434364c4c3deaadd84f8ea9907f20c6159fd0bd27cf41d255aa"
+        expected["toy_storybook/whole_article"] = "5dc6721bee45556770db625b551ec0880da62da510ca3c66c3f6e1976bbcb270"
     observed = _render(ROOT, mode, fixed_catalog["fixed_plan"])
     differing = sorted(k for k in expected.keys() | observed.keys() if expected.get(k) != observed.get(k))
     assert not differing, f"{mode}: {len(differing)} changed theme/roles: {differing}"

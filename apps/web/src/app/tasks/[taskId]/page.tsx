@@ -6,6 +6,7 @@ import { useWorkbenchReturn } from "@/lib/use-workbench-return";
 import { usePanelReads } from "@/lib/use-panel-reads";
 import { PanelRetry } from "@/components/panel-retry";
 import { readWorkbenchChanges } from "@/lib/workbench-changes";
+import { belongsToPlan, reviewedBodyGuard } from "@/lib/edit-guards";
 import { BackIcon } from "@/components/icons";
 import { LocalSettingsLink } from "@/components/software-update";
 import { ImageReviewPanel } from "@/components/image-review-panel";
@@ -133,11 +134,11 @@ function withEditorPreview(
   // Start the iframe on the checked URL: switching from a bare URL after
   // the editor arrives would add an extra Back step to the browser history.
   const guard = editor ? editor.delivery_guard : initialGuard;
-  if (!plans || !guard || guard.task_id !== plans.task_id
-    || guard.plan_id !== (editor?.plan_id ?? plans.selected_plan_id)) return plans;
+  if (!plans || !guard || !belongsToPlan(plans.task_id, editor?.plan_id ?? plans.selected_plan_id, guard)) return plans;
   return {
     ...plans,
-    plans: plans.plans.map(plan => plan.id === guard.plan_id && guard.plan_revision === plan.revision
+    plans: plans.plans.map(plan => (editor ? reviewedBodyGuard(plans.task_id, plan, editor)
+      : plan.id === guard.plan_id && guard.plan_revision === plan.revision)
       ? { ...plan, preview_url: `${editor?.preview_url ?? plan.preview_url}?expected_body_hash=${guard.body_hash}` }
       : plan),
   };
@@ -183,6 +184,12 @@ export default function TaskReviewPage() {
   const [draftOperations, setDraftOperations] = useState<DraftOperation[]>([]);
   const [wechatPublisher, setWechatPublisher] = useState<WechatPublisherStatus | null>(null);
   const [notice, setNotice] = useState("");
+  const [themeReceipt, setThemeReceipt] = useState<{ theme: string; label: string } | null>(null);
+  useEffect(() => {
+    if (!themeReceipt) return;
+    const timer = window.setTimeout(() => setThemeReceipt(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [themeReceipt]);
   const [error, setError] = useState("");
   const { states, read, accept } = usePanelReads(taskId);
   const publicationSync = useRef<PublicationSync | null>(null);
@@ -309,7 +316,7 @@ export default function TaskReviewPage() {
       }
       return;
     }
-    if (!editor || editor.task_id !== taskId || detail.task.selected_plan_id !== editor.plan_id
+    if (!editor || !belongsToPlan(taskId, detail.task.selected_plan_id, editor)
       || (!imageReview && states.images === "loading") || (!coverReview && states.cover === "loading")) return;
     const metadata = publicationSync.current?.current() ?? detail.task.publication_draft_metadata;
     const focus = editFocusGeneration.current;
@@ -365,9 +372,7 @@ export default function TaskReviewPage() {
 
   useEffect(() => {
     if (activeEditorTab !== "cover" || !savedContentRevision || !coverReview?.cover_source_status
-        || savedContentRevision.task_id !== taskId || coverReview.task_id !== taskId
-        || savedContentRevision.plan_id !== coverReview.plan_id
-        || coverReview.plan_id !== detail?.task.selected_plan_id) return;
+        || !belongsToPlan(taskId, detail?.task.selected_plan_id, savedContentRevision, coverReview)) return;
     if (verifiedCover.current?.workspace === coverReview && verifiedCover.current.revision === savedContentRevision.revision) return;
 
     // Recheck only saved edits in a source-bound cover desk. Do not reload the editor/iframe.
@@ -382,9 +387,7 @@ export default function TaskReviewPage() {
 
   useEffect(() => {
     if (activeEditorTab !== "images" || !savedContentRevision || !imageReview?.items.length
-        || savedContentRevision.task_id !== taskId || imageReview.task_id !== taskId
-        || savedContentRevision.plan_id !== imageReview.plan_id
-        || imageReview.plan_id !== detail?.task.selected_plan_id
+        || !belongsToPlan(taskId, detail?.task.selected_plan_id, savedContentRevision, imageReview)
         || imageReview.content_revision === undefined
         || imageReview.content_revision >= savedContentRevision.revision) return;
     // Only refresh the visible image desk, never the editor or a newer candidate list.
@@ -429,7 +432,7 @@ export default function TaskReviewPage() {
         return;
       }
       const result = await switchPlanTheme(taskId, plan.id, visualSystem, plan.revision, refreshCurrent);
-      recordThemePreview(result.plan);
+      recordThemePreview(result.plan, refreshCurrent ? "已更新" : "已切换为");
       setPlanList((current) => current ? {
         ...current,
         plans: current.plans.map((item) => item.id === result.plan.id ? result.plan : item),
@@ -438,13 +441,7 @@ export default function TaskReviewPage() {
         setPublicationReadiness(null);
         await refreshImageReview(plan.id);
       }
-      setFocusSlotByPlan((current) => ({ ...current, [plan.id]: "" }));
-      const selectedTheme = plan.visual_system_metadata?.available_visual_systems?.find(
-        (item) => item.value === visualSystem,
-      );
-      setNotice(refreshCurrent
-        ? "主题渲染已更新，正文、组件和已有图片均已保留。请检查预览后重新确认最终版本。"
-        : `已切换为「${selectedTheme?.label ?? styleLabels[visualSystem] ?? visualSystem}」；正文、结构和已有图片均已保留，新生成图片会采用当前主题。`);
+      if (refreshCurrent) setNotice("主题渲染已更新，正文、组件和已有图片均已保留。请检查预览后重新确认最终版本。");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "切换主题失败");
     } finally {
@@ -467,7 +464,7 @@ export default function TaskReviewPage() {
         return;
       }
       const result = await undoThemeSwitch(taskId, plan.id, plan.revision);
-      recordThemePreview(result.plan);
+      recordThemePreview(result.plan, "已切回");
       setPlanList((current) => current ? {
         ...current,
         plans: current.plans.map((item) => item.id === result.plan.id ? result.plan : item),
@@ -476,7 +473,9 @@ export default function TaskReviewPage() {
         setPublicationReadiness(null);
         await refreshImageReview(plan.id);
       }
-      setNotice(`已切回「${result.plan.visual_system_metadata?.label ?? result.plan.visual_system ?? result.plan.style_mode}」。正文、配图和封面构思已保留。`);
+      if (activeEditorTab !== "themes") {
+        setNotice(`已切回「${result.plan.visual_system_metadata?.label ?? result.plan.visual_system ?? result.plan.style_mode}」。正文、配图和封面构思已保留。`);
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "撤销主题切换失败");
     } finally {
@@ -485,7 +484,9 @@ export default function TaskReviewPage() {
     }
   }
 
-  function recordThemePreview(plan: VisualPlan) {
+  function recordThemePreview(plan: VisualPlan, label: string) {
+    setFocusSlotByPlan((current) => ({ ...current, [plan.id]: "" }));
+    setThemeReceipt({ theme: plan.visual_system ?? plan.style_mode, label });
     const editor = contentEditorRef.current;
     if (editor?.plan_id !== plan.id) return;
     // The new artifact already contains the flushed revision. Do not let the
@@ -818,10 +819,8 @@ export default function TaskReviewPage() {
   function reviewedBody() {
     // A click may flush the author's own typing. Never fetch a replacement
     // guard from the server here: it could belong to a different window.
-    const editor = contentEditorRef.current;
-    const guard = editor?.delivery_guard;
-    if (!guard || guard.task_id !== taskId || guard.plan_id !== activePlan?.id
-      || guard.plan_revision !== activePlan.revision || guard.content_revision !== editor.revision) {
+    const guard = reviewedBodyGuard(taskId, activePlan, contentEditorRef.current);
+    if (!guard) {
       throw new DeliveryConflict("当前预览和稿件版本不一致。");
     }
     return guard;
@@ -1100,9 +1099,8 @@ export default function TaskReviewPage() {
     ?? null;
   const activePlanSelected = Boolean(activePlan && detail.task.selected_plan_id === activePlan.id);
   const proofHash = activePlan && new URL(activePlan.preview_url, window.location.href).searchParams.get("expected_body_hash");
-  const proofMismatch = activePlanSelected && contentEditor && !switchingTheme && !restoring && (
-    contentEditor.plan_id !== activePlan?.id || contentEditor.delivery_guard?.plan_revision !== activePlan?.revision
-  );
+  const proofMismatch = activePlanSelected && contentEditor && !switchingTheme && !restoring
+    && !reviewedBodyGuard(taskId, activePlan, contentEditor);
   const proofReady = Boolean(proofHash && visibleBodyHash === proofHash && contentEditor && !proofMismatch && states.editor === "ready"
     && !switchingTheme && !restoring && !selecting && !sourceImageBusy && !imageBusy.some(key => !key.endsWith(":generate"))
     && (!coverBusy || coverBusy === "generate" || coverBusy.startsWith("reuse:")));
@@ -1256,6 +1254,7 @@ export default function TaskReviewPage() {
                     <ThemeQuickPick
                       activeTheme={currentTheme}
                       activeThemeLabel={currentThemeLabel}
+                      changeLabel={themeReceipt?.theme === currentTheme ? themeReceipt.label : undefined}
                       busy={Boolean(switchingTheme || restoring)}
                       onPick={(theme) => void handleThemeSwitch(activePlan, theme)}
                       onRefresh={activePlan.render_refresh_available ? () => void handleThemeSwitch(activePlan, currentTheme, true) : undefined}
@@ -1339,6 +1338,7 @@ export default function TaskReviewPage() {
                   editingState={contentSaveState}
                 >
                   <ResilientPreviewFrame
+                    themeKey={currentTheme}
                     contentRevision={contentPreviewRefreshToken}
                     editable={Boolean(activePlanSelected && contentEditor && !proofMismatch)}
                     editorDocument={contentEditor}

@@ -86,7 +86,7 @@ export function ArticlePreviewViewport({
     if (!previewSlot) return;
 
     const updateScale = () => {
-      setPreviewScale(Math.min(1, previewSlot.clientWidth / sourceWidth));
+      if (previewSlot.clientWidth) setPreviewScale(Math.min(1, previewSlot.clientWidth / sourceWidth));
     };
     const observer = new ResizeObserver(updateScale);
     observer.observe(previewSlot);
@@ -133,7 +133,7 @@ export function ArticlePreviewViewport({
           </button>
         </div>
         <span className="preview-simulation-note">{simulationLabel}</span>
-        {editingEnabled ? (
+        {mode === "proof" && editingEnabled ? (
           <span className="preview-editing-note" data-state={editingState}>
             {editingState === "saving"
               ? "正在自动保存…"

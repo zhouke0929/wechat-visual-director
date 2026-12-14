@@ -19,25 +19,11 @@ from .reading_rules import LIST_BODY, ReadingProfile, apply_reading_css, authore
 from .semantic_content import SemanticField
 from .step_content import STEP_HIERARCHY_FORMAT
 from .theme_drawings import render_drawing, validate_drawing
+from .theme_pack_v1 import V1_LAYOUT_FIELDS
 
 PALETTE_KEYS = {"primary", "secondary", "accent", "sky", "pale", "secondary_pale", "accent_pale", "sky_pale", "surface", "ink"}
-ROLE_FIELDS = {
-    "hero": ({"title", "kicker"}, None),
-    "heading": ({"title"}, None), "subheading": ({"title"}, None),
-    "quote": ({"body"}, None), "lead": ({"body"}, None),
-    "list": (set(), "items"),
-    "question_hook": ({"title"}, None),
-    "numbered_insight": (set(), "items"), "logic_path": (set(), "items"),
-    "action_checklist": (set(), "items"), "section_summary": (set(), "items"),
-    "evidence_callout": ({"body"}, None), "warning_note": ({"body"}, None),
-    "before_after_timeline": ({"left", "right"}, None),
-    "comparison_card": ({"left", "right"}, None),
-    "concept_explainer": (set(), "entries"),
-    "case_card": ({"title", "body"}, None), "faq_card": ({"title", "body"}, None),
-    "divider": (set(), None),
-    "image_caption": ({"caption"}, None),
-    "closing_cta": ({"body"}, None),
-}
+# Introspection and sample makers may extend the runtime catalog independently.
+ROLE_FIELDS = dict(V1_LAYOUT_FIELDS)
 SIZES = {"body": 16, "display": 56, "title": 29, "heading": 22, "subheading": 18, "caption": 13, "label": 11}
 FONTS = {"serif": "Georgia,'Noto Serif SC',serif", "sans": "'Noto Sans SC','Microsoft YaHei',sans-serif", "mono": "Consolas,monospace"}
 
@@ -102,10 +88,10 @@ def validate_layouts(value: Any) -> list[dict[str, str]]:
             else:
                 error(at, "不支持的样式参数")
 
-    if not isinstance(value, dict) or not value or set(value) - set(ROLE_FIELDS):
+    if not isinstance(value, dict) or not value or set(value) - V1_LAYOUT_FIELDS.keys():
         return [{"field": "design_system.layouts", "message": "必须是非空的角色布局对象，且仅使用支持的角色"}]
     for role, root in value.items():
-        required, collection = ROLE_FIELDS[role]
+        required, collection = V1_LAYOUT_FIELDS[role]
         fields: Counter[str] = Counter()
         repeat_count = 0
         media_count = 0

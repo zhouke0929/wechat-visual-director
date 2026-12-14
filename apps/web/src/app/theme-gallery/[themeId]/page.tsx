@@ -6,7 +6,7 @@ import { WorkbenchHeader } from "@/components/workbench-header";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getThemeGallery } from "@/lib/api";
 import type { ThemeGalleryItem } from "@/lib/types";
-import { themeCoverageLabel, themeRoleLabel } from "@/lib/theme-coverage";
+import { themeReview, themeRoleLabel } from "@/lib/theme-coverage";
 import { PREVIEW_BODY_PADDING_X, PREVIEW_PROFILES } from "@/lib/preview-profiles";
 import styles from "./theme-detail.module.css";
 
@@ -44,9 +44,9 @@ export default function ThemeDetailPage() {
   const specimenTotal = theme.components.length + foundations.length;
   const coverage = theme.delivery_report?.coverage;
   const isPartial = coverage?.status === "partial";
-  const roundtripChecked = theme.wechat_acceptance?.status === "owner_reported_pass";
   const report = theme.delivery_report;
-  const isBlocking = report?.rehearsal.status === "blocking";
+  const review = themeReview(report, theme.wechat_acceptance);
+  const custom = theme.source === "custom";
 
   function switchMode(nextMode: typeof mode) {
     if (nextMode === mode) return;
@@ -73,17 +73,17 @@ export default function ThemeDetailPage() {
             <p>{theme.ideal_for.join(" · ")}</p>
           </aside>
         </WorkspacePageIntro>
-        {(isPartial || isBlocking) && (
-          <p className={styles.warning}>
-            {isBlocking && "交付检查发现问题。"}
-            {isPartial && "这是未完成的主题试样，部分部件仍使用默认样式。"}
+        {(custom || review.blocked) && (
+          <p className={review.blocked ? styles.warning : styles.review}>
+            <strong>{review.status}</strong>
+            {review.layout && <span>{review.layout}</span>}
             <a href="#theme-delivery">查看检查信息 ↓</a>
           </p>
         )}
       </div>
 
       <nav ref={modeSwitch} className={styles.modeSwitch} aria-label="主题展示视图">
-        <button type="button" aria-pressed={mode === "article"} className={mode === "article" ? styles.active : ""} onClick={() => switchMode("article")}>01　{isPartial ? "试样预览（含默认样式）" : "整篇样张"}</button>
+        <button type="button" aria-pressed={mode === "article"} className={mode === "article" ? styles.active : ""} onClick={() => switchMode("article")}>01　整篇样张</button>
         <button type="button" aria-pressed={mode === "components"} className={mode === "components" ? styles.active : ""} onClick={() => switchMode("components")}>02　主题部件库</button>
       </nav>
 
@@ -147,19 +147,19 @@ export default function ThemeDetailPage() {
 
       <section className={styles.finalReview}>
         {report && (
-          <details id="theme-delivery" className={styles.deliveryNote} open={isBlocking || isPartial || undefined}>
-            <summary>主题交付检查{coverage ? ` · ${themeCoverageLabel(coverage)}` : ""}</summary>
-            {isPartial && <p>待设计：{coverage.missing_roles.map(themeRoleLabel).join("、")}。</p>}
-            <p>{isBlocking ? "交付检查发现问题。" : report.rehearsal.status === "pass" ? "已声明布局的本地编译检查通过。" : "沿用基础主题交付结构。"}</p>
-            <p>{report.capabilities.raster_decoration?.length ? "装饰使用高清图片，正文保持可编辑。" : "正文与主题结构保持独立。"}{roundtripChecked ? "该版验收稿已通过复制粘贴和 API 保存实测。" : "微信保存后的实际效果尚待核对。"}</p>
+          <details id="theme-delivery" className={styles.deliveryNote} open={custom || review.blocked || undefined}>
+            <summary>主题交付检查{review.verified ? ` · ${review.status}` : ""}</summary>
+            {isPartial && <p>沿用基础布局：{coverage.missing_roles.map(themeRoleLabel).join("、")}。</p>}
+            <p>{review.blocked ? "交付检查发现问题。" : report.rehearsal.status === "pass" ? "已声明布局的本地编译检查通过。" : "沿用基础主题交付结构。"}</p>
+            <p>{report.capabilities.raster_decoration?.length ? "装饰使用高清图片，正文保持可编辑。" : "正文与主题结构保持独立。"}{review.verified ? "该版验收稿已通过复制粘贴和 API 保存实测。" : "微信保存后的实际效果尚待核对。"}</p>
             {report.findings.length > 0 && (
               <p>本轮重点：{Array.from(new Set(report.findings.map((item) => ({ fixed_label_review: "固定标签与正文含义", gradient_edge: "凹口边缘", rotated_layout: "旋转位置", surface_shadow: "阴影", overlap_spacing: "错位留白" }[item.code] || item.code)))).join("、")}。</p>
             )}
             <p>保存草稿后重新打开，再检查手机预览；仅粘贴成功不代表验证完成。</p>
-            {!!report.design_review?.unchanged_template_roles.length && <p>仍有 {report.design_review.unchanged_template_roles.length} 个布局与字段模板一致，请核对是否为有意保留的简洁设计，不能仅凭布局齐全认定视觉完成。</p>}
+            {!!report.design_review?.unchanged_template_roles.length && <p>与示例布局相同：{report.design_review.unchanged_template_roles.map(themeRoleLabel).join("、")}。</p>}
           </details>
         )}
-        <Link className={`workspace-button ${styles.browseReturn}`} href="/theme-gallery">继续浏览其他主题 →</Link>
+        <Link className={`workspace-button ${styles.browseReturn}`} href={custom ? "/theme-gallery?collection=custom" : "/theme-gallery"}>继续浏览其他主题 →</Link>
       </section>
     </main>
   );

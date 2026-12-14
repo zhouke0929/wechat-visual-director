@@ -4,18 +4,16 @@ from __future__ import annotations
 import json
 import os
 import re
-import threading
-import time
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 import pytest
-import uvicorn
 from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 
+from browser_server import browser_server
 from host_fixture import bind_brief
 from test_api_workflow import _png_bytes
 from visual_director.brief_compiler import apply_visual_system, visual_system_configuration, visual_system_variant
@@ -257,8 +255,6 @@ def test_logic_path_pilot_live_workbench_and_frozen_delivery(
     monkeypatch.setenv("WVD_RENDERER_PILOT", "0")
     app = create_app(str(tmp_path / "pilot.db"), image_provider=ManualImageProvider(),
                      wechat_publisher=publisher)
-    server = None
-    thread = None
     try:
         with TestClient(app) as client:
             if family.startswith("custom_"):
@@ -267,16 +263,7 @@ def test_logic_path_pilot_live_workbench_and_frozen_delivery(
             assert REF_ATTRIBUTE not in client.get(plan["preview_url"]).text
         monkeypatch.delenv("WVD_RENDERER_PILOT")
         monkeypatch.setenv(SWITCH, "1")
-        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
-        thread = threading.Thread(target=server.run, daemon=True)
-        thread.start()
-        deadline = time.monotonic() + 12
-        while not server.started:
-            assert thread.is_alive() and time.monotonic() < deadline
-            time.sleep(0.05)
-        port = server.servers[0].sockets[0].getsockname()[1]
-        base = f"http://127.0.0.1:{port}"
-        with playwright.sync_playwright() as runner:
+        with browser_server(app) as base, playwright.sync_playwright() as runner:
             try:
                 browser = runner.chromium.launch(headless=True)
             except playwright.Error as exc:
@@ -377,8 +364,5 @@ def test_logic_path_pilot_live_workbench_and_frozen_delivery(
             finally:
                 browser.close()
     finally:
-        if server is not None and thread is not None:
-            server.should_exit = True
-            thread.join(timeout=10)
         app.state.repository.connection.close()
         configure_theme_packs(tmp_path / "clean", reserved_ids=VISUAL_SYSTEM_ORDER, core_components=CORE_THEME_COMPONENTS)

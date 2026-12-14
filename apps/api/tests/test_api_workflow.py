@@ -2801,6 +2801,11 @@ def test_unknown_wechat_draft_can_unlock_after_backend_confirms_absence_and_retr
         ).json()
         assert unknown["operation"]["status"] == "unknown"
         assert unknown["task"]["status"] == "wechat_draft_unknown"
+        endpoint = f'/api/v1/article-tasks/{unknown["task"]["id"]}'
+        check = client.get(endpoint).json()
+        assert check["next_action"] == "verify_wechat_backend"
+        assert check["available_actions"] == ["verify_wechat_backend"]
+        assert publisher.publish_count == 1
 
         resolved = client.post(
             f'/api/v1/draft-operations/{unknown["operation"]["id"]}/resolve-unknown',
@@ -2817,6 +2822,7 @@ def test_unknown_wechat_draft_can_unlock_after_backend_confirms_absence_and_retr
         assert unlocked["operation"]["status"] == "failed"
         assert unlocked["operation"]["last_error"]["retryable"] is True
         assert unlocked["task"]["status"] == "wechat_draft_failed"
+        assert client.get(endpoint).json()["next_action"] == "view_draft_error"
 
         retried = client.post(
             f'/api/v1/draft-operations/{unknown["operation"]["id"]}/wechat-retry',
@@ -2829,6 +2835,7 @@ def test_unknown_wechat_draft_can_unlock_after_backend_confirms_absence_and_retr
         assert retried.status_code == 200, retried.text
         assert retried.json()["operation"]["status"] == "succeeded"
         assert retried.json()["operation"]["media_id"] == "REAL_MEDIA_AFTER_RECONCILE"
+        assert client.get(endpoint).json()["next_action"] == "view_wechat_draft"
         assert publisher.publish_count == 2
 
 
