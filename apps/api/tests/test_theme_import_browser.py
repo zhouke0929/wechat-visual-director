@@ -89,6 +89,11 @@ def test_install_reports_sample_not_design_approval(settings_page):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.get_by_role("link", name="继续浏览其他主题 →").click()
     pw.expect(page.locator("article")).to_have_count(1)
+    card.get_by_role("link", name="查看", exact=False).click()
+    page.get_by_role("link", name="查看检查信息").click()
+    page.get_by_role("link", name="主题样本册", exact=True).click()
+    pw.expect(page.get_by_role("button", name="我的主题")).to_have_attribute("aria-pressed", "true")
+    pw.expect(page.locator("article")).to_have_count(1)
     for label, expected in (("局部布局", "20 项沿用基础布局"), ("沿用布局", "沿用基础主题布局")):
         sample = dict(pack, name=label, id="part_sample" if label == "局部布局" else "base_sample")
         if label == "局部布局":

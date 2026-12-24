@@ -110,7 +110,7 @@ from .markdown_images import contains_unbound_image
 from .delivery_markup import preserve_wechat_decorative_nodes
 from .theme_gallery import THEME_GALLERY_SCHEMA_VERSION, build_theme_gallery
 from .theme_history import undo_theme_appearance
-from .theme_specimens import build_theme_card_specimens
+from .theme_specimens import ThemeCardVariant, build_theme_card_specimens
 from .theme_packs import (
     THEME_PACK_SCHEMA_VERSION,
     THEME_PACK_MAX_BYTES,
@@ -2038,8 +2038,8 @@ def create_app(
         }
 
     @app.get("/api/v1/theme-card-specimens")
-    def theme_card_specimens() -> dict[str, Any]:
-        return {"specimens": build_theme_card_specimens()}
+    def theme_card_specimens(variant: ThemeCardVariant = "hero") -> dict[str, Any]:
+        return {"specimens": build_theme_card_specimens(variant)}
 
     def local_theme_operator(request: Request, intent: str | None) -> bool:
         return len(request.headers.getlist("x-local-intent")) == 1 and _local_settings_request(request, intent)

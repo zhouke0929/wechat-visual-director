@@ -105,7 +105,9 @@ Agent 先回答这些问题，再选择适合的呈现方式：让对比有边�
 
 在官网可以翻看精选主题，也可以从「全部主题」直接选一套。右边的手机里始终是同一篇样稿，方便比较标题、图文和重点段落的变化；在手机预览内滚动即可阅读全文。试试[像素现场](https://zhouke0929.github.io/wechat-visual-director/?theme=pixel_live#themes)、[折扇与局部特写](https://zhouke0929.github.io/wechat-visual-director/?theme=folded_fan_detail#themes)或[黑白墨迹](https://zhouke0929.github.io/wechat-visual-director/?theme=ink_traces#themes)。
 
-本地工作台的主题样本册支持按风格浏览。在工作台给自己的稿子换主题，正文与已有图片会保留。**切换主题本身不会重新调用图片模型**；如果希望图片也适配新风格，再主动生成新候选。
+在本地工作台的「主题样本册」按风格挑选，点「查看样张」看整篇文章和部件，或选两套主题对比同一篇示例文章。浏览和对比不会改动稿件。
+
+要给自己的稿子换主题，进入稿件的「主题选择」。正文与已有图片会保留，**切换主题本身不会重新调用图片模型**；如果希望图片也适配新风格，再主动生成新候选。
 
 [![在线排版体验：切换 26 套主题，在手机预览内滚动阅读整篇](docs/assets/readme/product-showcase-themes.png)](https://zhouke0929.github.io/wechat-visual-director/#themes)
 

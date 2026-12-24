@@ -3,12 +3,25 @@
 import Link, { useRouteParam } from "@/lib/router";
 import { WorkspacePageIntro } from "@/components/workspace-page";
 import { WorkbenchHeader } from "@/components/workbench-header";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getThemeGallery } from "@/lib/api";
 import type { ThemeGalleryItem } from "@/lib/types";
 import { themeReview, themeRoleLabel } from "@/lib/theme-coverage";
 import { PREVIEW_BODY_PADDING_X, PREVIEW_PROFILES } from "@/lib/preview-profiles";
 import styles from "./theme-detail.module.css";
+
+// A native fragment navigation creates an empty history entry, losing the
+// gallery filter, first comparison choice and scroll position on return.
+function jumpWithinSample(event: MouseEvent<HTMLAnchorElement>) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const hash = event.currentTarget.hash;
+  const target = document.getElementById(hash.slice(1));
+  if (!target) return;
+  event.preventDefault();
+  window.history.replaceState(window.history.state, "", hash);
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: "start" });
+}
 
 export default function ThemeDetailPage() {
   const themeId = useRouteParam("theme-gallery");
@@ -47,6 +60,7 @@ export default function ThemeDetailPage() {
   const report = theme.delivery_report;
   const review = themeReview(report, theme.wechat_acceptance);
   const custom = theme.source === "custom";
+  const galleryHref = custom ? "/theme-gallery?collection=custom" : "/theme-gallery";
 
   function switchMode(nextMode: typeof mode) {
     if (nextMode === mode) return;
@@ -63,7 +77,7 @@ export default function ThemeDetailPage() {
 
   return (
     <main className={`workspace-page ${styles.page}`} style={{ "--theme-primary": theme.palette[0], "--gallery-viewport-width": `${PREVIEW_PROFILES.mobile.viewport_width}px`, "--gallery-body-padding": `${PREVIEW_BODY_PADDING_X}px` } as React.CSSProperties}>
-      <WorkbenchHeader current="/theme-gallery" detail />
+      <WorkbenchHeader current="/theme-gallery" detailReturnHref={galleryHref} />
       <div>
         <WorkspacePageIntro eyebrow="THEME SPECIMEN" title={theme.label} description={theme.description}>
           <aside className={styles.themeMeta}>
@@ -77,7 +91,7 @@ export default function ThemeDetailPage() {
           <p className={review.blocked ? styles.warning : styles.review}>
             <strong>{review.status}</strong>
             {review.layout && <span>{review.layout}</span>}
-            <a href="#theme-delivery">查看检查信息 ↓</a>
+            <a href="#theme-delivery" onClick={jumpWithinSample}>查看检查信息 ↓</a>
           </p>
         )}
       </div>
@@ -100,9 +114,9 @@ export default function ThemeDetailPage() {
             <summary>部件索引 · {specimenTotal} 个</summary>
             <nav className={styles.componentIndex} aria-label="全部部件索引">
               <strong>基础样式</strong>
-              {foundations.map((item) => <a key={item.role} href={`#foundation-${item.role}`}>{item.label}</a>)}
+              {foundations.map((item) => <a key={item.role} href={`#foundation-${item.role}`} onClick={jumpWithinSample}>{item.label}</a>)}
               <strong>语义组件</strong>
-              {theme.components.map((item) => <a key={item.component_type} href={`#component-${item.component_type}`}>{item.label}</a>)}
+              {theme.components.map((item) => <a key={item.component_type} href={`#component-${item.component_type}`} onClick={jumpWithinSample}>{item.label}</a>)}
             </nav>
           </details>
           <div className={styles.specimenGrid}>
@@ -111,7 +125,7 @@ export default function ThemeDetailPage() {
               <h2>基础样式 <small>{foundations.length} 个</small></h2>
             </header>
             {foundations.map((primitive, index) => (
-              <article className={styles.specimen} id={`foundation-${primitive.role}`} key={primitive.role}>
+              <article className={styles.specimen} id={`foundation-${primitive.role}`} key={primitive.role} tabIndex={-1}>
                 <div className={styles.specimenInfo}>
                   <span>R{String(index + 1).padStart(2, "0")} / {primitive.role}</span>
                   <h2>{primitive.label}</h2>
@@ -127,7 +141,7 @@ export default function ThemeDetailPage() {
               <h2>语义组件 <small>{theme.components.length} 个</small></h2>
             </header>
             {theme.components.map((component, index) => (
-              <article className={styles.specimen} id={`component-${component.component_type}`} key={component.component_type}>
+              <article className={styles.specimen} id={`component-${component.component_type}`} key={component.component_type} tabIndex={-1}>
                 <div className={styles.specimenInfo}>
                   <span>{String(index + 1).padStart(2, "0")} / {component.component_type}</span>
                   <h2>{component.label}</h2>
@@ -147,7 +161,7 @@ export default function ThemeDetailPage() {
 
       <section className={styles.finalReview}>
         {report && (
-          <details id="theme-delivery" className={styles.deliveryNote} open={custom || review.blocked || undefined}>
+          <details id="theme-delivery" tabIndex={-1} className={styles.deliveryNote} open={custom || review.blocked || undefined}>
             <summary>主题交付检查{review.verified ? ` · ${review.status}` : ""}</summary>
             {isPartial && <p>沿用基础布局：{coverage.missing_roles.map(themeRoleLabel).join("、")}。</p>}
             <p>{review.blocked ? "交付检查发现问题。" : report.rehearsal.status === "pass" ? "已声明布局的本地编译检查通过。" : "沿用基础主题交付结构。"}</p>
@@ -159,7 +173,7 @@ export default function ThemeDetailPage() {
             {!!report.design_review?.unchanged_template_roles.length && <p>与示例布局相同：{report.design_review.unchanged_template_roles.map(themeRoleLabel).join("、")}。</p>}
           </details>
         )}
-        <Link className={`workspace-button ${styles.browseReturn}`} href={custom ? "/theme-gallery?collection=custom" : "/theme-gallery"}>继续浏览其他主题 →</Link>
+        <Link className={`workspace-button ${styles.browseReturn}`} href={galleryHref}>继续浏览其他主题 →</Link>
       </section>
     </main>
   );

@@ -5,19 +5,22 @@ import base64
 import html
 import os
 import re
+from functools import partial
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from PIL import Image
 
-from .brief_compiler import apply_visual_system
+from .brief_compiler import apply_visual_system, visual_system_configuration
 from .image_caption_render import stored_caption_profile
-from .parser import parse_markdown
+from .parser import ParsedArticle, parse_markdown
 from .theme_fixture_plan import fixture_plan, sample_article_plan
 from .publication import _materialized_image_markup, _placeholder_metadata, strip_workbench_editor_attributes
 from .foundation_content import _opening_highlight
 from .renderer import render_preview
+
+ThemeCardVariant = Literal["hero", "gallery"]
 
 ARTICLE = """# 给好内容留一点呼吸的空间
 
@@ -107,9 +110,8 @@ class _Nodes(HTMLParser):
         self.nodes.append((tag, attrs, self.document[start:end]))
 
 
-def _specimen_plan(parsed, visual_system: str, theme_config: dict[str, Any] | None = None, *, hero_only: bool = False) -> dict[str, Any]:
-    base = fixture_plan(parsed) if hero_only else sample_article_plan(parsed)
-    plan = apply_visual_system(base, visual_system, recent_summaries=[])
+def _specimen_plan(parsed, visual_system: str, theme_config: dict[str, Any] | None = None) -> dict[str, Any]:
+    plan = apply_visual_system(sample_article_plan(parsed), visual_system, recent_summaries=[])
     if theme_config is not None:
         plan["configuration"] = {**plan["configuration"], **theme_config}
     plan["image_slots"] = []
@@ -124,17 +126,37 @@ def _specimen_hero(document: str) -> str:
     return match.group(1)
 
 
-def build_theme_card_specimens() -> dict[str, str]:
+def _block_markup(
+    parsed: ParsedArticle, nodes: list[tuple[str, dict, str]], block_type: str,
+    *, level: int | None = None, skip: int = 0,
+) -> str:
+    blocks = [block for block in parsed.blocks if block.type == block_type and (level is None or block.level == level)]
+    block = blocks[skip]
+    return next(markup for _, attrs, markup in nodes if attrs.get("data-editor-block-ids") == block.id)
+
+
+def build_theme_card_specimens(variant: ThemeCardVariant = "hero") -> dict[str, str]:
     """Small, task-independent samples from the same renderer as the theme gallery."""
     from .component_catalog import registered_visual_system_order
 
-    parsed = parse_markdown(ARTICLE.split("\n\n", 1)[0])
+    # Keep the original block ids and opening context through the first H2.
+    # Neither thumbnail needs the full article or its semantic slots.
+    parsed = parse_markdown(ARTICLE.partition("\n### " if variant == "gallery" else "\n\n")[0])
+    base = fixture_plan(parsed)
     cards = {}
     for theme_id in registered_visual_system_order():
         try:
-            plan = _specimen_plan(parsed, theme_id, hero_only=True)
-            cards[theme_id] = _specimen_hero(render_preview(parsed, {**plan, "slots": []}, brand_profile=BRAND))
-        except (ValueError, KeyError, TypeError, OSError, RuntimeError):
+            # Apply just this theme's production styles, without rebuilding the
+            # whole picker catalog and image direction for every thumbnail.
+            plan = {**base, "visual_system": theme_id, "configuration": visual_system_configuration(theme_id)}
+            document = render_preview(parsed, plan, brand_profile=BRAND)
+            if variant == "gallery":
+                nodes = _Nodes(strip_workbench_editor_attributes(document, field_anchors_only=True)).nodes
+                cards[theme_id] = (_block_markup(parsed, nodes, "heading", level=2)
+                                   + _block_markup(parsed, nodes, "paragraph", skip=1))
+            else:
+                cards[theme_id] = _specimen_hero(document)
+        except (ValueError, LookupError, StopIteration, TypeError, OSError, RuntimeError):
             # A thumbnail failure must not hide the other themes or block selection.
             continue
     return cards
@@ -175,10 +197,7 @@ def build_production_specimens(
     nodes = _Nodes(document).nodes
     lead = next(markup for _, attrs, markup in nodes if attrs.get("data-editor-block-ids") == lead_id)
 
-    def block_markup(block_type: str, *, level: int | None = None, skip: int = 0) -> str:
-        blocks = [block for block in parsed.blocks if block.type == block_type and (level is None or block.level == level)]
-        block = blocks[skip]
-        return next(markup for _, attrs, markup in nodes if attrs.get("data-editor-block-ids") == block.id)
+    block_markup = partial(_block_markup, parsed, nodes)
 
     def role_markup(role: str) -> str:
         return next(markup for _, attrs, markup in nodes if attrs.get("data-content-role") == role

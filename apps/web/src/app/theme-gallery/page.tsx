@@ -6,6 +6,8 @@ import { WorkspacePageIntro } from "@/components/workspace-page";
 import { WorkbenchHeader } from "@/components/workbench-header";
 import { PanelRetry } from "@/components/panel-retry";
 import ImportDialog, { type PendingThemeChange } from "./import-dialog";
+import ThemeCompare from "./theme-compare";
+import { GallerySpecimen, useGallerySpecimens } from "./gallery-specimen";
 
 import Link from "@/lib/router";
 import { ChangeEvent, MouseEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -13,15 +15,22 @@ import { deleteThemePack, getThemeGallerySummary, installThemePack, themePackExp
 import type { ThemeGallerySummary, ThemeImportResult } from "@/lib/types";
 import styles from "./theme-gallery.module.css";
 
+type GalleryHistory = { group: string; pinned: string; scrollY: number };
+
 export default function ThemeGalleryPage() {
+  const [saved] = useState<GalleryHistory | undefined>(() => window.history.state?.galleryHistory);
+  const restoreY = useRef(saved?.scrollY ?? 0);
   const [themes, setThemes] = useState<ThemeGallerySummary[]>([]);
+  const { samples, failed, retry } = useGallerySpecimens(themes);
+  const [pinnedId, setPinnedId] = useState(saved?.pinned ?? "");
+  const [pair, setPair] = useState<[string, string] | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [sample, setSample] = useState("");
   const [activeCollection, setCollection] = useState<"official" | "custom">(
     () => new URLSearchParams(window.location.search).get("collection") === "custom" ? "custom" : "official",
   );
-  const [activeGroup, setActiveGroup] = useState("");
+  const [activeGroup, setActiveGroup] = useState(saved?.group ?? "");
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingThemeChange | null>(null);
@@ -39,6 +48,16 @@ export default function ThemeGalleryPage() {
   }
 
   useLayoutEffect(() => { window.scrollTo(0, 0); }, []);
+  useLayoutEffect(() => {
+    if (!loaded || !restoreY.current) return;
+    window.scrollTo(0, restoreY.current);
+    restoreY.current = 0;
+  }, [loaded]);
+
+  function rememberBrowse() {
+    const galleryHistory: GalleryHistory = { group: activeGroup, pinned: pinnedId, scrollY: window.scrollY };
+    window.history.replaceState({ ...window.history.state, galleryHistory }, "");
+  }
 
   const refresh = async () => {
     const request = ++sequence.current;
@@ -62,6 +81,14 @@ export default function ThemeGalleryPage() {
   const customThemes = useMemo(() => themes.filter((theme) => theme.source === "custom" && theme.availability !== "unavailable"), [themes]);
   const unavailableThemes = useMemo(() => themes.filter((theme) => theme.availability === "unavailable"), [themes]);
   const officialGroups = useMemo(() => groupThemes(officialThemes), [officialThemes]);
+  const choices = useMemo(() => [...officialThemes, ...customThemes], [officialThemes, customThemes]);
+  const pinned = choices.find((item) => item.id === pinnedId);
+
+  function compare(theme: ThemeGallerySummary) {
+    if (!pinned) setPinnedId(theme.id);
+    else if (pinned.id === theme.id) setPinnedId("");
+    else setPair([pinned.id, theme.id]);
+  }
   const collectionThemes = activeCollection === "official" ? officialThemes : customThemes;
   const visibleThemes = activeCollection === "official" && activeGroup
     ? officialGroups.find((group) => group.label === activeGroup)?.options ?? officialThemes
@@ -134,7 +161,7 @@ export default function ThemeGalleryPage() {
   return (
     <main className={`workspace-page ${styles.page}`}>
       <WorkbenchHeader current="/theme-gallery" />
-      <WorkspacePageIntro eyebrow="THEME LIBRARY" title="主题样本册" description="选一套主题，查看整篇样张与排版部件。" />
+      <WorkspacePageIntro eyebrow="THEME LIBRARY" title="主题样本册" description="点开一套看整篇样张和部件，也可以选两套对比同一篇文章。" />
 
       <nav className={styles.collections} aria-label="主题集合">
         <div className={styles.collectionTabs}>
@@ -169,8 +196,10 @@ export default function ThemeGalleryPage() {
       </nav>
 
       {error ? <p role="alert" className={styles.error}>{error}</p> : null}
+      {failed && <div className={styles.feedback}><PanelRetry label="卡片样张" pending={false}
+        message="卡片样张暂未加载，仍可查看整篇或对比主题。" retry={retry} /></div>}
       {notice ? <p role="status" className={styles.notice}>{notice}
-        {sample && <Link href={`/theme-gallery/${sample}`}>查看样张 →</Link>}
+        {sample && <Link href={`/theme-gallery/${sample}`} onClick={rememberBrowse}>查看样张 →</Link>}
       </p> : null}
       {reload && <div className={styles.feedback}><PanelRetry label="主题库" pending={busy}
         message="主题列表没有刷新，请先重新加载。" retry={async () => { setBusy(true); await refresh(); setBusy(false); }} /></div>}
@@ -214,44 +243,47 @@ export default function ThemeGalleryPage() {
       {visibleThemes.length > 0 && <section className={`${styles.themeGrid} ${activeCollection === "custom" ? styles.customGrid : ""}`} aria-label={`${activeCollection === "official" ? "官方" : "我的"}视觉主题`}>
         {visibleThemes.map((theme, index) => {
           const review = theme.source === "custom" ? themeReview(theme.delivery_report) : null;
-          const undoToken = theme.undo_token;
+          const chosen = pinned?.id === theme.id;
+          const compareLabel = chosen ? `取消对比${theme.label}` : pinned
+            ? `${theme.label}与${pinned.label}对比` : `${theme.label}加入对比`;
           return (
-          <article className={styles.themeCard} key={theme.id}>
-            <Link className={styles.cardLink} href={`/theme-gallery/${theme.id}`}>
+            <article className={styles.themeCard} key={theme.id} data-selected={chosen}>
               <div className={styles.cardTop}>
                 <span>{String(index + 1).padStart(2, "0")}</span>
+                <h2>{theme.label}</h2>
                 <small>{review?.status ?? themeGroupLabel(theme)}</small>
               </div>
-              <div className={styles.palette} aria-label={`${theme.label}色板`}>
-                {theme.palette.map((color, i) => <i key={i} style={{ backgroundColor: color }} />)}
-              </div>
-              <h2>{theme.label}</h2>
+              <GallerySpecimen theme={theme} html={samples?.[theme.id]} pending={!samples && !failed} />
               {review?.layout && <p className={styles.coverage}>{review.layout}</p>}
-              <p className={styles.description}>{theme.description}</p>
               <p className={styles.cardTags}>{theme.ideal_for.join(" · ")}</p>
-              {theme.source !== "custom" && (
-                <div className={styles.cardFooter}>
-                  <span>{foundationCount(theme) + theme.semantic_component_count} 个部件</span>
-                  <span className={styles.detailLink}>查看样张 →</span>
-                </div>
+              <div className={styles.cardFooter}>
+                <button type="button" className={styles.compare} disabled={busy} aria-pressed={chosen}
+                  aria-label={compareLabel} onClick={() => compare(theme)}>
+                  <i aria-hidden="true" />{chosen ? "已选对比" : pinned ? "与它对比" : "加入对比"}
+                </button>
+                <Link className={styles.detailLink} href={`/theme-gallery/${theme.id}`} onClick={rememberBrowse}
+                  aria-label={`查看${theme.label}样张`}>查看样张 →</Link>
+              </div>
+              {theme.source === "custom" && (
+                <footer className={styles.cardFooter}>
+                  {theme.undo_token ? <button className={styles.undo} type="button" disabled={busy || reload} onClick={() =>
+                    setPending({ type: "undo", id: theme.id, name: theme.label, token: theme.undo_token! })}>撤销替换</button>
+                    : <span>{foundationCount(theme) + theme.semantic_component_count} 个部件</span>}
+                  <div className={styles.cardActions}>
+                    <button onClick={(event) => handleExport(event, theme)} type="button">导出</button>
+                    <button disabled={busy || reload || !theme.revision} onClick={(event) => handleDelete(event, theme)} type="button">删除</button>
+                  </div>
+                </footer>
               )}
-            </Link>
-            {theme.source === "custom" && (
-              <footer className={styles.cardFooter}>
-                {undoToken ? <button className={styles.undo} type="button" disabled={busy || reload} onClick={() =>
-                  setPending({ type: "undo", id: theme.id, name: theme.label, token: undoToken })}>撤销替换</button>
-                  : <span>{foundationCount(theme) + theme.semantic_component_count} 个部件</span>}
-                <div className={styles.cardActions}>
-                  <button onClick={(event) => handleExport(event, theme)} type="button">导出</button>
-                  <button disabled={busy || reload || !theme.revision} onClick={(event) => handleDelete(event, theme)} type="button">删除</button>
-                  <Link className={styles.detailLink} href={`/theme-gallery/${theme.id}`}>查看样张 →</Link>
-                </div>
-              </footer>
-            )}
-          </article>
+            </article>
           );
         })}
       </section>}
+      {pinned && <div className={styles.selection}>
+        <span role="status">已选 <strong>{pinned.label}</strong>，再选一套对比</span>
+        <button className="workspace-button" type="button" onClick={() => setPinnedId("")}>取消对比</button>
+      </div>}
+      {pair && <ThemeCompare themes={choices} initial={pair} onDismiss={() => setPair(null)} />}
     </main>
   );
 }

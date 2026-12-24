@@ -31,6 +31,13 @@ class PublicFixtureHandler(QuietHandler):
                 "schema_version": "article_task_page.v0.1", "items": [], "page": 1, "page_size": 4,
                 "total": 0, "total_pages": 1, "has_next": False, "has_previous": False,
             }).encode()
+        elif self.path == "/api/v1/theme-card-specimens?variant=gallery":
+            catalog = json.loads((ROOT / "site/data/themes.json").read_text(encoding="utf-8"))
+            specimens = {}
+            for theme in catalog["themes"]:
+                blocks = {item["role"]: item["html"] for item in theme["foundation_specimens"]}
+                specimens[theme["id"]] = blocks["section_heading"] + blocks["paragraph"]
+            content = json.dumps({"specimens": specimens}, ensure_ascii=False).replace("assets/theme-stickers/", "/gallery-assets/").encode()
         elif urlsplit(self.path).path == "/api/v1/theme-gallery":
             payload = json.loads((ROOT / "site/data/themes.json").read_text(encoding="utf-8"))
             if getattr(self.server, "with_unavailable_fixture", False):
@@ -150,8 +157,14 @@ def main():
                 diagnostic = page.get_by_role("status", name="暂不可用的主题")
                 diagnostic_height = diagnostic.bounding_box()["height"] + 24 if diagnostic.count() else 0
                 assert cards.first.bounding_box()["y"] - diagnostic_height < 380, "theme cards should start near the top"
-                first_two = [cards.nth(i).bounding_box() for i in (0, 1)]
-                assert first_two[0]["y"] == first_two[1]["y"], "compact multi-column catalog"
+                first, second = [cards.nth(i).bounding_box() for i in (0, 1)]
+                if width == 1440:
+                    assert first["y"] == second["y"] and second["x"] > first["x"], "multi-column catalog"
+                else:
+                    assert first["x"] == second["x"] and second["y"] >= first["y"] + first["height"], "single-column catalog"
+                sample = cards.first.frame_locator("iframe")
+                sample.locator('[data-heading-level="2"]').wait_for()
+                sample.locator('[data-content-role="inline-emphasis"]').wait_for()
                 group_counts = {"清新自然": 4, "生活手帐": 2, "手作绘本": 6, "东方意境": 3,
                                 "杂志与海报": 4, "光影叙事": 3, "数字与导视": 4}
                 group_filters = page.get_by_role("group", name="按主题分组筛选")
@@ -223,7 +236,7 @@ def main():
                 assert page.locator(".brief-note").is_visible()
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "home prompt horizontal overflow"
                 page.locator(".brief-paper").screenshot(path=str(output / f"home-theme-{width}.png"))
-                checks.append(f"workbench {width}: compact catalog, filters, first-screen preview, all components, home prompt")
+                checks.append(f"workbench {width}: specimen cards, filters, first-screen preview, all components, home prompt")
                 if args.with_unavailable_fixture:
                     page.goto(f"http://127.0.0.1:{args.web_port}/theme-gallery", wait_until="networkidle")
                     diagnostic = page.get_by_role("status", name="暂不可用的主题")

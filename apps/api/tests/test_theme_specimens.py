@@ -8,11 +8,12 @@ import io
 
 import pytest
 from bs4 import BeautifulSoup
+from fastapi.testclient import TestClient
 from PIL import Image
 
 from visual_director.component_catalog import VISUAL_SYSTEM_ORDER
 from visual_director.theme_gallery import build_theme_gallery
-from visual_director.theme_specimens import ARTICLE, BRAND, build_production_specimens
+from visual_director.theme_specimens import ARTICLE, BRAND, build_production_specimens, build_theme_card_specimens
 from visual_director.parser import parse_markdown
 from visual_director.publication import strip_workbench_editor_attributes
 from visual_director.renderer import _opening_highlight, render_preview
@@ -21,6 +22,51 @@ from visual_director.brief_compiler import visual_system_configuration
 from visual_director.theme_packs import BUNDLED_THEME_IDS, configure_theme_packs, validate_theme_pack_manifest
 from visual_director.component_catalog import CORE_THEME_COMPONENTS
 from visual_director.theme_extensions import EXTENDED_THEME_IDS
+
+
+def test_theme_card_variants_match_public_specimens_without_touching_tasks(tmp_path, monkeypatch):
+    monkeypatch.setenv("VISUAL_DIRECTOR_DB", ":memory:")
+    monkeypatch.setenv("VISUAL_DIRECTOR_ENV_FILE", str(tmp_path / "empty.env"))
+    monkeypatch.setenv("VISUAL_DIRECTOR_THEME_PACK_DIR", str(tmp_path / "packs"))
+    from visual_director.main import create_app
+
+    app = create_app()
+    path = "/api/v1/theme-card-specimens"
+    with TestClient(app) as client:
+        statements = []
+        app.state.repository.connection.set_trace_callback(statements.append)
+        heroes = client.get(path).raise_for_status().json()
+        assert heroes == client.get(path, params={"variant": "hero"}).raise_for_status().json()
+        gallery = client.get(path, params={"variant": "gallery"}).raise_for_status().json()
+        assert client.get(path, params={"variant": "other"}).status_code == 422
+        assert not statements
+        assert heroes.keys() == gallery.keys() == {"specimens"}
+        assert heroes["specimens"].keys() == gallery["specimens"].keys() == set(VISUAL_SYSTEM_ORDER)
+        for theme_id, card in gallery["specimens"].items():
+            samples, _ = build_production_specimens(theme_id)
+            by_role = {item["role"]: item["html"] for item in samples}
+            assert heroes["specimens"][theme_id] == by_role["hero"]
+            assert card == by_role["section_heading"] + by_role["paragraph"]
+            assert 'data-content-role="inline-emphasis"' in card
+            for image in BeautifulSoup(card, "html.parser").select("img"):
+                src = image["src"]
+                if not src.startswith("data:image/png;base64,"):
+                    assert src.startswith("/api/v1/theme-assets/")
+                    assert client.get(src).raise_for_status().headers["content-type"] == "image/png"
+
+
+def test_gallery_cards_render_only_an_excerpt_and_isolate_missing_blocks(monkeypatch):
+    def render_excerpt(parsed, plan, *, brand_profile):
+        assert brand_profile == BRAND
+        assert not plan["slots"] and not plan["image_slots"] and not parsed.image_reference_count
+        if plan["visual_system"] == "light_reading":
+            return "<main></main>"
+        return render_preview(parsed, plan, brand_profile=brand_profile)
+
+    monkeypatch.setattr("visual_director.theme_specimens.render_preview", render_excerpt)
+    cards = build_theme_card_specimens("gallery")
+    assert "light_reading" not in cards
+    assert set(VISUAL_SYSTEM_ORDER) - {"light_reading"} <= cards.keys()
 
 
 def test_all_official_themes_expose_real_foundations_and_balanced_article():
@@ -230,6 +276,9 @@ def test_authored_theme_foundations_preserve_custom_hero_quote_list_and_divider(
     configure_theme_packs(pack.parent, reserved_ids=VISUAL_SYSTEM_ORDER, core_components=CORE_THEME_COMPONENTS)
     try:
         samples, article = build_production_specimens(manifest["id"])
+        by_role = {item["role"]: item["html"] for item in samples}
+        assert build_theme_card_specimens()[manifest["id"]] == by_role["hero"]
+        assert build_theme_card_specimens("gallery")[manifest["id"]] == by_role["section_heading"] + by_role["paragraph"]
         for specimen_role, layout_role in (("hero", "hero"), ("lead", "lead"), ("quote", "quote"), ("unordered_list", "list"), ("divider", "divider")):
             markup = next(item["html"] for item in samples if item["role"] == specimen_role)
             assert f'data-theme-layout="{layout_role}"' in markup

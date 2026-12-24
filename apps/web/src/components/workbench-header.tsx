@@ -11,9 +11,9 @@ const sections = [
 
 let versionRequest: Promise<string> | undefined;
 
-export function WorkbenchHeader({ current, detail = false }: {
+export function WorkbenchHeader({ current, detailReturnHref }: {
   current?: typeof sections[number]["href"];
-  detail?: boolean;
+  detailReturnHref?: string;
 }) {
   const [version, setVersion] = useState("");
   useEffect(() => {
@@ -26,7 +26,7 @@ export function WorkbenchHeader({ current, detail = false }: {
     return () => { active = false; };
   }, []);
   return (
-    <header className={`workspace-topbar${detail ? " workspace-topbar-sticky" : ""}`}>
+    <header className={`workspace-topbar${detailReturnHref ? " workspace-topbar-sticky" : ""}`}>
       <Link className="wordmark" href="/" aria-label="视觉主编首页">
         <span className="wordmark-cn">视觉主编</span>
         <span className="wordmark-en">WECHAT VISUAL DIRECTOR</span>
@@ -35,7 +35,8 @@ export function WorkbenchHeader({ current, detail = false }: {
         {sections.map(({ href, label }) => href === "/settings" ? (
           <LocalSettingsLink key={href} current={current === href} />
         ) : (
-          <Link key={href} href={href} aria-current={href === current ? (detail ? "location" : "page") : undefined}>
+          <Link key={href} href={current === href && detailReturnHref ? detailReturnHref : href}
+            aria-current={href === current ? (detailReturnHref ? "location" : "page") : undefined}>
             {label}
           </Link>
         ))}

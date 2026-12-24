@@ -19,13 +19,17 @@ export function navigate(href: string) {
     window.location.assign(target.href);
     return;
   }
-  // Only the direct list → article → list trip should carry a search back.
+  // Carry a list's context only on a direct list → detail → list trip.
   const from = currentPathname();
   const to = target.pathname.replace(/\/+$/, "");
   const article = /^\/tasks\/[^/]+$/;
   const roundTrip = (from === "/tasks" && article.test(to)) || (article.test(from) && to === "/tasks");
   const taskHistory = roundTrip && window.history.state?.taskHistory;
-  window.history.pushState(taskHistory ? { taskHistory } : {}, "", `${target.pathname}${target.search}${target.hash}`);
+  const theme = /^\/theme-gallery\/[^/]+$/;
+  const galleryTrip = (from === "/theme-gallery" && theme.test(to)) || (theme.test(from) && to === "/theme-gallery");
+  const galleryHistory = galleryTrip && window.history.state?.galleryHistory;
+  const state = taskHistory ? { taskHistory } : galleryHistory ? { galleryHistory } : {};
+  window.history.pushState(state, "", `${target.pathname}${target.search}${target.hash}`);
   window.dispatchEvent(new Event(NAVIGATION_EVENT));
 }
 

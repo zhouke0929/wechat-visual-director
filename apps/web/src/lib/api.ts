@@ -227,9 +227,9 @@ export async function deleteTasks(taskIds: string[]): Promise<{
   return parseResponse(response);
 }
 
-export async function getThemeGallery(themeId?: string): Promise<ThemeGalleryItem[]> {
+export async function getThemeGallery(themeId?: string, signal?: AbortSignal): Promise<ThemeGalleryItem[]> {
   const query = themeId ? `?theme_id=${encodeURIComponent(themeId)}` : "";
-  const response = await fetch(`${API_BASE}/theme-gallery${query}`, { cache: "no-store" });
+  const response = await fetch(`${API_BASE}/theme-gallery${query}`, { cache: "no-store", signal });
   const payload = await parseResponse<{
     schema_version: "theme_gallery.v0.5";
     themes: ThemeGalleryItem[];
@@ -243,8 +243,9 @@ export async function getThemeGallerySummary(): Promise<import("./types").ThemeG
   return payload.themes;
 }
 
-export async function getThemeCardSpecimens(signal: AbortSignal): Promise<Record<string, string>> {
-  const response = await fetch(`${API_BASE}/theme-card-specimens`, { cache: "no-store", signal });
+export async function getThemeCardSpecimens(signal: AbortSignal, variant?: "gallery"): Promise<Record<string, string>> {
+  const query = variant === "gallery" ? "?variant=gallery" : "";
+  const response = await fetch(`${API_BASE}/theme-card-specimens${query}`, { cache: "no-store", signal });
   const { specimens } = await parseResponse<{ specimens: Record<string, string> }>(response);
   return specimens;
 }
