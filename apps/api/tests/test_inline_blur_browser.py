@@ -84,9 +84,16 @@ def live_page(blur_task):
         try:
             page = browser.new_context(viewport={"width": 1360, "height": 720}).new_page()
             page.goto(f"{base}/tasks/{task_url.rsplit('/', 1)[-1]}", wait_until="networkidle")
+            page.get_by_role("tab", name="内容校对", exact=True).click()
             yield page, pw
         finally:
             browser.close()
+
+
+def reload_proof(page):
+    """Reopen the editor after a confirmed save, not when testing draft recovery."""
+    page.reload(wait_until="networkidle")
+    page.get_by_role("tab", name="内容校对", exact=True).click()
 
 
 @pytest.mark.parametrize("blank", ("frame_gutter", "workbench"))
@@ -166,7 +173,7 @@ def test_quick_click_blank_saves_without_stale_editing_or_scroll_jump(blur_task,
         text,
         ITEMS[3],
     ]
-    page.reload(wait_until="networkidle")
+    reload_proof(page)
     pw.expect(field).to_have_text(rendered)
     pw.expect(field.locator("strong")).to_have_text("第三项")
 
@@ -272,7 +279,7 @@ def test_slow_blur_save_does_not_evict_the_next_edit(blur_task, live_page):
     assert second_save.value.ok, second_save.value.text()
     pw.expect(second).to_be_focused()
     page.locator(".preview-simulation-note").click()
-    page.reload(wait_until="networkidle")
+    reload_proof(page)
     pw.expect(second).to_have_text(second_text)
     pw.expect(third).to_have_text(third_text)
 
@@ -323,7 +330,7 @@ def test_old_proof_response_cannot_replace_an_active_newer_edit(blur_task, live_
     assert second_save.value.ok, second_save.value.text()
     pw.expect(second).to_be_focused()
     page.locator(".preview-simulation-note").click()
-    page.reload(wait_until="networkidle")
+    reload_proof(page)
     pw.expect(second).to_have_text(second_text)
     pw.expect(third).to_have_text(third_text)
 

@@ -44,6 +44,7 @@ def scene(blur_task, live_page):
     page.on("request", lambda r: requests.append(r.post_data_json)
             if r.method == "POST" and r.url.startswith(slots + "/") and r.url.endswith("/generate") else None)
     page.goto(base + result.json()["review_path"], wait_until="networkidle")
+    page.get_by_role("tab", name="内容校对", exact=True).click()
     return page, pw, slots, requests
 
 

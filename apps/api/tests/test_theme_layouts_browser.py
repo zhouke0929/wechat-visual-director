@@ -207,6 +207,7 @@ def test_custom_layout_inline_save_and_mobile_preview(tmp_path, monkeypatch, the
 
                 page.route("**/*", handle)
                 page.goto(f'http://127.0.0.1:8000/tasks/{task["id"]}', wait_until="networkidle")
+                page.get_by_role("tab", name="内容校对", exact=True).click()
                 page.wait_for_selector("iframe")
                 frame = next(f for f in page.frames if f != page.main_frame)
                 frame.wait_for_selector('html[data-workbench-editor-contract="complete"]')

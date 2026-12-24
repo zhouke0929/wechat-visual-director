@@ -203,10 +203,10 @@ def _article_checks(db: sqlite3.Connection, task_columns: set[str]) -> bool:
         if (not isinstance(task["markdown"], str) or not task["markdown"].strip()
                 or not task["input_summary_json"] or not task["progress_json"]):
             return False
-        for field in ("input_summary_json", "progress_json", "content_edits_json",
+        for field in ("input_summary_json", "progress_json", "content_edits_json", "light_edits_json",
                       "publication_draft_metadata_json", "last_error_json"):
             if field in task_columns and task[field] is not None:
-                if not isinstance(json.loads(task[field]), list if field == "progress_json" else dict):
+                if not isinstance(json.loads(task[field]), list if field in {"progress_json", "light_edits_json"} else dict):
                     return False
         if task["selected_plan_id"]:
             pair = db.execute(

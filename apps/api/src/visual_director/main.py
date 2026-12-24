@@ -18,7 +18,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, StrictBool, ValidationError
 from PIL import Image, ImageFilter, ImageOps, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
 
@@ -42,6 +42,7 @@ from .cover_generation import (
     build_cover_brief, build_host_cover_request, concept_receipt, match_host_cover_request,
     same_cover_semantics, title_theme_cover_brief,
 )
+from .light_edits import prepare_light_edits, reconcile_manual, restore_light_edits
 from .cover_geometry import (
     COVER_FIT_LABEL, HEADLINE_RATIO, HEADLINE_SIZE_LABEL, MASTER_SIZE_LABEL, WECHAT_COVER_MASTER_SIZE, WECHAT_HEADLINE_COVER_SIZE,
 )
@@ -301,6 +302,13 @@ class ContentEditRequest(BaseModel):
     content: Any
 
 
+class RestoreLightEditsRequest(BaseModel, extra="forbid"):
+    expected_revision: int = Field(ge=0)
+    expected_delivery_guard: DeliveryGuard
+    ids: list[str] = Field(min_length=1)
+    confirm: StrictBool
+
+
 class FreezePublicationRequest(BaseModel):
     expected_task_version: int = Field(ge=1)
     expected_content_revision: int | None = Field(default=None, ge=0)
@@ -373,6 +381,7 @@ def _public_task(task: dict[str, Any]) -> dict[str, Any]:
             "last_error",
             "selection_change_count",
             "content_edits",
+            "light_edits",
         }
     } | {"publication_mode": "local"}
 
@@ -2006,6 +2015,7 @@ def create_app(
             "capability_settings_schema_version": CAPABILITY_SETTINGS_SCHEMA_VERSION,
             "image_prompt_version": IMAGE_PROMPT_VERSION,
             "text_planner_provider": "host_agent",
+            "host_light_edits": True,
             "text_planner_model": "host_managed",
             "text_planner_configured": False,
             "text_planner_prompt_version": HOST_AGENT_PROMPT_VERSION,
@@ -2332,6 +2342,7 @@ def create_app(
         markdown_file: UploadFile = File(...),
         article_type: str | None = Form(None),
         title_override: str | None = Form(None),
+        allow_light_edits: bool = Form(False),
         idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
     ) -> Any:
         if idempotency_key is not None and (not idempotency_key.strip() or len(idempotency_key) > 200):
@@ -2365,6 +2376,7 @@ def create_app(
             for finding in preflight.report.findings
         ]
         input_summary = {
+            **({"allow_light_edits": True} if allow_light_edits else {}),
             "source_parser_version": SOURCE_PARSER_VERSION,
             "article_type_source": ("user" if article_type == resolved_type else
                                     "frontmatter" if parsed.frontmatter.get("article_type") == resolved_type else "suggested"),
@@ -2380,6 +2392,7 @@ def create_app(
                 "article_type": resolved_type,
                 "title": parsed.title,
                 "normalized_hash": preflight.report.normalized_hash,
+                **({"allow_light_edits": True} if allow_light_edits else {}),
             }
         )
         task, idempotency_replayed = repository.create_task(
@@ -2442,20 +2455,38 @@ def create_app(
             operator_id=operator_id,
         )
 
-    @app.get("/api/v1/article-tasks/{task_id}/content-editor")
-    def get_content_editor(task_id: str) -> Any:
-        snapshot = repository.delivery_snapshot(task_id)
+    def editor_response(snapshot) -> dict[str, Any]:
         task, plan = snapshot.task, snapshot.plan
-        if not plan:
-            return _error(409, "plan_not_selected", "请先生成并选定视觉方案")
-        parsed = parsed_task_article(task)
-        return content_editor_document(
-            parsed,
+        document = content_editor_document(
+            parsed_task_article(task),
             task["content_edits"],
-            task_id=task_id,
+            task_id=task["id"],
             plan_id=plan["id"],
             preview_url=f'/api/v1/render-artifacts/{plan["preview_artifact_id"]}/content',
         ) | {"delivery_guard": snapshot.guard}
+        if task["light_edits"] and not task["active_publication_revision_id"]:
+            document["light_edits"] = [
+                {key: item[key] for key in ("id", "block_id", "original", "replacement", "status")}
+                for item in task["light_edits"]
+            ]
+        return document
+
+    @app.get("/api/v1/article-tasks/{task_id}/content-editor")
+    def get_content_editor(task_id: str) -> Any:
+        snapshot = repository.delivery_snapshot(task_id)
+        if not snapshot.plan:
+            return _error(409, "plan_not_selected", "请先生成并选定视觉方案")
+        return editor_response(snapshot)
+
+    @app.post("/api/v1/article-tasks/{task_id}/content-editor/restore")
+    def restore_content_editor(
+        task_id: str,
+        payload: RestoreLightEditsRequest,
+        operator_id: str = Header("operator", alias="X-Operator-Id"),
+    ) -> Any:
+        if not payload.confirm:
+            return _error(422, "confirmation_required", "请先确认要恢复的原句。")
+        return update_content(task_id, payload, operator_id)
 
     @app.patch("/api/v1/article-tasks/{task_id}/content-editor")
     def save_content_editor(
@@ -2463,18 +2494,39 @@ def create_app(
         payload: ContentEditRequest,
         operator_id: str = Header("operator", alias="X-Operator-Id"),
     ) -> Any:
+        return update_content(task_id, payload, operator_id)
+
+    def update_content(
+        task_id: str, payload: ContentEditRequest | RestoreLightEditsRequest, operator_id: str,
+    ) -> Any:
         if operator_id not in {"operator", "product_owner"}:
             return _error(422, "invalid_operator", "请选择有效的操作身份")
         repository.assert_task_editable(task_id)
-        task = repository.get_task(task_id)
-        if not task["selected_plan_id"]:
+        snapshot = repository.delivery_snapshot(task_id)
+        task = snapshot.task
+        if not snapshot.plan:
             return _error(409, "plan_not_selected", "请先生成并选定视觉方案")
-        base_parsed = source_article(task)
-        edits = copy.deepcopy(task["content_edits"])
+        guard = payload.expected_delivery_guard.model_dump() if payload.expected_delivery_guard else None
+        if payload.expected_revision != task["content_edits"]["revision"] or (
+            guard is not None and not snapshot.matches_body(guard)
+        ):
+            raise VersionConflictError("正文或排版已有新版，请刷新后重试。")
+        previous_article = parsed_task_article(task)
+        blocks = {block.id: block for block in previous_article.blocks}
         title = task["title"]
-        block_id: str | None = None
-        normalized_content: Any = None
-        if payload.target == "title":
+        updates: dict[str, Any] = {}
+        records = task["light_edits"]
+        if isinstance(payload, RestoreLightEditsRequest):
+            try:
+                updates, records = restore_light_edits(
+                    records, {key: b.content for key, b in blocks.items()}, payload.ids,
+                )
+                for key, value in updates.items():
+                    if validate_content_for_block(blocks[key], value) != value:
+                        raise ValueError("原句无法完整恢复，未修改正文。")
+            except ValueError as error:
+                return _error(422, "invalid_light_edit_restore", str(error))
+        elif payload.target == "title":
             if payload.block_id is not None or not isinstance(payload.content, str):
                 return _error(422, "invalid_content_edit", "标题编辑参数无效")
             title = payload.content.strip()
@@ -2483,19 +2535,19 @@ def create_app(
         else:
             if payload.block_id is None:
                 return _error(422, "invalid_content_edit", "正文编辑必须指定内容块")
-            block = next((item for item in base_parsed.blocks if item.id == payload.block_id), None)
+            block = blocks.get(payload.block_id)
             if block is None or block.type not in EDITABLE_BLOCK_TYPES:
                 return _error(422, "invalid_content_edit", "该内容块不存在或不可编辑")
-            block_id = block.id
             try:
-                normalized_content = validate_content_for_block(block, payload.content)
+                updates[block.id] = validate_content_for_block(block, payload.content)
             except ValueError as error:
                 return _error(422, "invalid_content_edit", str(error))
-            edits.setdefault("blocks", {})[block_id] = normalized_content
+            records = reconcile_manual(records, block.id, block.content, updates[block.id])
 
-        proposed_task = {**task, "title": title, "content_edits": edits}
-        parsed = parsed_task_article(proposed_task)
-        previous_article = apply_content_edits(base_parsed, task.get("content_edits"))
+        edits = task["content_edits"]
+        parsed = parsed_task_article({**task, "title": title, "content_edits": {
+            **edits, "blocks": {**edits["blocks"], **updates},
+        }})
         rendered_plans = []
         try:
             for plan in repository.list_plans(task_id):
@@ -2513,23 +2565,15 @@ def create_app(
         saved = repository.save_content_edit_and_refresh_previews(
             task_id=task_id,
             expected_revision=payload.expected_revision,
-            expected_delivery_guard=payload.expected_delivery_guard.model_dump() if payload.expected_delivery_guard else None,
+            expected_delivery_guard=guard,
             title=title,
-            block_id=block_id,
-            content=normalized_content,
+            block_updates=updates,
+            light_edits=records,
+            restoring=isinstance(payload, RestoreLightEditsRequest),
             rendered_plans=rendered_plans,
             operator_id=operator_id,
         )
-        snapshot = saved["snapshot"]
-        selected = snapshot.plan
-        current_parsed = parsed_task_article(snapshot.task)
-        return content_editor_document(
-            current_parsed,
-            saved["content_edits"],
-            task_id=task_id,
-            plan_id=selected["id"],
-            preview_url=f'/api/v1/render-artifacts/{selected["preview_artifact_id"]}/content',
-        ) | {"saved_at": saved["saved_at"], "delivery_guard": snapshot.guard}
+        return editor_response(saved["snapshot"]) | {"saved_at": saved["saved_at"]}
 
     @app.get("/api/v1/article-tasks/{task_id}/publication-readiness")
     def get_publication_readiness(task_id: str) -> dict[str, Any]:
@@ -3000,7 +3044,21 @@ def create_app(
                     "source_binding", "原稿标识缺失或与本任务不符。请重新读取本任务的 task context，"
                     "按当前原稿重新规划并带回 context.source_binding，不要只替换旧规划的标识。",
                 )
+            # Validate the plan against the unmodified source; edits cannot make
+            # an invalid cover excerpt or component binding appear legitimate.
+            suggestions = brief.pop("light_edits", None)
             result = adopt_host_agent_editorial_brief(brief, request, host_model=payload.host_model)
+            initial_blocks, records = {}, []
+            allow_edits = current["input_summary"].get("allow_light_edits") is True
+            if allow_edits and suggestions:
+                choices = result.brief
+                protected = {r.block_id for r in choices.basic_roles}
+                protected.update(b for s in choices.sections if s.component_intent != "plain" for b in s.source_block_ids)
+                protected.update(b for image in choices.image_intents for b in image.source_block_ids)
+                if choices.cover_concept:
+                    protected.update(ref.block_id for ref in choices.cover_concept.source_refs)
+                initial_blocks, records = prepare_light_edits(parsed, suggestions, protected=protected)
+                parsed = apply_content_edits(parsed, {"blocks": initial_blocks})
             plan = compile_editorial_brief_recommended(parsed, result.brief, request.history_window, recent)
         except BriefDecisionError as exc:
             return _brief_error(task_id, current["version"],
@@ -3027,8 +3085,10 @@ def create_app(
                 raise VersionConflictError("原稿已变化，请重新读取本任务的 task context 并按新原稿规划。")
 
         try:
-            saved = repository.save_first_plan(task_id, payload.expected_task_version, plan, document,
-                                               check_source=verify_source)
+            saved = repository.save_first_plan(
+                task_id, payload.expected_task_version, plan, document, check_source=verify_source,
+                initial_blocks=initial_blocks, light_edits=records,
+            )
         except PlanAlreadyExistsError as exc:
             return _error(409, "plan_already_exists", str(exc),
                           details={"task_id": task_id, "review_path": f"/tasks/{task_id}"})
@@ -3036,6 +3096,7 @@ def create_app(
             "task_id": task_id, "status": saved["status"], "planner": "host_agent", "planner_call_count": 0,
             "planner_metadata": metadata, "version": saved["version"], "review_path": saved["review_path"],
             "accepted_decisions": {
+                **({"light_edit_count": len(records)} if allow_edits else {}),
                 **({"cover_concept": plan["cover_concept"]} if plan.get("cover_concept") else {}),
                 "basic_roles": plan["basic_roles"],
                 "components": [{"type": slot["component_type"], "bindings": slot["content_bindings"]}
@@ -3076,7 +3137,10 @@ def create_app(
             "task_id": task_id,
             "expected_task_version": task["version"],
             "context": {
-                **build_host_agent_planner_context(request, source_binding=_host_source_binding(task, parsed)),
+                **build_host_agent_planner_context(
+                    request, source_binding=_host_source_binding(task, parsed),
+                    allow_light_edits=not task["review_path"] and task["input_summary"].get("allow_light_edits") is True,
+                ),
                 "source_images": source_images,
             },
         }

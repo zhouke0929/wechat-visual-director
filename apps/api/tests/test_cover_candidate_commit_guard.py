@@ -87,7 +87,7 @@ def test_concept_revision_noop_and_overlapping_body_save_do_not_rerender_or_lose
 
     # The body was rendered from revision 1 while the author changed only the scene.
     worker.save_content_edit_and_refresh_previews(
-        task_id=task, expected_revision=0, title="近看", block_id=None, content="近看",
+        task_id=task, expected_revision=0, title="近看", block_updates={}, light_edits=[],
         rendered_plans=[(plan, before, "<p>近看</p>")], operator_id="test",
     )
     refreshed = client.get_plan(task, plan)

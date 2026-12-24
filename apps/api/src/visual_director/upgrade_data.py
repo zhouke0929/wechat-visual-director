@@ -35,7 +35,7 @@ def _same_path(first: str | Path, second: str | Path) -> bool:
 
 
 CONTINUITY_COLUMNS = {
-    "tasks": ("id", "title", "markdown", "normalized_markdown", "content_edits_json", "selected_plan_id",
+    "tasks": ("id", "title", "markdown", "normalized_markdown", "content_edits_json", "light_edits_json", "selected_plan_id",
               "active_publication_revision_id", "publication_draft_metadata_json"),
     "plans": ("id", "task_id", "artifact_id", "plan_json"),
     "artifacts": ("id", "task_id", "plan_id", "html"),

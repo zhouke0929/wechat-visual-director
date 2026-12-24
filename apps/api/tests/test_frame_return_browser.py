@@ -25,6 +25,7 @@ def test_frame_focus_returns_to_new_image_with_no_top_level_focus(blur_task, liv
         with httpx.Client(base_url=base, trust_env=False) as agent:
             url, plan = article(agent)
             page.goto(base + agent.get(url).json()["review_path"], wait_until="networkidle")
+            page.get_by_role("tab", name="内容校对", exact=True).click()
             field = paragraph(page).first
             field.click()
             pw.expect(field).to_be_focused()

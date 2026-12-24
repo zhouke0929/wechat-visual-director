@@ -274,6 +274,7 @@ def test_logic_path_pilot_live_workbench_and_frozen_delivery(
                 page = browser.new_page(viewport={"width": 1440, "height": 960},
                                         permissions=["clipboard-read", "clipboard-write"])
                 page.goto(f"{base}/tasks/{task_url.rsplit('/', 1)[-1]}", wait_until="networkidle")
+                page.get_by_role("tab", name="内容校对", exact=True).click()
                 frame = page.frame_locator('iframe[title$="公众号移动端预览"]')
                 # Turning on the pilot must not rewrite stored old markup or
                 # disable the saved preview's legacy text-based edit discovery.
@@ -288,6 +289,7 @@ def test_logic_path_pilot_live_workbench_and_frozen_delivery(
                 assert refreshed.json()["planner_called"] is False and refreshed.json()["images_regenerated"] is False
                 assert REF_ATTRIBUTE in page.request.get(base + refreshed.json()["preview_url"]).text()
                 page.reload(wait_until="networkidle")
+                page.get_by_role("tab", name="内容校对", exact=True).click()
                 first = frame.locator(f'[{REF_ATTRIBUTE}="{block_id}:item:0"]')
                 second = frame.locator(f'[{REF_ATTRIBUTE}="{block_id}:item:1"]')
                 third = frame.locator(f'[{REF_ATTRIBUTE}="{block_id}:item:2"]')
@@ -316,6 +318,7 @@ def test_logic_path_pilot_live_workbench_and_frozen_delivery(
                 # and both delivery operations must not invoke another renderer.
                 monkeypatch.setenv("WVD_RENDERER_PILOT", "0")
                 page.reload(wait_until="networkidle")
+                page.get_by_role("tab", name="内容校对", exact=True).click()
                 playwright.expect(third).to_have_text(EDITED)
                 assert second.inner_text().strip() == REPEATED
                 if family == "manual_plain":

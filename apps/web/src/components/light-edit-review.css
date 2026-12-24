@@ -1,0 +1,83 @@
+.article-preview-toolbar:has(.light-edit-entry) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.article-preview-toolbar:has(.light-edit-entry) .preview-simulation-note {
+  flex: 1 0 0;
+  min-width: 0;
+}
+.light-edit-entry,
+.light-edit-actions button:not(.workspace-button) {
+  min-height: var(--workspace-control-height);
+  padding: 0 6px;
+  border: 0;
+  color: var(--teal);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 700;
+}
+.light-edit-entry { margin-left: auto; }
+.light-edit-entry strong { padding-left: 9px; margin-left: 5px; border-left: 1px solid var(--workspace-border); }
+.light-edit-entry:hover:not(:disabled),
+.light-edit-actions button:not(.workspace-button):hover:not(:disabled) { background: var(--teal-soft); }
+@media (max-width: 640px) {
+  .article-preview-toolbar:has(.light-edit-entry) .preview-editing-note {
+    order: 1;
+    width: 100%;
+    max-width: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+.light-edit-dialog {
+  width: min(600px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  margin: auto;
+  border: 1px solid var(--workspace-border);
+  border-top: 4px solid var(--ink);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  --inset: clamp(14px, 4vw, 24px);
+}
+.light-edit-dialog[open] { display: flex; flex-direction: column; }
+.light-edit-dialog::backdrop { background: #13201f70; }
+.light-edit-dialog header,
+.light-edit-dialog footer,
+.light-edit-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.light-edit-dialog header,
+.light-edit-dialog footer {
+  flex-shrink: 0;
+  padding: 12px var(--inset);
+  background: var(--paper);
+}
+.light-edit-dialog header { justify-content: space-between; border-bottom: 1px solid var(--line); }
+.light-edit-dialog h2 { margin: 0; font: 760 23px/1.3 var(--workspace-heading-font); }
+.light-edit-list { overflow: auto; overscroll-behavior: contain; }
+.light-edit-list article { padding: 14px var(--inset) 20px; }
+.light-edit-list article + article { border-top: 1px solid var(--line); }
+.light-edit-list article[aria-current] { box-shadow: inset 3px 0 var(--teal); }
+.light-edit-actions span { margin-right: auto; color: var(--coral-ink); font-size: 13px; font-weight: 750; }
+.light-edit-actions small { color: var(--muted); font-size: 12px; }
+.light-edit-list dl { margin: 10px 0 0; display: grid; gap: 12px; }
+.light-edit-list dl > div { display: grid; grid-template-columns: 3.5em minmax(0, 1fr); gap: 8px; }
+.light-edit-list dt { color: var(--muted); font-size: 13px; font-weight: 750; line-height: 2; }
+.light-edit-list dd,
+.light-edit-list p { margin: 0; }
+.light-edit-list p { font-size: 15px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+.light-edit-list mark { color: inherit; background: #f7e8c2; }
+.light-edit-list dl > div + div dt { color: var(--teal); }
+.light-edit-list dl > div + div mark { background: #cbeae1; }
+.light-edit-dialog footer { justify-content: flex-end; border-top: 1px solid var(--line); font-size: 13px; }
+.light-edit-dialog footer span { margin-right: auto; color: var(--muted); }
+.light-edit-dialog footer p { width: 100%; margin: 0; }
+.light-edit-dialog footer p[role="alert"] { color: var(--danger); }
+.light-edit-dialog footer a { color: var(--teal); text-decoration: underline; }

@@ -319,6 +319,24 @@ export async function getContentEditor(taskId: string): Promise<ContentEditorDoc
 
 export class ContentEditConflict extends Error {}
 
+export async function restoreContentEdits(editor: ContentEditorDocument, ids: string[]): Promise<ContentEditorDocument> {
+  const response = await fetchWithTimeout(`${API_BASE}/article-tasks/${editor.task_id}/content-editor/restore`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Operator-Id": "operator" },
+    body: JSON.stringify({
+      ids,
+      confirm: true,
+      expected_revision: editor.revision,
+      expected_delivery_guard: editor.delivery_guard,
+    }),
+  });
+  if (response.status === 409 || response.status === 422) {
+    const body = await response.json().catch(() => null);
+    throw new ContentEditConflict(body?.error?.message ?? "稿件或可恢复的文字已有变化。请查看新版后再恢复。");
+  }
+  return parseResponse<ContentEditorDocument>(response);
+}
+
 export async function saveContentEdit(
   taskId: string,
   payload: {

@@ -68,6 +68,8 @@ def run(out: Path, repo: Path) -> None:
                 card = cards.locator(f"button[data-theme='{'future_tech' if original != 'future_tech' else 'retro_window'}']")
                 theme = card.get_attribute("data-theme")
                 frame = page.frame_locator("iframe.preview-frame")
+                expect(page.get_by_role("tab", name="手机预览")).to_have_attribute("aria-selected", "true")
+                page.get_by_role("tab", name="内容校对").click()
                 original_src = page.locator("iframe.preview-frame").get_attribute("src")
                 body = frame.get_by_role("textbox").filter(has_text="把看到的东西记下来")
                 body.fill("换主题之前刚编辑的正文必须保留。")

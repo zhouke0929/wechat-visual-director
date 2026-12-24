@@ -579,7 +579,7 @@ button:disabled { cursor: not-allowed; opacity: 0.62; }
   aspect-ratio: 415 / 843;
   filter: drop-shadow(0 24px 28px rgba(19, 32, 31, .24));
 }
-.preview-workspace .preview-mode-mobile .mobile-device-shell { height: clamp(410px, 100%, 670px); }
+.preview-workspace .preview-mode-mobile .mobile-device-shell { height: clamp(410px, 100%, 880px); }
 /* Keep the mock navigation in proportion even on a short laptop screen. */
 .preview-workspace .preview-mode-mobile :is(.mobile-device-status, .mobile-device-nav, .wechat-action-bar, .mobile-device-home) {
   zoom: clamp(.68, var(--article-preview-scale), 1);

@@ -5,12 +5,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from .editorial_brief import EditorialBrief, normalize_editorial_brief_for_article
+from .light_edits import MAX_LIGHT_EDIT_CHARS, MAX_LIGHT_EDITS
 from .parser import ParsedArticle
 from .component_opportunities import component_opportunity_diagnostics
 
 
 TEXT_PLANNER_PROMPT_VERSION = "text_planner.v0.14-cover-concept"
-HOST_AGENT_PROMPT_VERSION = "host_agent_editorial_brief.v0.14-infographic-copy"
+HOST_AGENT_PROMPT_VERSION = "host_agent_editorial_brief.v0.15-light-edits"
 
 EDITORIAL_BRIEF_OUTPUT_RULES = [
     "输出必须是合法 JSON 对象，不要使用 Markdown 代码块。",
@@ -132,11 +133,34 @@ def _structure_advice(request: "TextPlannerRequest", opportunities: dict[str, An
     }]
 
 
-def build_host_agent_planner_context(request: "TextPlannerRequest", *, source_binding: str) -> dict[str, Any]:
+def build_host_agent_planner_context(
+    request: "TextPlannerRequest", *, source_binding: str, allow_light_edits: bool = False,
+) -> dict[str, Any]:
     """Return a provider-neutral contract for an already configured host Agent."""
     schema = EditorialBrief.model_json_schema()
     schema["properties"]["source_binding"] = {"type": "string", "const": source_binding}
     schema["required"].append("source_binding")
+    rules = ["将本次上下文的 source_binding 原样放在 JSON 根级，只为本次读到的原稿规划。"]
+    if allow_light_edits:
+        schema["properties"]["light_edits"] = {
+            "type": "array", "maxItems": MAX_LIGHT_EDITS,
+            "items": {
+                "type": "object", "additionalProperties": False,
+                "required": ["block_id", "original", "replacement"],
+                "properties": {
+                    "block_id": {"type": "string", "pattern": r"^block-\d{3,}$"},
+                    "original": {"type": "string", "minLength": 1, "maxLength": MAX_LIGHT_EDIT_CHARS},
+                    "replacement": {"type": "string", "minLength": 1, "maxLength": MAX_LIGHT_EDIT_CHARS},
+                },
+            },
+        }
+        rules.extend([
+            "先按原文排结构。只有普通正文仍有碍理解的冗语时，才在根级 light_edits 附最少改句；"
+            "已读得顺、拿不准或作者要求不改字就省略或给空数组，不为组件改稿。",
+            "original 逐字摘同一 paragraph 中唯一的连续原句，互不重叠；replacement 只给替换后的纯文本。"
+            "保留口吻、执行者、数字、单位、否定与限定条件。跳过标题、图表、列表、引用、来源、含引语或标记的段落，"
+            "以及基础角色、强组件、封面和配图引用的段落。其他规划字段仍绑定原稿。",
+        ])
     return {
         "schema_version": "host_agent_planner_context.v0.1",
         "prompt_version": HOST_AGENT_PROMPT_VERSION,
@@ -144,10 +168,7 @@ def build_host_agent_planner_context(request: "TextPlannerRequest", *, source_bi
         "planner_input": build_text_planner_payload(request),
         "source_binding": source_binding,
         "json_schema": schema,
-        "output_rules": [
-            "将本次上下文的 source_binding 原样放在 JSON 根级，只为本次读到的原稿规划。",
-            *EDITORIAL_BRIEF_OUTPUT_RULES,
-        ],
+        "output_rules": [*rules, *EDITORIAL_BRIEF_OUTPUT_RULES],
         "execution_hint": {
             "subagent_optional": True,
             "same_agent_supported": True,

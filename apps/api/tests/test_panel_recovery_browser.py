@@ -84,6 +84,7 @@ def test_initial_panel_failure_preserves_autosave_and_sibling(media_task, live_p
     with page.expect_response(target) as failed:
         page.goto(review, wait_until="networkidle")
     assert failed.value.status == 503
+    page.get_by_role("tab", name="内容校对", exact=True).click()
     field = paragraph(page).first
     pw.expect(field).to_be_editable(timeout=3000)
     field.fill(EDIT)
@@ -102,6 +103,7 @@ def test_panel_refresh_failure_after_save_is_retryable(media_task, live_page, pa
     page, pw = live_page
     base, url, plan, review = media_task
     page.goto(review, wait_until="networkidle")
+    page.get_by_role("tab", name="内容校对", exact=True).click()
     endpoint, tab, card = PANELS[panel]
     page.get_by_role("tab", name=tab).click()
     pw.expect(page.locator(card)).to_be_visible()
@@ -121,6 +123,7 @@ def test_cover_retry_does_not_repeat_a_successful_theme_switch(media_task, live_
     page, pw = live_page
     _, _, plan, review = media_task
     page.goto(review, wait_until="networkidle")
+    page.get_by_role("tab", name="内容校对", exact=True).click()
     writes = []
     page.on("request", lambda r: writes.append((r.method, r.url)) if r.method != "GET" else None)
     covers = plan + "/cover-candidates"
@@ -145,6 +148,7 @@ def test_failed_refresh_keeps_the_open_crop_and_scale(media_task, live_page):
     page, pw = live_page
     _, _, plan, review = media_task
     page.goto(review, wait_until="networkidle")
+    page.get_by_role("tab", name="内容校对", exact=True).click()
     page.get_by_role("tab", name="文章封面").click()
     target = plan + "/cover-candidates"
     held = []

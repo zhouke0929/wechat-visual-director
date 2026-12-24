@@ -42,6 +42,7 @@ def test_first_visit_receives_a_delivery_and_one_back_returns_from_the_loaded_ed
     pw.expect(prompt).to_have_value(chosen)
     recent.get_by_role("link", name="继续编辑").click()
     pw.expect(page).to_have_url(f"{base}/tasks/{task_id}")
+    page.get_by_role("tab", name="内容校对", exact=True).click()
     # The preview iframe can add its own history entry after the editor shell appears.
     pw.expect(paragraph(page)).to_have_text("窗台上摆着一盆绿萝。")
     page.wait_for_load_state("networkidle")

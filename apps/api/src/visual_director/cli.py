@@ -508,6 +508,7 @@ def _multipart_markdown(
     *,
     article_type: str | None,
     account_id: str,
+    allow_light_edits: bool = False,
 ) -> tuple[bytes, str]:
     boundary = f"----visual-director-{uuid.uuid4().hex}"
     chunks: list[bytes] = []
@@ -525,6 +526,8 @@ def _multipart_markdown(
     field("account_id", account_id)
     if article_type:
         field("article_type", article_type)
+    if allow_light_edits:
+        field("allow_light_edits", "true")
     chunks.extend(
         [
             f"--{boundary}\r\n".encode(),
@@ -1125,6 +1128,7 @@ def _doctor(api_base: str, web_base: str) -> tuple[dict[str, Any], int]:
             ),
             "mock_image_candidates": image_provider == "mock",
             "host_agent_text_planning": core_ready,
+            "host_light_edits": core_ready and api_health.get("host_light_edits") is True,
             "host_skill_registered": bool(host_skill["registered"]),
             "wechat_draft": bool((wechat_publisher_status or {}).get("ready", False)),
             "rich_copy": core_ready,
@@ -1172,6 +1176,9 @@ def _default_task_idempotency_key(args: argparse.Namespace, markdown_path: Path)
     digest.update(str(args.account_id).encode("utf-8"))
     digest.update(b"\0")
     digest.update(str(args.article_type or "auto").encode("utf-8"))
+    # Keep original-only tasks replayable across upgrades, separate from editable ones.
+    if args.allow_light_edits:
+        digest.update(b"\0allow_light_edits")
     return f"cli-task-{digest.hexdigest()}"
 
 
@@ -1203,6 +1210,7 @@ def _create_task(args: argparse.Namespace) -> dict[str, Any]:
         markdown_path,
         article_type=args.article_type,
         account_id=args.account_id,
+        allow_light_edits=args.allow_light_edits,
     )
     payload = _request_json(
         "POST",
@@ -1921,6 +1929,10 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["data_policy", "viewpoint_trend", "tutorial_steps", "lively_growth"],
     )
     create.add_argument("--account-id", default="default")
+    create.add_argument(
+        "--allow-light-edits", action="store_true",
+        help="允许宿主在已有稿首次规划时另附可恢复的普通正文改句；不改导入文件",
+    )
     create.add_argument("--idempotency-key")
     create.add_argument("--new-task", action="store_true", help="Create another task even if the input is unchanged")
     create.add_argument("--open", action="store_true", help="仅在复用已有成稿时打开工作台")

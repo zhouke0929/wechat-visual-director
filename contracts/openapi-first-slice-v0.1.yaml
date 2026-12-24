@@ -81,6 +81,10 @@ paths:
                 markdown_file:
                   type: string
                   format: binary
+                allow_light_edits:
+                  type: boolean
+                  default: false
+                  description: 已有稿首次规划时允许附上可恢复的改句，上传的 Markdown 仍用原文。
                 derived_from_task_id:
                   type: string
                   format: uuid
@@ -148,6 +152,52 @@ paths:
         '422': {$ref: '#/components/responses/ValidationError'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '503': {$ref: '#/components/responses/Unavailable'}
+
+  /article-tasks/{task_id}/content-editor:
+    get:
+      tags: [ArticleTasks]
+      operationId: getContentEditor
+      summary: 查看工作稿；有文字调整时含本地原句对照，冻结版不提供恢复记录
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+      responses:
+        '200':
+          description: 当前版本和交付凭据
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EditableProof'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+
+  /article-tasks/{task_id}/content-editor/restore:
+    post:
+      tags: [ArticleTasks]
+      operationId: restoreLightEdits
+      summary: 确认后按当前工作稿恢复指定的原句；任一失效则整批不写入
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirm, ids, expected_revision, expected_delivery_guard]
+              properties:
+                confirm: {const: true}
+                ids: {type: array, minItems: 1, uniqueItems: true, items: {type: string}}
+                expected_revision: {type: integer, minimum: 0}
+                expected_delivery_guard: {$ref: '#/components/schemas/EditorGuard'}
+      responses:
+        '200':
+          description: 已保存的工作稿和新版凭据
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EditableProof'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/ValidationError'}
 
   /article-tasks/{task_id}/plans:
     get:
@@ -662,6 +712,35 @@ components:
         minLength: 16
 
   schemas:
+    EditorGuard:
+      type: object
+      required: [task_id, plan_id, plan_revision, content_revision, body_hash, cover_hash]
+      properties:
+        task_id: {type: string}
+        plan_id: {type: string}
+        plan_revision: {type: integer}
+        content_revision: {type: integer}
+        body_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
+        cover_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
+    EditableProof:
+      type: object
+      required: [revision, blocks, delivery_guard, preview_url]
+      properties:
+        revision: {type: integer}
+        blocks: {type: array, items: {type: object}}
+        preview_url: {type: string}
+        delivery_guard: {$ref: '#/components/schemas/EditorGuard'}
+        light_edits:
+          type: array
+          items:
+            type: object
+            required: [id, block_id, original, replacement, status]
+            properties:
+              id: {type: string}
+              block_id: {type: string}
+              original: {type: string}
+              replacement: {type: string}
+              status: {enum: [active, manual, restored]}
     TaskStatus:
       type: string
       enum: [created, analyzing, plans_ready, plan_selected, failed]
@@ -852,6 +931,18 @@ components:
             source_binding:
               type: string
               description: 原样带回本次读取的 context.source_binding。缺失或不符时重新读稿规划。
+            light_edits:
+              type: array
+              description: 只在当前 context.json_schema 允许时随首稿提交，省略或空数组表示不改字。
+              maxItems: 5
+              items:
+                type: object
+                additionalProperties: false
+                required: [block_id, original, replacement]
+                properties:
+                  block_id: {type: string, pattern: '^block-\d{3,}$'}
+                  original: {type: string, minLength: 1, maxLength: 180}
+                  replacement: {type: string, minLength: 1, maxLength: 180}
 
     PlanGenerationAccepted:
       type: object
@@ -871,6 +962,11 @@ components:
               type: object
               additionalProperties: {type: string, enum: [lead, conclusion, key_points, action_checklist, case_points]}
             cover_concept: {$ref: '#/components/schemas/CoverConcept'}
+            light_edit_count:
+              type: integer
+              minimum: 0
+              maximum: 5
+              description: 本次首稿实际采用的改句数。
             components:
               type: array
               items:

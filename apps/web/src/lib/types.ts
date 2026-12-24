@@ -212,6 +212,14 @@ export type DeliveryGuard = {
   cover_hash: string;
 };
 
+export type LightEdit = {
+  id: string;
+  block_id: string;
+  original: string;
+  replacement: string;
+  status: "active" | "manual" | "restored";
+};
+
 export type ContentEditorDocument = {
   schema_version: "content_editor_document.v0.1";
   task_id: string;
@@ -221,6 +229,7 @@ export type ContentEditorDocument = {
   preview_url: string;
   delivery_guard: DeliveryGuard;
   blocks: ContentEditorBlock[];
+  light_edits?: LightEdit[];
   saved_at?: string;
 };
 

@@ -47,6 +47,7 @@ def change_theme(page, pw, button, target):
 
 def test_switch_and_undo_keep_the_reading_paragraph_and_saved_changes(reading_desk):
     page, pw = reading_desk
+    page.get_by_role("tab", name="内容校对").click()
     proof = page.frame_locator("iframe.preview-frame")
     paragraph = proof.get_by_role("textbox").filter(has_text="桥头的长椅上").nth(5)
     paragraph.evaluate("el => el.scrollIntoView({block:'center',behavior:'instant'})")
@@ -68,12 +69,15 @@ def test_switch_and_undo_keep_the_reading_paragraph_and_saved_changes(reading_de
         pw.expect(note).to_have_text(edited)
 
     page.reload(wait_until="networkidle")
+    page.get_by_role("tab", name="内容校对").click()
     pw.expect(note).to_have_text(edited)
 
 
 def test_unsaved_change_blocks_undo_without_losing_the_paragraph(reading_desk):
     page, pw = reading_desk
     change_theme(page, pw, page.locator('button[data-theme="pop_poster"]'), "pop_poster")
+    pw.expect(page.get_by_role("tab", name="手机预览")).to_have_attribute("aria-selected", "true")
+    page.get_by_role("tab", name="内容校对").click()
     field = page.frame_locator("iframe.preview-frame").get_by_role("textbox").filter(has_text="我在第6座桥边")
     field.evaluate("el => el.scrollIntoView({block:'center',behavior:'instant'})")
     undo = page.get_by_role("button", name="回到上一版", exact=True)
@@ -103,11 +107,12 @@ def test_unsaved_change_blocks_undo_without_losing_the_paragraph(reading_desk):
     assert len(attempts) == 1
 
 
-@pytest.mark.parametrize("width,height", [(1024, 768), (768, 1024), (390, 844)])
+@pytest.mark.parametrize("width,height", [(1100, 768), (1024, 768), (768, 1024), (390, 844)])
 def test_single_column_opens_on_the_article_and_returns_from_the_picker(reading_desk, width, height):
     page, pw = reading_desk
     page.set_viewport_size({"width": width, "height": height})
     page.reload(wait_until="networkidle")
+    pw.expect(page.get_by_role("tab", name="内容校对")).to_have_attribute("aria-selected", "true")
     toggle = page.get_by_role("button", name="更换主题")
     frame = page.locator("iframe.preview-frame")
     choices = page.get_by_role("region", name="主题小卡")
@@ -132,7 +137,7 @@ def test_single_column_opens_on_the_article_and_returns_from_the_picker(reading_
 
 def test_phone_preview_keeps_the_device_and_returns_to_editable_proof(reading_desk):
     page, pw = reading_desk
-    page.get_by_role("tab", name="手机预览").click()
+    pw.expect(page.get_by_role("tab", name="手机预览")).to_have_attribute("aria-selected", "true")
     frame = page.locator("iframe.preview-frame")
     proof = page.frame_locator("iframe.preview-frame")
     pw.expect(proof.locator("html")).to_have_attribute("data-workbench-preview-mode", "mobile")
@@ -141,8 +146,13 @@ def test_phone_preview_keeps_the_device_and_returns_to_editable_proof(reading_de
     device = page.locator("iphone-16-max")
     pw.expect(device).to_have_attribute("data-preview-mode", "mobile")
     page.evaluate("window.originalProof = document.querySelector('iframe.preview-frame').contentDocument")
-    for width, height in [(1366, 768), (1920, 1080), (390, 844), (844, 390)]:
+    for width, height, expected in [(1366, 768, 588), (1440, 900, 720), (1920, 1080, 880),
+                                    (1101, 1080, 880), (390, 844, None), (844, 390, None)]:
         page.set_viewport_size({"width": width, "height": height})
+        if expected:
+            shell = page.locator(".mobile-device-shell")
+            pw.expect(shell).to_have_css("height", f"{expected}px")
+            pw.expect(shell).to_be_in_viewport(ratio=0.99)
         page.wait_for_function("document.querySelector('iframe.preview-frame').getBoundingClientRect().height > 150")
         pw.expect(device.locator(".frame")).to_be_visible()
         pw.expect(device.locator(".wechat-action-bar")).to_be_visible()
@@ -154,3 +164,20 @@ def test_phone_preview_keeps_the_device_and_returns_to_editable_proof(reading_de
     pw.expect(proof.get_by_role("textbox").first).to_be_editable()
     pw.expect(page.locator(".preview-editing-note")).to_be_visible()
     pw.expect(device.locator(".frame")).to_be_hidden()
+    page.set_viewport_size({"width": 1440, "height": 900})
+    pw.expect(proof.get_by_role("textbox").first).to_be_editable()
+
+
+def test_mobile_proof_round_trip_keeps_middle_paragraph_and_article_end(reading_desk):
+    page, pw = reading_desk
+    proof = page.frame_locator("iframe.preview-frame")
+    for number in (6, 10):
+        paragraph = proof.get_by_text(f"我在第{number}座桥边", exact=False).first
+        paragraph.evaluate("el => el.scrollIntoView({block:'center', behavior:'instant'})")
+        pw.expect(paragraph).to_be_in_viewport(ratio=0.9)
+        for tab, mode in (("内容校对", "proof"), ("手机预览", "mobile")):
+            page.get_by_role("tab", name=tab).click()
+            pw.expect(proof.locator("html")).to_have_attribute("data-workbench-preview-mode", mode)
+            # Measure after the iframe and the phone frame have both resized.
+            page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+            pw.expect(paragraph).to_be_in_viewport(ratio=0.9)

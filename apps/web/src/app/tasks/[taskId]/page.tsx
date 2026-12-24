@@ -20,7 +20,8 @@ import {
   type PreviewEditTarget,
 } from "@/components/resilient-preview-frame";
 import { ArticlePreviewViewport } from "@/components/article-preview-viewport";
-import { useInlineRecovery } from "@/components/inline-recovery";
+import { LightEditReview } from "@/components/light-edit-review";
+import { hasLocalBodyEdits, useInlineRecovery } from "@/components/inline-recovery";
 import { StatusPill } from "@/components/status-pill";
 import {
   absoluteApiUrl,
@@ -50,6 +51,7 @@ import {
   publicationBundleUrl,
   replacePreflightAsset,
   replaceImageSlot,
+  restoreContentEdits,
   reuseCoverCandidate,
   savePublicationDraft,
   saveContentEdit,
@@ -149,6 +151,7 @@ export default function TaskReviewPage() {
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [planList, setPlanList] = useState<PlanList | null>(null);
   const [activeEditorTab, setActiveEditorTab] = useState<"images" | "cover" | "themes">("themes");
+  const [returningToEdit, setReturningToEdit] = useState(false);
   const [loading, setLoading] = useState(true);
   const [selecting, setSelecting] = useState("");
   const [switchingTheme, setSwitchingTheme] = useState("");
@@ -340,7 +343,7 @@ export default function TaskReviewPage() {
     }
     if (pendingContent.current.size || recovery.conflict.current || composingText.current
       || (changed.proof && focus !== editFocusGeneration.current) || publicationSync.current?.isDirty()
-      || document.querySelector(".cover-crop-dialog")) {
+      || document.querySelector(".cover-crop-dialog, .light-edit-dialog[open]")) {
       setReturnNotice({ held: true });
       return;
     }
@@ -777,17 +780,32 @@ export default function TaskReviewPage() {
       if (reason instanceof ContentEditConflict) recovery.markConflict();
       throw reason;
     });
-    accept("editor");
-    contentEditorRef.current = next;
-    setContentEditor(next);
-    setSavedContentRevision({ task_id: next.task_id, plan_id: next.plan_id, revision: next.revision });
-    if (!previewInlineEditingRef.current && !themeChangeBusyRef.current) applyContentPreview(next);
+    acceptContentSave(next);
     if (target.kind === "title" && typeof content === "string") {
       setDetail((currentDetail) => currentDetail ? {
         ...currentDetail,
         task: { ...currentDetail.task, title: content.trim() },
       } : currentDetail);
     }
+  }
+
+  function acceptContentSave(next: ContentEditorDocument) {
+    accept("editor");
+    contentEditorRef.current = next;
+    setContentEditor(next);
+    setSavedContentRevision({ task_id: next.task_id, plan_id: next.plan_id, revision: next.revision });
+    if (!previewInlineEditingRef.current && !themeChangeBusyRef.current) applyContentPreview(next);
+  }
+
+  async function handleLightEditRestore(reviewed: ContentEditorDocument, ids: string[]) {
+    await flushInlineEditsRef.current?.();
+    // Confirmation belongs to the displayed comparison, not the latest GET.
+    if (reviewed !== contentEditorRef.current || !reviewedBodyGuard(taskId, activePlan, reviewed)
+      || pendingContent.current.size || composingText.current || recovery.conflict.current || themeChangeBusyRef.current) {
+      throw new ContentEditConflict("当前正文已变化，请重新查看修改后再恢复。");
+    }
+    const next = await restoreContentEdits(reviewed, ids);
+    acceptContentSave(next);
   }
 
   function applyContentPreview(next: ContentEditorDocument) {
@@ -803,7 +821,7 @@ export default function TaskReviewPage() {
     if (!editing && !themeChangeBusyRef.current && contentEditorRef.current) applyContentPreview(contentEditorRef.current);
   }
 
-  async function flushBeforeMobilePreview() {
+  async function flushBeforeLeavingProof() {
     const focus = editFocusGeneration.current;
     try {
       await flushInlineEditsRef.current?.();
@@ -1042,6 +1060,7 @@ export default function TaskReviewPage() {
     setNotice("");
     try {
       await continueEditingPublication(detail.task, revision.id);
+      setReturningToEdit(true);
       await load();
       setNotice("旧冻结版本已保留并失效；现在可以继续修改工作稿。");
     } catch (reason) {
@@ -1332,7 +1351,17 @@ export default function TaskReviewPage() {
                 {retryPanel("editor", "正文", () => readEditor(true), "正文编辑信息暂时无法加载。")}
                 {recovery.panel}
                 <ArticlePreviewViewport
-                  beforeMobilePreview={activePlanSelected && contentEditor ? flushBeforeMobilePreview : undefined}
+                  initialMode={() => !returningToEdit && window.matchMedia("(min-width: 1101px)").matches
+                    && !hasLocalBodyEdits(taskId, activePlan.id) ? "mobile" : "proof"}
+                  beforeMobilePreview={activePlanSelected && contentEditor ? flushBeforeLeavingProof : undefined}
+                  toolbarAction={activePlanSelected && contentEditor?.light_edits?.some(edit => edit.status === "active") && (
+                    <LightEditReview
+                      editor={contentEditor}
+                      disabled={deskBusy || Boolean(proofMismatch) || states.editor !== "ready"}
+                      beforeOpen={flushBeforeLeavingProof}
+                      onRestore={handleLightEditRestore}
+                    />
+                  )}
                   editingEnabled={Boolean(activePlanSelected && contentEditor)}
                   editingMessage={contentSaveMessage}
                   editingState={contentSaveState}

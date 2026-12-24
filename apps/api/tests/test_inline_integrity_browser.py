@@ -3,7 +3,7 @@
 import pytest
 
 from test_agent_image_authority import authored_brief
-from test_inline_blur_browser import blur_task, live_page  # noqa: F401 - shared isolated app fixtures
+from test_inline_blur_browser import blur_task, live_page, reload_proof  # noqa: F401 - shared isolated app fixtures
 from test_logic_path_pilot import ITEMS
 
 
@@ -47,7 +47,7 @@ def test_multiline_input_round_trips(blur_task, live_page, key):
         page.keyboard.insert_text("第二句")
     blur(page)
     assert content(blur_task, page) == expected
-    page.reload(wait_until="networkidle")
+    reload_proof(page)
     pw.expect(field.locator("br")).to_have_count(expected.count("\n"))
     assert field.inner_text() == expected.replace("**", "")
     if key == "paste":
@@ -59,24 +59,24 @@ def test_emphasis_and_duplicate_items_keep_their_positions(blur_task, live_page)
     field = paragraph(page)
     field.fill("**重点**")
     blur(page)
-    page.reload(wait_until="networkidle")
+    reload_proof(page)
     field.click()
     field.press("End")
     page.keyboard.insert_text("词")
     blur(page)
     assert content(blur_task, page) == "**重点词**"
-    page.reload(wait_until="networkidle")
+    reload_proof(page)
     pw.expect(field).to_have_text("重点词")
     third = page.frame_locator("iframe.preview-frame").get_by_role("textbox", name="直接编辑编号列表第 3 项")
     third.fill("先**加粗**再继续。")
     blur(page)
-    page.reload(wait_until="networkidle")
+    reload_proof(page)
     third.press("Home")
     page.keyboard.insert_text("前面")
     third.press("End")
     page.keyboard.insert_text("后面")
     blur(page)
-    page.reload(wait_until="networkidle")
+    reload_proof(page)
     pw.expect(third.locator("strong")).to_have_text("加粗")
     assert content(blur_task, page, blur_task[2]) == [*ITEMS[:2], "前面先**加粗**再继续。后面", ITEMS[3]]
     third.focus()
@@ -84,7 +84,7 @@ def test_emphasis_and_duplicate_items_keep_their_positions(blur_task, live_page)
     page.keyboard.press("Shift+Enter")
     blur(page)
     assert content(blur_task, page, blur_task[2])[2] == "前面先**加粗**\n再继续。后面"
-    page.reload(wait_until="networkidle")
+    reload_proof(page)
     pw.expect(third.locator("strong")).to_have_text("加粗")
     assert third.inner_text() == "前面先加粗\n再继续。后面"
 
@@ -105,7 +105,7 @@ def test_ime_does_not_save_uncommitted_candidates(blur_task, live_page):
     cdp.send("Input.insertText", {"text": "中文"})
     blur(page)
     assert requests == ["确认中文"]
-    page.reload(wait_until="networkidle")
+    reload_proof(page)
     pw.expect(field).to_have_text("确认中文")
 
 
@@ -139,6 +139,7 @@ def test_interrupted_input_recoverable_without_overwriting(blur_task, live_page,
         page = context.new_page()
         field.page.close()
         page.goto(url, wait_until="networkidle")
+    pw.expect(page.get_by_role("tab", name="内容校对", exact=True)).to_have_attribute("aria-selected", "true")
     pw.expect(paragraph(page)).to_have_text(original)
     copy = page.get_by_role("textbox", name="本地未保存正文")
     pw.expect(copy).to_be_visible()
@@ -147,6 +148,7 @@ def test_interrupted_input_recoverable_without_overwriting(blur_task, live_page,
     page.get_by_role("button", name="丢弃本地副本").click()
     assert local_body_keys(page) == []
     page.reload(wait_until="networkidle")
+    pw.expect(page.get_by_role("tab", name="手机预览", exact=True)).to_have_attribute("aria-selected", "true")
     pw.expect(page.get_by_role("textbox", name="本地未保存正文")).to_have_count(0)
 
 
@@ -154,6 +156,7 @@ def test_two_windows_can_copy_local_words_and_read_new_version(blur_task, live_p
     page, pw = live_page
     other = page.context.new_page()
     other.goto(page.url, wait_until="networkidle")
+    other.get_by_role("tab", name="内容校对", exact=True).click()
     server = "另一个窗口先确认的版本。"
     local = "我这里的最后一句。"
     paragraph(other).fill(server)
@@ -181,6 +184,21 @@ def test_two_windows_can_copy_local_words_and_read_new_version(blur_task, live_p
     assert content(blur_task, page) == "确认新版后继续写。"
 
 
+def test_other_tasks_or_plans_do_not_override_the_desktop_preview(blur_task, live_page):
+    page, pw = live_page
+    base, url, _ = blur_task
+    editor = page.request.get(base + url + "/content-editor").json()
+    foreign = [
+        f'wvd:edits:{editor["task_id"]}:body:other-plan:1:writer:block-002',
+        f'wvd:edits:other-task:body:{editor["plan_id"]}:1:writer:block-002',
+    ]
+    page.evaluate("keys => keys.forEach(key => localStorage.setItem(key, JSON.stringify('另一份稿件')))", foreign)
+    page.reload(wait_until="networkidle")
+    pw.expect(page.get_by_role("tab", name="手机预览", exact=True)).to_have_attribute("aria-selected", "true")
+    pw.expect(page.get_by_role("textbox", name="本地未保存正文")).to_have_count(0)
+    assert sorted(local_body_keys(page)) == sorted(foreign)
+
+
 def test_switch_theme_immediately_saves_then_cleans_copy(blur_task, live_page):
     page, pw = live_page
     text = "换主题前的一句。"
@@ -192,7 +210,7 @@ def test_switch_theme_immediately_saves_then_cleans_copy(blur_task, live_page):
     pw.expect(field).to_have_text(text)
     assert local_body_keys(page) == []
     assert content(blur_task, page) == text
-    page.reload(wait_until="networkidle")
+    reload_proof(page)
     pw.expect(field).to_have_text(text)
     pw.expect(page.get_by_role("textbox", name="本地未保存正文")).to_have_count(0)
 
@@ -289,10 +307,11 @@ def test_edit_during_initial_load_uses_matching_artifact_and_content_revision(bl
     assert pending
     pending[0].continue_()
     a.wait_for_load_state("networkidle")
+    a.get_by_role("tab", name="内容校对", exact=True).click()
     frame.get_by_role("textbox", name="直接编辑编号列表第 3 项").fill(third)
     blur(a)
     assert content(blur_task, a, blur_task[2]) == [ITEMS[0], second, third, ITEMS[3]]
-    a.reload(wait_until="networkidle")
+    reload_proof(a)
     pw.expect(frame.locator(second_field)).to_have_text(second)
 
 
@@ -330,6 +349,7 @@ def test_comparison_repeats_bind_disjoint_fields_in_source_order(blur_task, live
         })
         assert changed.ok, changed.text()
     page.goto(f'{base}/tasks/{task["id"]}', wait_until="networkidle")
+    page.get_by_role("tab", name="内容校对", exact=True).click()
     frame = page.frame_locator("iframe.preview-frame")
     fields = frame.locator('[data-editor-block-type="component:comparison_card"] [data-workbench-inline-block-id]')
     pw.expect(fields).to_have_count(2)
@@ -338,7 +358,7 @@ def test_comparison_repeats_bind_disjoint_fields_in_source_order(blur_task, live
     plain = values.index("相同")
     fields.nth(plain).fill("只改这一边")
     blur(page)
-    page.reload(wait_until="networkidle")
+    reload_proof(page)
     expected = list(values)
     expected[plain] = "只改这一边"
     assert [b["content"] for b in page.request.get(url + "/content-editor").json()["blocks"]

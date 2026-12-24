@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import { ArticlePreviewModeContext } from "@/components/article-preview-viewport";
 import { imageReason } from "@/lib/image-reason";
@@ -68,12 +68,12 @@ function previewHash(src: string): string {
 
 type ReadingAnchor = { selector: string; fraction: number; offset: number };
 
-function readingAnchor(doc: Document): ReadingAnchor | null {
+function readingAnchor(doc: Document, position: "top" | "center" = "top"): ReadingAnchor | null {
   const { scrollTop, clientHeight } = doc.documentElement;
   if (scrollTop <= 0 || !clientHeight) return null; // Keep the full opening visible.
-  // Compare near the top even when the theme panel changes the viewport height.
-  // Only measure on theme navigation, never on every scroll through a long draft.
-  const line = Math.min(144, clientHeight / 2);
+  // Compare themes near the top, but keep the current passage centered
+  // across different line wraps. Only measure on navigation, never on scroll.
+  const line = position === "center" ? clientHeight / 2 : Math.min(144, clientHeight / 2);
   let nearest: ReadingAnchor | null = null;
   let distance = Infinity;
   for (const block of doc.querySelectorAll<HTMLElement>(
@@ -495,14 +495,20 @@ function installInlineEditor(document: Document, editorDocument: ContentEditorDo
 
   inlineEditorFlushers.set(document, async () => {
     if (composing) throw new Error("请先完成输入法选字");
+    const generation = focusGeneration;
     // Let a newer in-flight value settle before retrying an older failed value.
     await sequence;
+    const retrying = saveFailures.size > 0;
     for (const [key, edit] of saveFailures) {
       if (!pending.has(key)) pending.set(key, edit);
     }
     await flushPending();
     const failure = saveFailures.values().next().value?.message;
     if (failure) throw new Error(failure);
+    // A failed blur keeps the preview pinned to protect the unsaved DOM.
+    // Retrying from the toolbar won't cause another blur to release it.
+    if (retrying && !disposed && generation === focusGeneration && !document.hasFocus()
+        && !composing && !pending.size && !saving) callbacks.onEditingChange?.(false);
   });
 
   groups.forEach((group) => {
@@ -730,7 +736,7 @@ export function ResilientPreviewFrame({
   themeKey,
   title,
 }: Props) {
-  const previewMode = useContext(ArticlePreviewModeContext);
+  const { mode: previewMode, capturePosition, locateBlock } = useContext(ArticlePreviewModeContext);
   const currentMode = useRef(previewMode);
   currentMode.current = previewMode;
   const [navigationSrc, setNavigationSrc] = useState(src);
@@ -856,6 +862,39 @@ export function ResilientPreviewFrame({
     };
   }, []);
 
+  useImperativeHandle(locateBlock, () => (blockId: string) => {
+    const doc = frameRef.current?.contentDocument;
+    if (!doc?.documentElement.dataset.workbenchPreviewMode) return false;
+    const proof = proofUrls.get(doc) ?? new URL(doc.location.href);
+    if (proof.searchParams.get("expected_body_hash") !== editorDocumentRef.current?.delivery_guard?.body_hash) return false;
+    // A theme may group several paragraphs. Prefer the exact inline field in
+    // proof mode; the read-only phone has only the renderer's block anchors.
+    const target = doc.querySelector<HTMLElement>(`[data-workbench-inline-block-id="${CSS.escape(blockId)}"]`)
+      ?? Array.from(doc.querySelectorAll<HTMLElement>("[data-editor-block-ids]"))
+        .find(node => node.dataset.editorBlockIds?.split(",").includes(blockId));
+    if (!target) return false;
+    target.scrollIntoView({ block: "center" });
+    return true;
+  }, []);
+
+  useImperativeHandle(capturePosition, () => () => {
+    const frame = frameRef.current;
+    const doc = frame?.contentDocument;
+    if (!frame || !doc?.documentElement) return;
+    const { scrollTop, scrollHeight, clientHeight } = doc.documentElement;
+    if (!clientHeight) return;
+    const atEnd = scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 2;
+    const anchor = atEnd ? null : readingAnchor(doc, "center");
+    const version = loadVersionRef.current;
+    return () => {
+      // Explicit jumps, theme changes and retries own their own scroll position.
+      if (frameRef.current !== frame || frame.contentDocument !== doc || loadVersionRef.current !== version) return;
+      const html = doc.documentElement;
+      restoreFrameScroll(frame, atEnd ? html.scrollHeight : scrollTop,
+        anchor && { ...anchor, offset: anchor.offset * html.clientHeight / clientHeight });
+    };
+  }, []);
+
   useEffect(() => {
     if (!flushEditsRef) return;
     const flush = async () => {
@@ -868,7 +907,7 @@ export function ResilientPreviewFrame({
     };
   }, [flushEditsRef]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (frameRef.current) {
       applyWorkbenchPreviewProfile(
         frameRef.current,

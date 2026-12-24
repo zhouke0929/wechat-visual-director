@@ -23,7 +23,7 @@
 # 环境和服务状态
 & "{launcher}" doctor --json
 
-# 创建只预检；宿主读上下文、提交规划后才打开评审
+# 创建只预检；已有稿默认按文章协议判断是否加 --allow-light-edits
 & "{launcher}" task create --file C:\path\article.md --json
 & "{launcher}" task context <task-id> --json
 & "{launcher}" task plan <task-id> --brief C:\path\editorial-brief.json --expected-task-version <version> --host-model host_managed --open --json
@@ -106,10 +106,11 @@
 - `host_cover_request_stale`、`host_cover_semantic_context_changed`、`host_cover_revision_changed`：封面历史请求不存在、文章封面语义已变化或候选列表已变化；重新读取封面上下文。
 - `planner_provider=host_agent`：本次使用了宿主提交的 Brief，核心没有再次调用文本模型。
 - `host_brief_invalid`：没有生成稿件。按返回的问题修正原 Brief，在同一任务重交一次；仍失败就停下来说明原因。
-- `accepted_decisions`（支持时）：本次交稿的基础角色、组件绑定、图片关系与上图文案。它是返回本次调用的结果，不是后台使用日志。`fallback_used=false` 只表示未调用另一套规划器。
-- `idempotency_replayed=true`：相同输入已存在，返回原任务。
+- `accepted_decisions`（支持时）：本次交稿的基础角色、组件绑定、图片关系与上图文案；`light_edit_count` 为实际采用的改句数。它是返回本次调用的结果，不是后台使用日志。`fallback_used=false` 只表示未调用另一套规划器。
+- `idempotency_replayed=true`：相同输入已存在，返回原任务。是否加 `--allow-light-edits` 会影响默认的去重键，重试不要更换开关。
 - `opened=false`：可能尚无成稿，也可能没有请求打开浏览器；仅在非空时提供 `review_url`。
 - `doctor.capabilities.host_agent_text_planning=true`：核心支持接收宿主 Agent Brief，不代表当前任务已成功采用。
+- `doctor.capabilities.host_light_edits=true`：允许按[文章协议](article-protocol.md#可恢复的轻编辑)在建稿时启用轻编辑。能力缺失按原字排版；是否能提交改句以本次任务的 Schema 和作者要求为准。
 - `doctor.capabilities.host_skill_registered=true`：用户级 Skill 已注册；同时可从 `doctor.host_integrations.skill` 检查通用目录、OpenCode 目录与斜杠命令。
 - `doctor.capabilities.wechat_draft=true`：内置微信官方 API 发布器与公众号凭据已就绪，但仍需人工确认公网出口 IP 已加入白名单。
 - `doctor.capabilities.rich_copy=true`：工作台提供实验性富文本复制；粘贴后必须保存、重开并在手机端检查图片。

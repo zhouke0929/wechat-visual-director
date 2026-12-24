@@ -162,6 +162,7 @@ def test_editing_the_source_quote_only_flags_existing_images_and_allows_generati
             before = selected.raise_for_status().json()["workspace"]["selected_cover"]
         page.goto(base + client.get(url).json()["review_path"], wait_until="networkidle")
     covers = base + plan + "/cover-candidates"
+    page.get_by_role("tab", name="内容校对", exact=True).click()
     page.get_by_role("tab", name="文章封面").click()
     quote = paragraph(page).filter(has_text=CASES[0][0])
     with page.expect_response(covers) as refreshed:

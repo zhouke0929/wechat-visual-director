@@ -124,6 +124,7 @@ def main() -> None:
             context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(base + "/") else route.abort())
             page = context.new_page()
             page.goto(base + f'/tasks/{task["id"]}', wait_until="networkidle")
+            page.get_by_role("tab", name="内容校对", exact=True).click()
             preview = page.frame_locator("iframe.preview-frame")
             editable = preview.locator("[data-workbench-inline-editor]").first
             editable.wait_for(state="visible")

@@ -111,6 +111,7 @@ class Repository:
               last_error_json TEXT,
               publication_draft_metadata_json TEXT,
               content_edits_json TEXT NOT NULL DEFAULT '{"schema_version":"content_edits.v0.1","revision":0,"blocks":{}}',
+              light_edits_json TEXT,
               created_at TEXT NOT NULL,
               updated_at TEXT NOT NULL
             );
@@ -403,6 +404,8 @@ class Repository:
             self.connection.execute("ALTER TABLE tasks ADD COLUMN publication_draft_metadata_json TEXT")
         if "content_edits_json" not in task_columns:
             self.connection.execute("ALTER TABLE tasks ADD COLUMN content_edits_json TEXT")
+        if "light_edits_json" not in task_columns:
+            self.connection.execute("ALTER TABLE tasks ADD COLUMN light_edits_json TEXT")
         history_columns = {
             row["name"]
             for row in self.connection.execute("PRAGMA table_info(recent_article_component_summaries)").fetchall()
@@ -1119,6 +1122,7 @@ class Repository:
                 if row["content_edits_json"]
                 else empty_content_edits()
             ),
+            "light_edits": json.loads(row["light_edits_json"]) if row["light_edits_json"] else [],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -1126,6 +1130,7 @@ class Repository:
     def save_first_plan(
         self, task_id: str, expected_version: int, plan: dict[str, Any], document: str,
         *, check_source: Callable[[dict], None] | None = None,
+        initial_blocks: dict[str, str] | None = None, light_edits: list[dict] | None = None,
     ) -> dict[str, Any]:
         """Insert once, never replace. A single transaction protects existing editorial assets."""
         now = utc_now()
@@ -1147,6 +1152,16 @@ class Repository:
                 "SELECT input_summary_json, progress_json FROM tasks WHERE id = ?", (task_id,),
             ).fetchone()
             summary = json.loads(state["input_summary_json"])
+            # Keep the import immutable. The first visible proof, its effective
+            # text and the local-only record of changes must commit together.
+            if initial_blocks:
+                if not summary.get("allow_light_edits") or not light_edits:
+                    raise VersionConflictError("当前稿件未启用轻编辑")
+                self.connection.execute(
+                    "UPDATE tasks SET content_edits_json = ?, light_edits_json = ? WHERE id = ?",
+                    (json.dumps({**empty_content_edits(), "blocks": initial_blocks}, ensure_ascii=False),
+                     json.dumps(light_edits, ensure_ascii=False), task_id),
+                )
             if project_legacy_preflight(summary, unplanned=True):
                 self.connection.execute(
                     "UPDATE tasks SET input_summary_json = ? WHERE id = ?",
@@ -2108,8 +2123,9 @@ class Repository:
         task_id: str,
         expected_revision: int,
         title: str,
-        block_id: str | None,
-        content: Any,
+        block_updates: dict[str, Any],
+        light_edits: list[dict],
+        restoring: bool = False,
         rendered_plans: list[tuple[str, dict[str, Any], str]],
         operator_id: str,
         expected_delivery_guard: dict[str, Any] | None = None,
@@ -2134,11 +2150,12 @@ class Repository:
             # edit-then-restore. Older task JSON needs no backfill.
             if title != row["title"]:
                 edits.setdefault("target_revisions", {})["title"] = edits["revision"]
-            if block_id is not None:
+            if block_updates:
                 blocks = edits.setdefault("blocks", {})
-                if blocks.get(block_id) != content:
-                    edits.setdefault("target_revisions", {})[block_id] = edits["revision"]
-                blocks[block_id] = content
+                for block_id, content in block_updates.items():
+                    if blocks.get(block_id) != content:
+                        edits.setdefault("target_revisions", {})[block_id] = edits["revision"]
+                    blocks[block_id] = content
 
             refreshed: list[dict[str, Any]] = []
             for plan_id, plan, document in rendered_plans:
@@ -2171,8 +2188,9 @@ class Repository:
                 refreshed.append(payload)
 
             self.connection.execute(
-                "UPDATE tasks SET title = ?, content_edits_json = ?, updated_at = ? WHERE id = ?",
-                (title, json.dumps(edits, ensure_ascii=False), now, task_id),
+                "UPDATE tasks SET title = ?, content_edits_json = ?, light_edits_json = ?, updated_at = ? WHERE id = ?",
+                (title, json.dumps(edits, ensure_ascii=False),
+                 json.dumps(light_edits, ensure_ascii=False) if light_edits else None, now, task_id),
             )
             self._record_event_locked(
                 task_id,
@@ -2180,7 +2198,7 @@ class Repository:
                 {
                     "operator_id": operator_id,
                     "content_edit_revision": edits["revision"],
-                    "target": "title" if block_id is None else block_id,
+                    "target": "restore_light_edits" if restoring else next(iter(block_updates), "title"),
                 },
                 now,
             )

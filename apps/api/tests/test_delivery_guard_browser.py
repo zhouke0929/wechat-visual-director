@@ -90,6 +90,7 @@ def test_stale_working_copy_requires_another_look(publication_page, changed):
         pw.expect(other.get_by_text("人工图片已替换并自动采用", exact=False)).to_be_visible()
         other.get_by_role("dialog", name="图片大图审核").get_by_role("button", name="关闭", exact=True).click()
     else:
+        other.get_by_role("tab", name="内容校对", exact=True).click()
         _paragraph(other).fill("另一个窗口的段落。")
         with other.expect_response(url + "/content-editor"):
             other.locator(".preview-simulation-note").click()
@@ -120,6 +121,7 @@ def test_stale_metadata_is_not_used_for_freeze(publication_page):
 
 def test_saving_own_text_does_not_acknowledge_a_different_cover(publication_page):
     page, pw, url = publication_page
+    page.get_by_role("tab", name="内容校对", exact=True).click()
     before = page.request.get(url).json()["delivery_guard"]
     other = _other(page)
     other.get_by_role("tab", name="文章封面").click()
@@ -140,6 +142,7 @@ def test_saving_own_text_does_not_acknowledge_a_different_cover(publication_page
 
 def test_theme_changed_during_local_input_preserves_local_words(publication_page):
     page, pw, url = publication_page
+    page.get_by_role("tab", name="内容校对", exact=True).click()
     other = _other(page)
     other.get_by_role("button", name="手绘玩具绘本", exact=True).click()
     pw.expect(other.locator("[data-current-theme]")).to_have_text("手绘玩具绘本")

@@ -5,8 +5,14 @@ import type { ContentEditorDocument, EditableContentValue } from "@/lib/types";
 
 type Copy = { key: string; revision: number; field: string; raw: string; stored: boolean };
 
-function prefix(editor: ContentEditorDocument) {
+function prefix(editor: Pick<ContentEditorDocument, "task_id" | "plan_id">) {
   return localEditPrefix(editor.task_id, "body") + editor.plan_id + ":";
+}
+
+// The task can open before its editor document arrives. Use only the key
+// namespace to choose the view; readCopies still verifies each actual draft.
+export function hasLocalBodyEdits(taskId: string, planId: string) {
+  return listLocalEdits(prefix({ task_id: taskId, plan_id: planId })).length > 0;
 }
 
 function forget(copy: Copy) {

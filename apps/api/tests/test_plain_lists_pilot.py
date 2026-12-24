@@ -273,6 +273,7 @@ def test_ordinary_lists_workbench_edits_duplicate_by_index_and_delivers(tmp_path
                 page = browser.new_page(viewport={"width": 1440, "height": 960},
                                         permissions=["clipboard-read", "clipboard-write"])
                 page.goto(f"{base}/tasks/{task_url.rsplit('/', 1)[-1]}", wait_until="networkidle")
+                page.get_by_role("tab", name="内容校对", exact=True).click()
                 article_frame = page.frame_locator('iframe[title$="公众号移动端预览"]')
                 assert article_frame.locator(f"[{REF}]").count() == 0
                 # An ordinary plain list in the archived preview still uses the legacy
@@ -289,6 +290,7 @@ def test_ordinary_lists_workbench_edits_duplicate_by_index_and_delivers(tmp_path
                 page.reload(wait_until="networkidle")
                 expected_by_block = {}
                 for block, before, after in ((ordered, ORDERED_DUPLICATE, ORDERED_EDIT), (bullets, BULLET_DUPLICATE, BULLET_EDIT)):
+                    page.get_by_role("tab", name="内容校对", exact=True).click()
                     second = article_frame.locator(f'[{REF}="{block.id}:item:1"]')
                     third = article_frame.locator(f'[{REF}="{block.id}:item:2"]')
                     playwright.expect(third).to_have_attribute("contenteditable", "true", timeout=8000)

@@ -1,12 +1,18 @@
 "use client";
 
 import "@sneas/telephone/iphone-16-max";
-import { createContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { PREVIEW_PROFILES } from "@/lib/preview-profiles";
 
 export type PreviewMode = "proof" | "mobile";
 
-export const ArticlePreviewModeContext = createContext<PreviewMode>("proof");
+type CapturePosition = () => (() => void) | undefined;
+type LocateBlock = (blockId: string) => boolean;
+export const ArticlePreviewModeContext = createContext<{
+  mode: PreviewMode;
+  capturePosition?: RefObject<CapturePosition | null>;
+  locateBlock?: RefObject<LocateBlock | null>;
+}>({ mode: "proof" });
 
 type Props = {
   accountLabel?: string;
@@ -14,7 +20,9 @@ type Props = {
   editingEnabled?: boolean;
   editingMessage?: string;
   editingState?: "idle" | "editing" | "saving" | "saved" | "error";
+  initialMode?: PreviewMode | (() => PreviewMode);
   label?: string;
+  toolbarAction?: ReactNode;
   beforeMobilePreview?: () => Promise<boolean>;
 };
 
@@ -42,11 +50,17 @@ export function ArticlePreviewViewport({
   editingEnabled = false,
   editingMessage,
   editingState = "idle",
+  initialMode = "proof",
   label,
+  toolbarAction,
   beforeMobilePreview,
 }: Props) {
-  const [mode, setMode] = useState<PreviewMode>("proof");
+  const [mode, setMode] = useState<PreviewMode>(initialMode);
   const requestedMode = useRef(0);
+  const capturePosition = useRef<CapturePosition | null>(null);
+  const locateBlock = useRef<LocateBlock | null>(null);
+  const restorePosition = useRef<(() => void) | undefined>(undefined);
+  const context = useMemo(() => ({ mode, capturePosition, locateBlock }), [mode]);
   const [previewScale, setPreviewScale] = useState(1);
   const deviceFrameRef = useRef<HTMLElement>(null);
   const previewSlotRef = useRef<HTMLDivElement>(null);
@@ -55,7 +69,13 @@ export function ArticlePreviewViewport({
     ? `${WECHAT_EDITOR_CONTENT_WIDTH}px 内容区 · 对齐公众号后台`
     : `${MOBILE_SOURCE_WIDTH}px 视口 · 对齐实机`);
 
-  useEffect(() => {
+  function switchMode(next: PreviewMode) {
+    if (next === mode) return;
+    restorePosition.current = capturePosition.current?.();
+    setMode(next);
+  }
+
+  useLayoutEffect(() => {
     const deviceFrame = deviceFrameRef.current;
     const shadowRoot = deviceFrame?.shadowRoot;
     if (!deviceFrame || !shadowRoot) return;
@@ -81,7 +101,7 @@ export function ArticlePreviewViewport({
     deviceFrame.dataset.previewMode = mode;
   }, [mode]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previewSlot = previewSlotRef.current;
     if (!previewSlot) return;
 
@@ -91,11 +111,19 @@ export function ArticlePreviewViewport({
     const observer = new ResizeObserver(updateScale);
     observer.observe(previewSlot);
     updateScale();
-    return () => observer.disconnect();
+    // The iframe height depends on the new scale. Restore after the layout
+    // update, not on every resize or while a pending save can still fail.
+    const restore = restorePosition.current;
+    restorePosition.current = undefined;
+    const animation = restore && requestAnimationFrame(restore);
+    return () => {
+      observer.disconnect();
+      if (animation !== undefined) cancelAnimationFrame(animation);
+    };
   }, [sourceWidth]);
 
   return (
-    <ArticlePreviewModeContext.Provider value={mode}>
+    <ArticlePreviewModeContext.Provider value={context}>
     <div
       className={`article-preview-viewport preview-mode-${mode}`}
       style={{
@@ -110,7 +138,7 @@ export function ArticlePreviewViewport({
             className={mode === "proof" ? "active" : ""}
             onClick={() => {
               requestedMode.current++;
-              setMode("proof");
+              switchMode("proof");
             }}
             role="tab"
             type="button"
@@ -124,7 +152,7 @@ export function ArticlePreviewViewport({
               if (mode === "mobile") return;
               const request = ++requestedMode.current;
               if (beforeMobilePreview && !await beforeMobilePreview()) return;
-              if (request === requestedMode.current) setMode("mobile");
+              if (request === requestedMode.current) switchMode("mobile");
             }}
             role="tab"
             type="button"
@@ -146,6 +174,7 @@ export function ArticlePreviewViewport({
                     : "点击文字直接修改 · 自动保存"}
           </span>
         ) : null}
+        {toolbarAction}
       </div>
 
       <div className="article-preview-stage">

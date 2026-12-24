@@ -57,6 +57,7 @@ def publication_page(tmp_path, monkeypatch):
 
 def test_freeze_flushes_latest_edit_and_stops_if_autosave_fails(publication_page):
     page, playwright, task_url = publication_page
+    page.get_by_role("tab", name="内容校对", exact=True).click()
     timeline = []
     induced_failure = True
 
@@ -98,6 +99,17 @@ def test_freeze_flushes_latest_edit_and_stops_if_autosave_fails(publication_page
     revision_id = response.json()["revision"]["id"]
     frozen = page.request.get(f"{task_url.rsplit('/article-tasks/', 1)[0]}/publication-revisions/{revision_id}/content")
     assert "这句必须和最终版本一起保存。" in frozen.text()
+    # Resuming from a frozen edition is an explicit edit, not a fresh review.
+    frozen_view = page.locator(".frozen-preview-workspace")
+    playwright.expect(frozen_view.get_by_role("tab", name="内容校对")).to_have_attribute("aria-selected", "true")
+    frozen_frame = frozen_view.frame_locator("iframe")
+    playwright.expect(frozen_frame.get_by_text("这句必须和最终版本一起保存。")).to_be_visible()
+    playwright.expect(frozen_frame.locator('[contenteditable="true"]')).to_have_count(0)
+    page.get_by_role("button", name="返回工作台继续修改", exact=True).click()
+    desk = page.locator(".preview-workspace")
+    playwright.expect(desk.get_by_role("tab", name="内容校对")).to_have_attribute("aria-selected", "true")
+    playwright.expect(paragraph).to_be_editable()
+    playwright.expect(paragraph).to_have_text("这句必须和最终版本一起保存。")
 
 
 def _edit_metadata(page):

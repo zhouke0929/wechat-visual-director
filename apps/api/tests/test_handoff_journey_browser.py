@@ -182,6 +182,7 @@ def edit_text(page, pw, task, conflict):
     if conflict:
         peer = other_editor(page)
         try:
+            peer.get_by_role("tab", name="内容校对", exact=True).click()
             field(peer).fill(REMOTE)
             blur(peer)
             pw.expect(field(peer)).to_have_text(REMOTE)
@@ -224,6 +225,7 @@ def test_author_and_host_through_local_delivery(settings_page, host, tmp_path, c
     pw.expect(page.locator(".recent-story").get_by_role("heading", name=TITLE)).to_be_visible()
     page.get_by_role("link", name="继续编辑").click()
     pw.expect(page).to_have_url(link)
+    page.get_by_role("tab", name="内容校对", exact=True).click()
     pw.expect(field(page)).to_have_text(ORIGINAL)
     page.wait_for_load_state("networkidle")
     task = link.split("/tasks/")[0] + "/api/v1/article-tasks/" + task_id

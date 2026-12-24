@@ -62,6 +62,7 @@ def test_agent_returns_body_and_cover_while_instruction_dialog_is_open(blur_task
 
 def save_elsewhere(page, pw):
     peer = other_editor(page)
+    peer.get_by_role("tab", name="内容校对", exact=True).click()
     paragraph(peer).fill(REMOTE)
     blur(peer)
     peer.locator('button[data-theme="structured_grid"]').click()
