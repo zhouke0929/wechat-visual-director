@@ -11,7 +11,7 @@ from .component_opportunities import component_opportunity_diagnostics
 
 
 TEXT_PLANNER_PROMPT_VERSION = "text_planner.v0.14-cover-concept"
-HOST_AGENT_PROMPT_VERSION = "host_agent_editorial_brief.v0.15-light-edits"
+HOST_AGENT_PROMPT_VERSION = "host_agent_editorial_brief.v0.16-heading-roles"
 
 EDITORIAL_BRIEF_OUTPUT_RULES = [
     "输出必须是合法 JSON 对象，不要使用 Markdown 代码块。",
@@ -26,9 +26,10 @@ EDITORIAL_BRIEF_OUTPUT_RULES = [
     "非 plain 组件预算是上限，不是配额：短文最多 3 个、中长文最多 4 个、长文最多 5–6 个。",
     "视觉新鲜感不能破坏品牌一致性和正文可读性。",
     "question_hook 只绑定真正面向读者发问的 H3–H6 子标题；按上下文判断，不以某个词或问号代替判断。",
-    "同一 H2 下以‘对象：分析维度’形式并列出现的 H3–H6 是同级分析骨架，应保持普通排版；不得只因其中一项含‘如何/是否’而把它单独改成 question_hook 或 faq_card。numbered_insight 必须引用含 2–5 项的列表。",
+    "若同级小标题从不同角度展开论述，保留小标题和普通正文。即使候选建议合组，也不要把分析维度当术语，或只因一项含‘如何/是否’就单独改成 question_hook 或 faq_card。",
+    "numbered_insight 必须引用含 2–5 项的列表。",
     "logic_path 必须引用含 3–5 项的 ordered_list；before_after_timeline 必须引用恰好两项且明确为前后的列表。",
-    "每个组件只引用要展示的原文，不夹带其他候选段落。concept_explainer 若要合并 2–4 个连续术语，逐一列出每个 H3–H6 与紧随的定义段；只选一对就只展示这一对。不要让程序从宽泛引用里猜读者应该看到哪一项。",
+    "每个组件只引用要展示的原文，不夹带其他候选段落。concept_explainer 用于解释术语的含义，绑定 H3–H6 与紧随的定义段；合并 2–4 个连续术语时逐一列出每一对，只选一对就只展示这一对。",
     "case_card 与 faq_card 只能引用 H3–H6 子标题及其紧随段落；warning_note 只突出文章对读者明确提出的风险或适用限制，不因引用中含命令、否定词，或正文提到作者顾虑就使用。",
     "action_checklist 与 section_summary 绑定完整原文列表；comparison_card 绑定确有两方的两项列表，或分别表达双方的两个相邻段落。不要把多方压成两方。",
     "数据来源、资料来源、规则来源、参考来源与来源说明都使用来源小字，不得用作强组件；即使来源只概括官网、公开账号或行业资料而没有具体链接，也仍属于来源说明。",

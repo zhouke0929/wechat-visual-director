@@ -89,6 +89,62 @@ def test_emphasis_and_duplicate_items_keep_their_positions(blur_task, live_page)
     assert third.inner_text() == "前面先加粗\n再继续。后面"
 
 
+LINK_TARGET = "https://example.org/read_(2)?a=1&b=2"
+
+
+@pytest.mark.parametrize("source", [
+    rf"请按[**指南**]({LINK_TARGET})检查*原件*，**保留\*星号\***。",
+    f"[**指南**]({LINK_TARGET})",
+    "*仅强调*",
+])
+def test_edited_prose_keeps_link_emphasis_and_literal_stars(blur_task, live_page, source):
+    page, pw = live_page
+    field = paragraph(page)
+    field.fill(source)
+    blur(page)
+    reload_proof(page)
+    # A live editor must enclose the formatting elements, not just match
+    # the text of their deepest descendant.
+    if "指南" in source:
+        pw.expect(field.locator("a")).to_have_attribute("href", LINK_TARGET)
+        pw.expect(field.locator("a strong")).to_have_text("指南")
+    if "原件" in source:
+        pw.expect(field.locator("em")).to_have_text("原件")
+        pw.expect(field).to_have_text("请按指南检查原件，保留*星号*。")
+    first = field.locator("a strong" if "指南" in source else "em")
+    field.focus()
+    first.evaluate("el => getSelection().collapse(el.firstChild, 1)")
+    page.keyboard.insert_text("新")
+    blur(page)
+    edited = source.replace("指南", "指新南").replace("仅强调", "仅新强调")
+    assert content(blur_task, page) == edited
+    reload_proof(page)
+    pw.expect(first).to_have_text("指新南" if "指南" in source else "仅新强调")
+    if source.startswith("["):
+        # Chromium retains the surrounding bold when replacing the label.
+        field.fill("*新名称*")
+        blur(page)
+        reload_proof(page)
+        pw.expect(field.locator("a")).to_have_attribute("href", LINK_TARGET)
+        pw.expect(field.locator("em")).to_have_text("新名称")
+
+
+@pytest.mark.parametrize("blur_task", ["references"], indirect=True)
+def test_edit_reference_when_label_repeats_previous_domain(blur_task, live_page):
+    page, pw = live_page
+    frame = page.frame_locator("iframe.preview-frame")
+    second = frame.get_by_role("textbox", name="直接编辑参考来源第 2 项")
+    pw.expect(second.locator("a")).to_have_attribute("href", "https://example.org/full?a=1&b=2")
+    block = second.get_attribute("data-workbench-inline-block-id")
+    first = frame.get_by_role("textbox", name="直接编辑参考来源第 1 项")
+    first.fill("新版说明")
+    blur(page)
+    assert content(blur_task, page, block) == [
+        "[新版说明](https://example.org/start)",
+        "[example.org](https://example.org/full?a=1&b=2)",
+    ]
+
+
 def test_ime_does_not_save_uncommitted_candidates(blur_task, live_page):
     page, pw = live_page
     field = paragraph(page)

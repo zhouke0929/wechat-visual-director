@@ -201,6 +201,20 @@ def test_literal_markup_is_text_and_all_repeated_content_survives(manifest):
     assert [n.get_text() for n in soup.select('[data-theme-field="item"]')] == items
 
 
+def test_authored_layouts_preserve_source_links_but_cannot_supply_their_own(manifest):
+    config = configuration(manifest)
+    layout = evidence_layout()
+    layout["children"][0]["text"] = "[装饰](https://decoration.example)"
+    config["generated_design_system"]["layouts"] = {"evidence_callout": layout}
+    article = parse_markdown("# 标题\n\n参见[**原件**](https://source.example)与*副本*。")
+    slot = {"component_type": "evidence_callout", "content_bindings": {"evidence": article.blocks[-1].id}}
+    doc = BeautifulSoup(render_generated_component(slot, article, config), "html.parser")
+    assert doc.select_one("[data-theme-static]").get_text() == layout["children"][0]["text"]
+    link, = doc.select("a")
+    assert link["href"] == "https://source.example" and link.strong.get_text() == "原件"
+    assert doc.em.get_text() == "副本"
+
+
 def test_custom_heading_uses_section_rhythm_and_preserves_style_cascade(manifest):
     config = configuration(manifest)
     design = config["generated_design_system"]

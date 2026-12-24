@@ -9,6 +9,7 @@ from .heading_numbers import has_explicit_heading_number
 from .logic_path_content import LogicPathField, marker_alignment_css, step_field_attributes, step_field_text
 from .ordinary_list_content import ListValue, OrdinaryListField, ordinary_list_row
 from .semantic_content import BoundSemanticContent, SemanticField, bind_semantic_content
+from .source_inline import render_inline as _inline
 from .component_presentation import ComponentRecipe, resolve_component_recipe
 from .cinema_lists import render_storyboard
 from .render_pilot import renderer_pilot_enabled
@@ -311,12 +312,6 @@ def extended_variant_theme(variant: str) -> str | None:
 
 def extended_component_label(theme_id: str, component_type: str) -> str:
     return f"{EXTENDED_THEME_KITS[theme_id]['component_prefix']}·{COMPONENT_LABELS.get(component_type, component_type)}"
-
-
-def _inline(value: str) -> str:
-    escaped = html.escape(value)
-    escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
-    return escaped.replace("\n", "<br>")
 
 
 def _semantic_inline(value: str | SemanticField) -> str:

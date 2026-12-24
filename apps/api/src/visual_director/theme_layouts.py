@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import html
 import math
-import re
 from collections import Counter
 from collections.abc import Mapping
 from typing import Any
@@ -17,6 +16,7 @@ from .logic_path_content import step_field_attributes, step_field_css, step_fiel
 from .ordinary_list_content import OrdinaryListField, ordinary_list_attributes, ordinary_list_ordinal, ordinary_list_text
 from .reading_rules import LIST_BODY, ReadingProfile, apply_reading_css, authored_emphasis, authored_host_css
 from .semantic_content import SemanticField
+from .source_inline import render_inline as _inline
 from .step_content import STEP_HIERARCHY_FORMAT
 from .theme_drawings import render_drawing, validate_drawing
 from .theme_pack_v1 import V1_LAYOUT_FIELDS
@@ -249,11 +249,6 @@ def _style(values: dict[str, Any], config: dict[str, Any]) -> str:
     return ";".join(result) + ";"
 
 
-def _inline(value: Any) -> str:
-    escaped = html.escape(str(value))
-    return re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped).replace("\n", "<br>")
-
-
 def render_layout(
     role: str, payload: dict[str, Any], config: dict[str, Any], *,
     field_roles: Mapping[str, str] | None = None,
@@ -340,7 +335,8 @@ def render_layout(
                 css = authored_host_css(css, value.role, value.reading)
                 content = authored_emphasis(_inline(value.text), value.reading)
             else:
-                content = _inline(value)
+                # A pack may style a source link, never introduce one in static decoration.
+                content = _inline(str(value), links=kind == "field")
                 field_role = (field_roles or {}).get(node["bind"]) if kind == "field" else None
                 if field_role and reading is not None:
                     css = authored_host_css(css, field_role, reading)

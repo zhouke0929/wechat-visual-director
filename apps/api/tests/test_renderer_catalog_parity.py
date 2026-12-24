@@ -66,6 +66,12 @@ APPROVED_INK_SAMPLES = {
     "warm_humanist/paragraph": "354209311ef7b09ba31bc3079fb6910d4757e8805709109367fbf21a0c1fc919",
     "warm_humanist/whole_article": "8c3239df994812884f58352a7b860ea8a0582d359a90ce5468bfa9a7bf803a42",
 }
+# S5/14a: the native editorial caption alone changes from 9px to 12px
+# with a wrap fallback for long unbroken identifiers.
+APPROVED_CAPTION_SAMPLES = {
+    "editorial_contrast/image_caption": "6f22497c302e191e4da80779c3d0d13e9ddecbc818f520f4ed73fbf246c6c935",
+    "editorial_contrast/whole_article": "a7c7877c33881bc02f51a50d2743ae6513d2dccb006970927adbd63058b96346",
+}
 FOUNDATIONS = frozenset("hero lead paragraph section_heading subheading quote unordered_list "
                         "ordered_list image_caption table divider source reference_list closing_cta".split())
 SEMANTIC = frozenset("question_hook numbered_insight evidence_callout before_after_timeline logic_path "
@@ -157,13 +163,27 @@ def _samples(root: Path, mode: str, plan: dict):
                 yield theme, role, markup
 
 
-def _render(root: Path, mode: str, plan: dict) -> dict[str, str]:
+def _check_reference(markup: str) -> str:
+    # Check the one approved new link exactly, then compare the remainder
+    # with the pinned article. Do not ignore arbitrary anchors or targets.
+    link = ('<a href="https://github.com/zhouke0929/wechat-visual-director" target="_blank" '
+            'rel="noopener noreferrer" style="color:inherit;text-decoration:underline;">项目说明</a>')
+    assert markup.count(link) == 1
+    return markup.replace(link, "项目说明")
+
+
+def _render(root: Path, mode: str, plan: dict, *, verify_links: bool = False) -> dict[str, str]:
     # The site's existing normalization checks PNG checksums, dimensions and
     # actual pixels; only platform-specific encoding can vary, never markup.
     with patch.object(sys, "path", [str(root / "scripts"), *sys.path]):
         from export_theme_gallery import comparable_gallery
-    return {f"{theme}/{role}": hashlib.sha256(_visible_markup(comparable_gallery(markup)).encode()).hexdigest()
-            for theme, role, markup in _samples(root, mode, plan)}
+    digests = {}
+    for theme, role, markup in _samples(root, mode, plan):
+        if verify_links and role in {"reference_list", "whole_article"}:
+            markup = _check_reference(markup)
+        visible = _visible_markup(comparable_gallery(markup))
+        digests[f"{theme}/{role}"] = hashlib.sha256(visible.encode()).hexdigest()
+    return digests
 
 
 @pytest.fixture
@@ -199,12 +219,13 @@ def test_complete_catalog_matches_pinned_renderer(mode, fixed_catalog):
         expected.update(GRID_REGISTER_SAMPLES)
         expected.update(STORYBOARD_SAMPLES)
         expected.update(APPROVED_INK_SAMPLES)
+        expected.update(APPROVED_CAPTION_SAMPLES)
         # Campus evidence card: single-line radio sticker above the note.
         expected["youth_campus/evidence_callout"] = "03f24b1dd1b1298938bb827a87aa1be51f565b8857e02b5e1ccabf7d8075a826"
         # Storybook: the pinned paragraph's existing strong gets a pale fill, nothing else.
         expected["toy_storybook/paragraph"] = "b941f820dbe37434364c4c3deaadd84f8ea9907f20c6159fd0bd27cf41d255aa"
         expected["toy_storybook/whole_article"] = "5dc6721bee45556770db625b551ec0880da62da510ca3c66c3f6e1976bbcb270"
-    observed = _render(ROOT, mode, fixed_catalog["fixed_plan"])
+    observed = _render(ROOT, mode, fixed_catalog["fixed_plan"], verify_links=mode != "legacy")
     differing = sorted(k for k in expected.keys() | observed.keys() if expected.get(k) != observed.get(k))
     assert not differing, f"{mode}: {len(differing)} changed theme/roles: {differing}"
 

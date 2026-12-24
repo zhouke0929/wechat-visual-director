@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -58,6 +57,6 @@ def render_step_text(
     detail_text = apply_reading_emphasis(inline(detail or ""), reading)
     # Preserve the authored newline for editing as well as presentation.
     return (
-        f'<strong style="{title_style}">{html.escape(title)}</strong>\n'
+        f'<strong style="{title_style}">{inline(title)}</strong>\n'
         f'<span style="{detail_style}">{detail_text}</span>'
     )

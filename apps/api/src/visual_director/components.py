@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import html
-import re
 from typing import Any
 
 from .component_catalog import VISUAL_SYSTEM_ORDER
@@ -12,6 +10,7 @@ from .logic_path_renderer import render_logic_path
 from .reading_rules import resolve_reading_profile
 from .render_pilot import current_theme_styles_enabled, logic_path_pilot_enabled, renderer_pilot_enabled
 from .semantic_content import BoundSemanticContent, SemanticField, bind_semantic_content
+from .source_inline import render_inline
 from .theme_extensions import render_extended_semantic
 from .timeline_recipe import render_timeline
 
@@ -19,9 +18,7 @@ from .timeline_recipe import render_timeline
 def _inline(value: str | SemanticField) -> str:
     if isinstance(value, SemanticField):
         return value.render(_inline)
-    escaped = html.escape(value)
-    escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
-    return escaped.replace("\n", "<br>")
+    return render_inline(value)
 
 
 DEFAULT_PALETTE = {

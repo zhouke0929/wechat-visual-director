@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import html
-import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 from .reading_rules import ReadingProfile, apply_reading_emphasis
+from .source_inline import render_inline as ordinary_list_inline
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,11 +43,6 @@ def ordinary_list_attributes(value: ListValue) -> str:
     if not isinstance(value, OrdinaryListField):
         return ""
     return f' data-editor-list-ref="{html.escape(value.reference, quote=True)}"'
-
-
-def ordinary_list_inline(text: str) -> str:
-    """The existing plain inline treatment in kit and declarative list layouts."""
-    return re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html.escape(text)).replace("\n", "<br>")
 
 
 def ordinary_list_text(value: ListValue, inline: Callable[[str], str] = ordinary_list_inline) -> str:

@@ -130,10 +130,10 @@ def _png(color, size=(480, 360)):
 
 
 @pytest.fixture
-def illustrated(tmp_path):
+def illustrated(tmp_path, request):
     with TestClient(create_app(str(tmp_path / "images.db"), image_provider=MockImageProvider())) as client:
         task = client.post("/api/v1/article-tasks", files={
-            "markdown_file": ("note.md", SOURCE.encode(), "text/markdown")
+            "markdown_file": ("note.md", getattr(request, "param", SOURCE).encode(), "text/markdown")
         }).json()["task"]
         url = f'/api/v1/article-tasks/{task["id"]}'
         for block in (None, "block-003", "block-006"):

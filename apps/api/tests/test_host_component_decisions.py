@@ -57,6 +57,20 @@ def test_explicit_glossary_cannot_move_a_pair_across_an_h2():
     assert [s["consume_block_ids"] for s in slots] == [["block-003", "block-004"], ["block-006", "block-007"]]
 
 
+def test_same_headings_can_be_analysis_then_a_glossary():
+    md = (
+        "# 小剧场观察\n\n## 这个月发生了什么\n\n"
+        "### 上座率\n\n上座率提高了，但剧场刚换了小厅，每晚来的观众反而少了。\n\n"
+        "### 复购率\n\n复购率没有跟着涨，许多观众只在首演那晚来过。\n\n"
+        "---\n\n## 统计口径\n\n"
+        "### 上座率\n\n实际入场人数占开放座位数的比例。\n\n"
+        "### 复购率\n\n当月购票两次及以上的人数占当月购票人数的比例。"
+    )
+    glossary = ["block-009", "block-010", "block-011", "block-012"]
+    slot, = decide(md, [("concept_explainer", glossary, "concept", "high")])
+    assert slot["consume_block_ids"] == glossary
+
+
 def test_rejected_component_choice_is_not_saved_until_agent_revises_it(tmp_path):
     from fastapi.testclient import TestClient
     from visual_director.main import create_app

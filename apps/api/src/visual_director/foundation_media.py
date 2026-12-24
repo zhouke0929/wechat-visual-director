@@ -8,7 +8,7 @@ from .parser import ContentBlock
 from .foundation_inline import _inline
 from .generated_theme import generated_image_frame_variant, generated_image_placeholder_style
 from .theme_extensions import extended_image_frame_variant, extended_image_placeholder_style
-from .image_caption_render import caption_metrics_attribute
+from .image_caption_render import caption_metrics_attribute, reliable_image_caption
 from .reading_rules import BRAND_FOOTER, ReadingProfile, render_authored_text
 
 
@@ -27,12 +27,6 @@ def _image_frame_variant(config: dict[str, Any]) -> str:
         "sticker_section": "campus_sticker",
         "signal_section": "future_signal",
     }.get(str(config.get("heading_variant")), "neutral")
-
-
-def _reliable_image_caption(alt: str) -> str:
-    normalized = alt.strip()
-    generic = {"", "图片", "配图", "插图", "原稿图片", "文章配图", "image", "photo"}
-    return "" if normalized.lower() in generic else normalized
 
 
 def _image_placeholder_style(config: dict[str, Any]) -> str:
@@ -99,7 +93,7 @@ def _render_image_placeholder(slot: dict[str, Any], config: dict[str, Any]) -> s
     accent = config["accent"]
     purpose_label = "结构信息图" if slot["purpose"] == "structured_infographic" else "氛围概念图"
     ratio_label = html.escape(slot["aspect_ratio"])
-    reason = _inline(slot["reason"])
+    reason = _inline(slot["reason"], links=False)
     frame_variant = _image_frame_variant(config)
     return (
         f'<section id="{html.escape(slot["image_slot_id"])}" class="image-slot-anchor" '
@@ -118,8 +112,7 @@ def _render_image_placeholder(slot: dict[str, Any], config: dict[str, Any]) -> s
 def _render_source_image_placeholder(block: ContentBlock, config: dict[str, Any], *, reading: ReadingProfile | None = None) -> str:
     accent = config["accent"]
     content = block.content if isinstance(block.content, dict) else {}
-    alt = str(content.get("alt") or "原稿图片").strip()
-    caption = _reliable_image_caption(alt)
+    caption = reliable_image_caption(str(content.get("alt") or ""))
     frame_variant = _image_frame_variant(config)
     return (
         f'<section id="{html.escape(block.id)}" class="source-image-anchor"{caption_metrics_attribute(reading)} '
@@ -127,7 +120,7 @@ def _render_source_image_placeholder(block: ContentBlock, config: dict[str, Any]
         f'style="{_image_placeholder_style(config)}">'
         f'<span style="display:inline-block;margin-bottom:8px;color:{accent};font:700 10px/1.2 Arial;letter-spacing:.14em;">'
         'SOURCE IMAGE · WAITING</span>'
-        f'<p style="margin:0;color:#34403E;font-size:14px;font-weight:700;line-height:1.6;">{_inline(alt)}</p>'
+        f'<p style="margin:0;color:#34403E;font-size:14px;font-weight:700;line-height:1.6;">{_inline(caption or "原稿图片")}</p>'
         '<p style="margin:5px 0 0;color:#7A8381;font-size:11px;line-height:1.5;">原稿图片未加载，请在预检清单中上传真实资产</p>'
         '</section>'
     )

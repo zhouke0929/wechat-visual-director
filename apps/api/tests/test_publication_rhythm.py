@@ -1,14 +1,19 @@
 import pytest
+from bs4 import BeautifulSoup
 
+from visual_director.brief_compiler import apply_visual_system
+from visual_director.parser import parse_markdown
 from visual_director.publication import (
     _materialized_image_markup,
     _placeholder_metadata,
     check_frozen_html,
     describe_html_compatibility_blockers,
+    materialize_document_images,
     render_frozen_asset_urls,
     replace_asset_urls,
 )
-from visual_director.renderer import preserve_wechat_decorative_nodes
+from visual_director.renderer import preserve_wechat_decorative_nodes, render_preview
+from visual_director.theme_fixture_plan import fixture_plan
 
 
 @pytest.mark.parametrize("caption", ["", "  ", "原图说明"])
@@ -69,6 +74,44 @@ def test_placeholder_metadata_preserves_theme_frame_and_reliable_caption() -> No
     )
     assert frame == "warm_storybook"
     assert caption == "志愿核对流程示意"
+
+
+def test_placeholder_caption_hidden_in_waiting_and_cached_source_frames_only():
+    article = parse_markdown("# 说明\n\n![ IMG ](a.png)\n\nimg")
+    plan = apply_visual_system(fixture_plan(article), "editorial_contrast")
+    waiting = render_preview(article, plan, brand_profile={})
+    body = BeautifulSoup(waiting, "html.parser").main
+    frame = body.select_one(".source-image-anchor")
+    assert frame["data-image-caption"] == "" and "IMG" not in frame.get_text()
+    assert body.find("p", string="img") and article.blocks[1].content["alt"] == "IMG"
+
+    # Stored working previews from before the change may already have this
+    # caption in their placeholder. Frozen output has no placeholder to bind.
+    cached = waiting.replace('data-image-caption=""', 'data-image-caption="  iMg  "')
+    source = {"block_id": "block-002", "asset_role": "body_image", "content_url": "asset://a",
+              "width": 720, "height": 480}
+    bound = materialize_document_images(cached, [], [source])
+    frame = BeautifulSoup(bound, "html.parser").select_one(".source-image-anchor")
+    assert not frame.get_text(strip=True)
+    assert frame.img["src"] == "asset://a" and frame.img["alt"] == "运营替换的原稿图片"
+
+
+def test_editorial_caption_size_is_bound_to_the_plan_not_the_live_theme():
+    article = parse_markdown("# 修复记录\n\n![IMG_01 局部](a.png)")
+    previous = apply_visual_system(fixture_plan(article), "editorial_contrast")
+    previous["configuration"]["reading_overrides"].pop("caption", None)
+    current = apply_visual_system(previous, "editorial_contrast")
+    source = {"block_id": "block-002", "asset_role": "body_image", "content_url": "asset://a",
+              "width": 720, "height": 480}
+
+    def caption(plan):
+        waiting = render_preview(article, plan, brand_profile={})
+        bound = materialize_document_images(waiting, [], [source])
+        return BeautifulSoup(bound, "html.parser").select_one('[data-content-role="image-caption"]')
+
+    assert caption(current).get_text() == "IMG_01 局部"
+    assert "font-size:12px;" in caption(current)["style"]
+    assert "font-size:9px;" in caption(previous)["style"]
 
 
 def test_generated_image_uses_theme_frame_without_inventing_caption() -> None:

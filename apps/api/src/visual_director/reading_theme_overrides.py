@@ -16,7 +16,10 @@ THEME_READING_OVERRIDES: Mapping[str, Mapping[str, Mapping[str, int | float | st
     "structured_grid": {"step_body": {"weight": 400}},
     "future_tech": {"step_body": {"weight": 400}},
     "business_review": {"step_body": {"weight": 400}},
-    "editorial_contrast": {"step_body": {"weight": 500}},
+    "editorial_contrast": {
+        "step_body": {"weight": 500},
+        "caption": {"size_px": 12, "wrap": "anywhere"},
+    },
     "youth_campus": {"step_body": {"weight": 500}},
     "pop_poster": {
         "step_title": {"size_px": 16, "weight": 750, "line_height": 1.45, "after_px": 4},

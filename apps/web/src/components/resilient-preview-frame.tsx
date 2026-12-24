@@ -152,13 +152,17 @@ function createInlineFragment(parent: HTMLElement): HTMLElement {
   return wrapper;
 }
 
+// Bind the editable range outside a link, emphasis or escape. Binding to an
+// inner STRONG would silently discard the surrounding syntax on the next save.
+const INLINE_SOURCE_CONTAINER = "a[href],em,[data-inline-literal]";
+
 function wrapMatchingInlineRun(
   root: HTMLElement, value: string, used: Set<HTMLElement>, before?: HTMLElement,
 ): HTMLElement | null {
   const expected = renderedText(value);
   if (!expected) return null;
   const parents = [root, ...Array.from(root.querySelectorAll<HTMLElement>("*"))]
-    .filter((element) => !element.closest("[data-theme-static]"));
+    .filter((element) => !element.closest("[data-theme-static]") && !element.closest(INLINE_SOURCE_CONTAINER));
 
   for (const parent of parents) {
     const children = Array.from(parent.childNodes);
@@ -183,18 +187,20 @@ function wrapMatchingInlineRun(
     for (let start = 0; start < children.length; start += 1) {
       if (!isInlineEditableNode(children[start])) continue;
       let combined = "";
+      let source = "";
       for (let end = start; end < children.length; end += 1) {
         const node = children[end];
         if (!isInlineEditableNode(node) || overlapsField(node, used)) break;
         combined += node.nodeName === "BR" ? "\n" : (node.textContent ?? "");
+        source += markdownFromNode(node);
         const normalized = normalizedText(combined);
-        if (normalized === expected) {
+        if (source === value || normalized === expected) {
           const wrapper = createInlineFragment(parent);
           parent.insertBefore(wrapper, children[start]);
           children.slice(start, end + 1).forEach((child) => wrapper.appendChild(child));
           return wrapper;
         }
-        if (normalized.length > expected.length) break;
+        if (normalized.length > expected.length && !value.startsWith(source)) break;
       }
     }
   }
@@ -207,8 +213,9 @@ function findTextElement(root: HTMLElement, value: string, used: Set<HTMLElement
   const allowed = new Set(["P", "STRONG", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "TD", "TH", "BLOCKQUOTE", "SPAN"]);
   const candidates = [root, ...Array.from(root.querySelectorAll<HTMLElement>("p,strong,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,span"))]
     .filter((element) => !overlapsField(element, used) && allowed.has(element.tagName))
-    .filter((element) => !element.closest("[data-theme-static]"))
-    .filter((element) => normalizedText(element.textContent ?? "") === expected
+    .filter((element) => !element.closest("[data-theme-static]") && !element.closest(INLINE_SOURCE_CONTAINER))
+    .filter((element) => (element.querySelector(INLINE_SOURCE_CONTAINER) && editableValue(element, value) === value)
+      || normalizedText(element.textContent ?? "") === expected
       || (value.includes("\n") && element.querySelector("br") !== null
         && renderedText(markdownFromNode(element)) === expected));
   // Preserve occurrence order across siblings. Prefer a more specific child
@@ -228,12 +235,18 @@ function markdownFromNode(node: Node): string {
   const element = node as HTMLElement;
   if (element.tagName === "BR") return "\n";
   const content = markdownChildren(element);
+  if (element.hasAttribute("data-inline-literal")) {
+    // A user can type into an escape span; escape only the literal characters.
+    return content.replace(/[\\*]/g, "\\$&");
+  }
   if (element.matches("strong,b")) {
     // The renderer accepts inline emphasis, not a marker spanning a line break.
     return content.replace(/[^\n]+/g, "**$&**");
   }
-  if (element.matches("em,i")) return `*${content}*`;
-  if (element.matches("a[href]")) return `[${content}](${element.getAttribute("href")})`;
+  if (element.matches("em,i")) return content.replace(/[^\n]+/g, "*$&*");
+  if (element.matches("a[href]")) {
+    return content.replace(/[^\n]+/g, line => `[${line}](${element.getAttribute("href")})`);
+  }
   return content;
 }
 
@@ -273,7 +286,17 @@ function groupValue(group: EditableGroup): EditableContentValue {
     let cursor = 0;
     return rows.map((row) => row.map(cell => editableValue(group.elements[cursor++], cell)));
   }
-  return (group.block.content as string[]).map((value, i) => editableValue(group.elements[i], value));
+  return (group.block.content as string[]).map((value, i) => {
+    const field = group.elements[i];
+    const edited = editableValue(field, value);
+    // Old proofs display a citation label and its domain but have no anchor.
+    // Reconstruct only the target from this row, never the decorative domain.
+    if (group.block?.type === "reference_list" && !field.querySelector("a") && !edited.includes("](")) {
+      const link = /^\[[^\]]+\](\(https?:\/\/.+\))$/i.exec(value);
+      if (link && edited) return `[${edited}]${link[1]}`;
+    }
+    return edited;
+  });
 }
 
 function labelForGroup(group: EditableGroup, index: number): string {
@@ -294,6 +317,17 @@ function labelForGroup(group: EditableGroup, index: number): string {
 
 function findIndexedEditorFields(wrapper: HTMLElement, block: ContentEditorBlock, count: number): HTMLElement[] | null {
   const wrapperType = wrapper.dataset.editorBlockType;
+  if (wrapperType === "reference_list" && block.type === "reference_list") {
+    const rows = wrapper.querySelectorAll<HTMLElement>('[data-content-role="reference-item"]');
+    if (rows.length !== count) return [];
+    const fields: HTMLElement[] = [];
+    for (const [i, row] of Array.from(rows).entries()) {
+      const field = findTextElement(row, (block.content as string[])[i], new Set());
+      if (!field) return [];
+      fields.push(field);
+    }
+    return fields;
+  }
   if (wrapperType === "table" && block.type === "table" && Array.isArray(block.content)
       && block.content.every(Array.isArray)) {
     // Address native cells by row and column. Text search cannot distinguish

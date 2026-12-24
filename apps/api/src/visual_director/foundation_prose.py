@@ -3,8 +3,10 @@ from __future__ import annotations
 import html
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from .render_pilot import current_theme_styles_enabled
+from .source_inline import safe_http_target
 from .foundation_inline import _inline, _body_inline
 from .generated_theme import render_generated_hero, render_generated_paragraph, render_generated_quote
 from .theme_extensions import render_extended_lead, render_extended_quote, render_extended_hero
@@ -284,11 +286,10 @@ def _render_reference_list(items: list[str], config: dict[str, Any], *, reading:
     rows: list[str] = []
     for item in items:
         match = REFERENCE_LINK_RE.fullmatch(str(item).strip())
-        if match:
-            label = render_authored_text(html.escape(match.group(1).strip()), REFERENCE, reading)
-            url = match.group(2).strip()
-            domain_match = re.match(r"https?://([^/]+)", url, flags=re.IGNORECASE)
-            domain = render_authored_text(html.escape(domain_match.group(1) if domain_match else url), REFERENCE, reading)
+        if match and safe_http_target(match[2]) and match[1].strip():
+            label_text = _inline(item.strip()) if current_theme_styles_enabled() else html.escape(match[1].strip())
+            label = render_authored_text(label_text, REFERENCE, reading)
+            domain = render_authored_text(html.escape(urlsplit(match[2]).netloc), REFERENCE, reading)
             content = (
                 f'<span style="display:block;color:#4F5B58;font-size:12px;line-height:1.65;">{label}</span>'
                 f'<span style="display:block;margin-top:2px;color:#929A97;font:400 9px/1.45 Arial;word-break:break-all;">{domain}</span>'

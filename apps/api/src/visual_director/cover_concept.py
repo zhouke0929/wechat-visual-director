@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .brief_errors import BriefDecisionError
 from .parser import ContentBlock, ParsedArticle
-from .source_inline import STRONG_RE, visible_evidence_parts
+from .source_inline import unformat_emphasis, visible_evidence_parts
 
 
 TITLE_THEME_FALLBACK = "title_theme_fallback"
@@ -48,6 +48,9 @@ def validate_cover_concept(concept: CoverConcept, parsed: ParsedArticle) -> None
             raise BriefDecisionError(path + ".block_id", "封面构思引用的原文块不存在，请选择本稿中的依据。")
         # Older/Markdown-aware hosts may quote the author's emphasis literally.
         # Preserve the original excerpt for audit; compare only its visible text.
-        excerpt = STRONG_RE.sub(r"\1", ref.quote)
-        if not excerpt.strip() or not any(excerpt in part for text in _source_fragments(block) for part in visible_evidence_parts(text)):
+        excerpt = unformat_emphasis(ref.quote)
+        if not excerpt.strip() or not any(
+            ref.quote in part or excerpt in part
+            for text in _source_fragments(block) for part in visible_evidence_parts(text)
+        ):
             raise BriefDecisionError(path + ".quote", "摘录必须是对应原文块中的连续文字；不可拼接、改写或引用文件路径。")

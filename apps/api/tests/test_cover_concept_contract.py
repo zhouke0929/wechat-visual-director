@@ -77,6 +77,10 @@ def test_supports_real_captions_list_items_and_table_cells(block, quote):
     ("五个汉字只占**一个词元**。", "五个汉字只占**一个词元**"),
     ("记录：[五个**汉字**](https://example.test/(part)/private)只占一个词元。", "五个汉字只占一个词元"),
     ("空白接在[原词](./images/source)后。", "接在原词后"),
+    ("可以选*任何*材质。", "可以选任何材质"),
+    ("可以选任何材质。", "可以选*任何*材质"),
+    (r"先看**表\*二\***。", "先看表*二*"),
+    (r"先看**表\*二\***。", r"先看**表\*二\***"),
 ])
 def test_visual_formatting_does_not_invalidate_source_or_rewrite_stored_quote(source, quote):
     parsed = parse_markdown("# 样本\n\n" + source)

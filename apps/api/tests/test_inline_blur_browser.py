@@ -38,6 +38,11 @@ def blur_task(tmp_path, monkeypatch, request):
     try:
         with TestClient(app) as client:
             has_image = getattr(request, "param", None) == "source-image"
+            if getattr(request, "param", None) == "references":
+                monkeypatch.setattr(sample, "MARKDOWN", sample.MARKDOWN + (
+                    "\n\n## 参考资料\n\n- [使用说明](https://example.org/start)"
+                    "\n- [example.org](https://example.org/full?a=1&b=2)\n"
+                ))
             if has_image:
                 monkeypatch.setattr(
                     sample,

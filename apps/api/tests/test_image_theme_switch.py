@@ -1,10 +1,18 @@
 """Changing presentation must not touch the five independently adopted occurrences."""
 
-from test_article_images import illustrated  # noqa: F401 - reuse the isolated task fixture
-from visual_director.component_catalog import VISUAL_SYSTEM_ORDER
+import pytest
 from bs4 import BeautifulSoup
 
+from test_article_images import SOURCE, illustrated  # noqa: F401 - reuse the isolated task fixture
+from visual_director.component_catalog import VISUAL_SYSTEM_ORDER
 
+
+CAPTION = "img 标签示例：木椅修复后的局部 & 工具摆放，以下长编号与原图一致。" + "CHAIR" * 18
+CAPTION_FIELDS = '[data-content-role="image-caption"], [data-theme-field="caption"]'
+
+
+@pytest.mark.parametrize("illustrated", [SOURCE.replace("上午", "  ImG  ").replace("下午", CAPTION)],
+                         indirect=True, ids=["placeholder-and-caption"])
 def test_switch_every_official_theme_preserves_body_images(illustrated):
     client, artifact, expected, *_ = illustrated
     record = client.app.state.repository.get_artifact_record(artifact)
@@ -32,3 +40,14 @@ def test_switch_every_official_theme_preserves_body_images(illustrated):
             frames = body.select(".source-image-anchor, .image-slot-anchor")
             assert [node["id"] for node in frames] == list(expected), theme
             assert all(node.find("img") for node in frames), theme
+            first, second = body.select(".source-image-anchor")
+            # Theme decoration (e.g. the static 图 seal) isn't caption text.
+            assert not first.select(CAPTION_FIELDS) and "ImG" not in first.get_text(), theme
+            assert first.find("img", alt="运营替换的原稿图片"), theme
+            caption, = second.select(CAPTION_FIELDS)
+            assert caption.get_text(strip=True) == CAPTION, theme
+            assert second.find("img", alt=CAPTION), theme
+            assert all(not slot.select(CAPTION_FIELDS) for slot in body.select(".image-slot-anchor")), theme
+            if theme == "editorial_contrast":
+                style = caption["style"]
+                assert "font-size:12px;" in style and "overflow-wrap:anywhere;" in style

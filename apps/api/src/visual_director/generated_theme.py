@@ -17,6 +17,7 @@ from .reading_rules import LIST_BODY, apply_reading_css
 from .reading_rules import (ARTICLE_TITLE, BODY, LABEL, LEAD, MARKER, QUOTE, SECTION_TITLE, SUBHEADING,
                             TABLE_BODY, TABLE_HEADER, ReadingProfile, authored_emphasis, authored_host_css, render_authored_text)
 from .semantic_content import BoundSemanticContent, SemanticField, bind_semantic_content, field_inline
+from .source_inline import render_inline as _inline
 from .theme_extensions import _palette
 from .theme_layouts import render_layout, text_style
 
@@ -24,12 +25,6 @@ from .theme_layouts import render_layout, text_style
 def _design(config: dict[str, Any]) -> dict[str, Any] | None:
     value = config.get("generated_design_system")
     return value if isinstance(value, dict) else None
-
-
-def _inline(value: str) -> str:
-    escaped = html.escape(value)
-    escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
-    return escaped.replace("\n", "<br>")
 
 
 def _metrics(config: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:

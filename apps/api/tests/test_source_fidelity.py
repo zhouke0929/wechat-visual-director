@@ -150,7 +150,9 @@ def test_only_a_title_is_not_an_article():
 
 
 def test_public_text_survives_agent_edit_preview_clipboard_and_freeze(tmp_path):
-    source = NOTES + "\n2025. 新店开张\n2026. 搬迁\n\n| 名称 | 件数 |\n|---|---|\n|甲\\|乙|12 件|"
+    target = "https://guide.example/store-(old)?p=1&x=2"
+    directions = rf"见[**线路**]({target})的*附页*和**图\*二\***。"
+    source = NOTES + f"\n2025. 新店开张\n2026. 搬迁\n\n{directions}\n\n| 名称 | 件数 |\n|---|---|\n|甲\\|乙|12 件|"
     with TestClient(create_app(str(tmp_path / "source.db"))) as client:
         created = client.post("/api/v1/article-tasks", files={
             "markdown_file": ("notes.md", source.encode(), "text/markdown")
@@ -177,6 +179,7 @@ def test_public_text_survives_agent_edit_preview_clipboard_and_freeze(tmp_path):
         assert started.status_code == 202, started.text
         editor = client.get(f"{url}/content-editor").json()
         assert editor["blocks"][1]["content"] == "公开正文。同行保留。"
+        assert editor["blocks"][-2]["content"] == directions
         assert editor["blocks"][-1]["content"][1] == ["甲|乙", "12 件"]
         edited = client.patch(f"{url}/content-editor", json={
             "expected_revision": editor["revision"], "target": "block",
@@ -195,9 +198,15 @@ def test_public_text_survives_agent_edit_preview_clipboard_and_freeze(tmp_path):
         for response in (context, edited, preview, clip, saved):
             assert response.status_code == 200
             assert not any(private in response.text for private in ("私下提醒", "假标题", "hidden.png", "注一"))
+        assert 'data-inline-literal="*"' in preview.text
+        assert "data-inline-literal" not in clip.json()["html"] and "data-inline-literal" not in saved.text
         for html in (preview.text, clip.json()["html"], saved.text):
             doc = BeautifulSoup(html, "html.parser")
             public = doc.get_text()
             positions = [public.index(text) for text in ("公开正文。同行已改。", "2025. 新店开张", "2026. 搬迁", "甲|乙", "12 件")]
             assert positions == sorted(positions)
             assert [len(row.select("th,td")) for row in doc.select("table tr")] == [2, 2]
+            link, = doc.select("a")
+            assert link["href"] == target and link.strong.get_text() == "线路"
+            assert doc.em.get_text() == "附页" and "见线路的附页和图*二*。" in public
+            assert any(node.get_text() == "图*二*" for node in doc.select("strong"))

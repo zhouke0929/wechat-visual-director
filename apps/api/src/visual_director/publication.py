@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .delivery_markup import DeliveryMarkup
-from .image_caption_render import stored_caption_profile
+from .image_caption_render import reliable_image_caption, stored_caption_profile
 from .image_selection import adopted_candidate, slot_decision
 from .reading_rules import CAPTION, ReadingProfile, authored_host_css
 from .theme_delivery import legacy_drawing_present
@@ -104,7 +104,7 @@ def replace_asset_urls(document: str, url_to_token: dict[str, str]) -> str:
     return DeliveryMarkup(document).rewrite_image_sources({source: f"asset://{token}" for source, token in url_to_token.items()})
 
 
-_FIELD_HOOKS = frozenset({"data-editor-step-ref", "data-editor-step-prefix", "data-editor-list-ref"})
+_FIELD_HOOKS = frozenset({"data-editor-step-ref", "data-editor-step-prefix", "data-editor-list-ref", "data-inline-literal"})
 _EDITOR_HOOKS = _FIELD_HOOKS | {"data-editor-title", "data-editor-block-ids", "data-editor-block-type"}
 
 
@@ -123,7 +123,8 @@ def _placeholder_metadata(markup: str) -> tuple[str, str]:
     caption_match = re.search(r'\bdata-image-caption="([^"]*)"', markup)
     return (
         frame_match.group(1) if frame_match else "neutral",
-        caption_match.group(1) if caption_match else "",
+        # Stored working previews may predate the current placeholder filter.
+        reliable_image_caption(caption_match.group(1)) if caption_match else "",
     )
 
 

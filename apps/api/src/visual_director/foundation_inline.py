@@ -1,19 +1,12 @@
 from __future__ import annotations
 
-import html
 from typing import Any
 
 from .component_presentation import resolve_component_recipe
 from .generated_theme import generated_inline_emphasis_style
 from .render_pilot import current_theme_styles_enabled
-from .source_inline import STRONG_RE
+from .source_inline import render_inline as _inline
 from .theme_extensions import extended_inline_emphasis_style
-
-
-def _inline(value: str) -> str:
-    escaped = html.escape(value)
-    escaped = STRONG_RE.sub(r"<strong>\1</strong>", escaped)
-    return escaped.replace("\n", "<br>")
 
 
 def story_emphasis_style(
@@ -30,7 +23,9 @@ def story_emphasis_style(
 
 
 def _body_inline(value: str, config: dict[str, Any], *, paragraph: bool = False) -> str:
-    escaped = html.escape(value)
+    inline = _inline(value)
+    if "<strong>" not in inline:
+        return inline
     palette = config.get("palette", {})
     accent = config["accent"]
     heading_variant = config.get("heading_variant")
@@ -69,8 +64,4 @@ def _body_inline(value: str, config: dict[str, Any], *, paragraph: bool = False)
         )
     else:
         style = f"color:{accent};font-weight:800;"
-    escaped = STRONG_RE.sub(
-        lambda match: f'<strong data-content-role="inline-emphasis" style="{style}">{match.group(1)}</strong>',
-        escaped,
-    )
-    return escaped.replace("\n", "<br>")
+    return inline.replace("<strong>", f'<strong data-content-role="inline-emphasis" style="{style}">')

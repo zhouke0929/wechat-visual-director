@@ -1,4 +1,4 @@
-"""Carry approved caption typography from preview to late-bound image assets."""
+"""Share caption rules between preview placeholders and late-bound image assets."""
 from __future__ import annotations
 
 import html
@@ -6,6 +6,12 @@ import json
 import re
 
 from .reading_rules import CAPTION, ReadingProfile, authored_metrics, restore_authored_metrics
+
+
+def reliable_image_caption(alt: str) -> str:
+    normalized = alt.strip()
+    generic = {"", "图片", "配图", "插图", "原稿图片", "文章配图", "image", "img", "photo"}
+    return "" if normalized.lower() in generic else normalized
 
 
 def caption_metrics_attribute(profile: ReadingProfile | None) -> str:

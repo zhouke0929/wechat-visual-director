@@ -95,4 +95,7 @@ def test_input_semantic_symbols_and_link_targets_survive_preflight_and_render():
     for theme in ("structured_grid","cinematic_story","toy_storybook"):
         dom = _dom(current, {}, theme)
         assert all(text in dom.select_one('[data-editor-block-ids="block-002"]').get_text() for text in current.blocks[1].content)
-        assert all(text in dom.select_one('[data-editor-block-ids="block-004"]').get_text() for text in current.blocks[3].content)
+        links = dom.select('[data-editor-block-ids="block-004"] a')
+        assert [(a.get_text(), a["href"]) for a in links] == [
+            ("报名", "https://example.org/enroll"), ("取消", "https://example.org/cancel")
+        ]
