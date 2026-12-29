@@ -20,6 +20,53 @@ from visual_director.theme_packs import configure_theme_packs, validate_theme_pa
 ROOT = Path(__file__).resolve().parents[3]
 
 
+def test_atlas_sprouts_fit_label_lines_even_after_delivery_normalization(monkeypatch):
+    from visual_director.delivery import _responsive_delivery_document, build_clipboard_payload, extract_delivery_body
+    from visual_director.delivery_markup import DeliveryMarkup
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    monkeypatch.setenv("WVD_RENDERER_PILOT", "1")
+    theme = build_theme_gallery(theme_id="natural_atlas")[0]
+    roles = {"lead", "section_heading", "ordered_list", "numbered_insight", "action_checklist"}
+    document = "<main>" + "".join(
+        item["html"] for item in theme["foundation_specimens"] + theme["components"]
+        if (item.get("role") or item["component_type"]) in roles
+    ) + "</main>"
+    clipboard = build_clipboard_payload(
+        {"metadata": {"title": "自然图鉴"}, "frozen_html": document}, [], lambda key: key
+    )["html"]
+    draft = DeliveryMarkup(extract_delivery_body(_responsive_delivery_document(document))).normalize_empty_elements()
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(headless=True)
+        except playwright.Error as exc:
+            pytest.skip(f"Local Chromium not available: {exc}")
+        try:
+            page = browser.new_page()
+            for channel, markup in (("preview", document), ("clipboard", clipboard), ("draft", draft)):
+                assert "<img" not in markup, channel
+                page.set_content('<body style="margin:0;padding:0 24px">' + markup)
+                for width in (368, 405, 648):
+                    page.set_viewport_size({"width": width, "height": 800})
+                    # If an editor drops a decorative span, no label should lose a line.
+                    fits = page.locator("[data-atlas-sprout]").evaluate_all(
+                        """nodes => nodes.map(leaf => {
+                            const row = leaf.parentElement;
+                            const before = row.getBoundingClientRect();
+                            const box = leaf.getBoundingClientRect();
+                            const visible = [...leaf.children].filter(el => el.offsetWidth && el.offsetHeight);
+                            leaf.style.display = 'none';
+                            const after = row.getBoundingClientRect();
+                            leaf.style.display = 'inline-block';
+                            return visible.length === 2 && box.top >= before.top && box.bottom <= before.bottom
+                                && box.right <= innerWidth && before.height === after.height;
+                        })"""
+                    )
+                    assert fits == [True] * len(roles), (channel, width, fits)
+        finally:
+            browser.close()
+
+
 def test_structured_grid_gutters_stay_with_their_rows(monkeypatch):
     """An orphaned marker increases row height without causing horizontal overflow."""
     playwright = pytest.importorskip("playwright.sync_api")

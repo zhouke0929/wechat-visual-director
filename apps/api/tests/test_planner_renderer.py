@@ -793,7 +793,7 @@ def test_candidate_theme_stickers_are_first_party_publication_assets() -> None:
         "oriental-branch.png",
         "press-tape.png",
         "pop-star.png",
-        "atlas-leaf.png",
+        "atlas-flower.png",
         "business-orbit.png",
         "cinema-clapper.png",
         "cinema-reel.png",
@@ -810,6 +810,22 @@ def test_candidate_theme_stickers_are_first_party_publication_assets() -> None:
         discovered.update(name for _, name in referenced_theme_assets(themes[theme_id]["full_preview_html"]))
     assert expected <= discovered
     assert all(theme_asset_metadata(ROOT, name) is not None for name in discovered)
+
+
+def test_natural_atlas_reuses_label_lines_instead_of_long_leaf_stickers(monkeypatch) -> None:
+    monkeypatch.setenv("WVD_RENDERER_PILOT", "1")
+    theme = build_theme_gallery(theme_id="natural_atlas")[0]
+    decorated = set()
+    for item in theme["foundation_specimens"] + theme["components"]:
+        role = item.get("role") or item["component_type"]
+        markup = item["html"]
+        assert "atlas-leaf.png" not in markup, role
+        if "data-atlas-sprout" in markup:
+            assert markup.count("data-atlas-sprout") == 1, role
+            decorated.add(role)
+    assert decorated == {"lead", "section_heading", "ordered_list", "numbered_insight", "action_checklist"}
+    assert "atlas-leaf.png" not in theme["article_preview_html"]
+    assert "atlas-flower.png" in theme["full_preview_html"]
 
 
 def test_stickers_overlay_components_without_creating_blank_flow_space() -> None:

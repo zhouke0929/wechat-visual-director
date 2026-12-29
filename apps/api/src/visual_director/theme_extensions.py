@@ -12,7 +12,7 @@ from .semantic_content import BoundSemanticContent, SemanticField, bind_semantic
 from .source_inline import render_inline as _inline
 from .component_presentation import ComponentRecipe, resolve_component_recipe
 from .cinema_lists import render_storyboard
-from .render_pilot import renderer_pilot_enabled
+from .render_pilot import current_theme_styles_enabled, renderer_pilot_enabled
 from .timeline_recipe import timeline_field, timeline_margin
 from .parser import ParsedArticle
 from .reading_rules import LIST_BODY, STEP_BODY, apply_reading_css
@@ -334,6 +334,22 @@ def _palette(palette: dict[str, str]) -> dict[str, str]:
     }
 
 
+_ATLAS_LEAF_LISTS = {"numbered_insight", "action_checklist"}
+
+
+def _atlas_sprout(p: dict[str, str], *, leading: bool = False) -> str:
+    """Echo the cover's two leaves inside the label line, without a floating image."""
+    inset = "" if leading else "margin-left:8px;"
+    return (
+        f'<span aria-hidden="true" data-atlas-sprout="true" style="display:inline-block;{inset}'
+        'font-size:0;line-height:0;letter-spacing:0;vertical-align:middle;white-space:nowrap;">'
+        '<span style="display:inline-block;width:9px;height:6px;vertical-align:bottom;'
+        f'border-radius:0 90% 0 90%;background-color:{p["accent"]};"></span>'
+        '<span style="display:inline-block;width:14px;height:8px;margin-left:2px;vertical-align:bottom;'
+        f'border-radius:90% 0 90% 0;background-color:{p["primary"]};"></span></span>'
+    )
+
+
 def _sticker(name: str, style: str, alt: str = "", *, max_width: str = "100%") -> str:
     return (
         f'<img src="/api/v1/theme-assets/{html.escape(name)}" alt="{html.escape(alt)}" '
@@ -382,10 +398,12 @@ def _decorate_payload(
         width = "54%" if asset == "press-tape.png" else "13%"
         return f'<section data-theme-decoration="press-sticker">{_sticker_overlay(asset, width, align="center", opacity=".9", rotate="-2deg")}{markup}</section>'
     if grammar == "atlas":
-        if component_type not in {"numbered_insight", "concept_explainer", "action_checklist"}:
+        if component_type == "concept_explainer":
+            asset, width = "atlas-flower.png", "13%"
+        elif component_type in _ATLAS_LEAF_LISTS and not current_theme_styles_enabled():
+            asset, width = "atlas-leaf.png", "19%"
+        else:
             return markup
-        asset = "atlas-leaf.png" if component_type in {"numbered_insight", "action_checklist"} else "atlas-flower.png"
-        width = "19%" if asset == "atlas-leaf.png" else "13%"
         return f'<section data-theme-decoration="atlas-sticker">{_sticker_overlay(asset, width, opacity=".78")}{markup}</section>'
     if grammar == "business":
         if component_type == "numbered_insight":
@@ -536,6 +554,8 @@ def _distinct_payload_html(
                 + '</section>'
                 for index, field_attrs, item in items
             )
+            if list_heading and component_type in _ATLAS_LEAF_LISTS and current_theme_styles_enabled():
+                list_heading += _atlas_sprout(p)
             heading = f'<p style="margin:-28px 0 18px;color:{p["primary"]};font:700 9px/1.2 Georgia;letter-spacing:.22em;">{list_heading}</p>' if list_heading else ""
             return f'<section data-theme-grammar="field-log" data-list-role="{component_type}" style="margin:31px 0;padding:18px 12px 5px 32px;border-left:2px dotted {p["sky"]};background:repeating-linear-gradient(0deg,{p["surface"]}, {p["surface"]} 31px, {p["sky_pale"]} 32px);">{heading}{rows}</section>'
         if grammar == "business":
@@ -875,8 +895,10 @@ def render_extended_lead(content: str, label: str, config: dict[str, Any], *, re
                 f'<span style="display:inline-block;width:26px;margin-left:9px;vertical-align:middle;">{_sticker("pop-star.png", "width:26px;")}</span></p>'
                 f'<p style="margin:0;color:{p["ink"]};font-size:17px;font-weight:700;line-height:1.8;">{text}</p></section>')
     if grammar == "atlas":
+        leaf = (_atlas_sprout(p, leading=True) if current_theme_styles_enabled() else
+                f'<span style="display:inline-block;width:27px;vertical-align:middle;">{_sticker("atlas-leaf.png", "width:27px;")}</span>')
         return (f'<section {common} style="margin:26px 0 30px;padding:4px 0 16px 16px;border-left:2px dotted {p["sky"]};border-bottom:1px solid {p["sky"]};">'
-                f'<p style="margin:0 0 10px;"><span style="display:inline-block;width:27px;vertical-align:middle;">{_sticker("atlas-leaf.png", "width:27px;")}</span>'
+                f'<p style="margin:0 0 10px;">{leaf}'
                 f'<span style="margin-left:8px;color:{p["primary"]};font:700 10px/1.5 Georgia,serif;letter-spacing:.12em;">{label}</span></p>'
                 f'<p style="margin:0;color:{p["ink"]};font-size:17px;font-weight:600;line-height:1.9;">{text}</p></section>')
     if grammar == "business":
@@ -922,7 +944,8 @@ def _distinct_heading(
         if grammar == "press":
             return f'<section data-heading-level="2" data-theme-grammar="edition-heading" style="margin:47px 0 24px;padding:7px 0 12px;border-top:4px double {p["ink"]};border-bottom:1px solid {p["ink"]};"><p style="margin:0 0 9px;color:{p["accent"]};font:800 8px Georgia;letter-spacing:.23em;text-align:center;">SECTION {section_index:02d} · SPECIAL EDITION</p><strong style="display:block;color:{p["ink"]};font-family:Georgia,Noto Serif SC,serif;font-size:23px;font-weight:900;line-height:1.42;text-align:center;">{text}</strong></section>'
         if grammar == "atlas":
-            return f'<section data-heading-level="2" data-theme-grammar="notebook-heading" style="margin:47px 0 24px;padding:4px 0 0 8px;border-left:2px dotted {p["sky"]};white-space:normal;"><span style="display:inline-block;width:42px;height:42px;border:1px solid {p["primary"]};border-radius:50%;background-color:{p["surface"]};color:{p["primary"]};font:700 9px/42px Georgia;text-align:center;vertical-align:middle;">{section_index:02d}</span><strong style="box-sizing:border-box;display:inline-block;width:82%;margin-left:10px;padding:8px 0 11px;border-bottom:2px solid {p["primary"]};color:{p["ink"]};font-family:Georgia,Noto Serif SC,serif;font-size:22px;line-height:1.5;vertical-align:middle;">{text}</strong><p style="margin:8px 0 0 54px;color:{p["accent"]};font:700 8px Georgia;letter-spacing:.2em;">FIELD OBSERVATION</p></section>'
+            leaf = _atlas_sprout(p) if current_theme_styles_enabled() else ""
+            return f'<section data-heading-level="2" data-theme-grammar="notebook-heading" style="margin:47px 0 24px;padding:4px 0 0 8px;border-left:2px dotted {p["sky"]};white-space:normal;"><span style="display:inline-block;width:42px;height:42px;border:1px solid {p["primary"]};border-radius:50%;background-color:{p["surface"]};color:{p["primary"]};font:700 9px/42px Georgia;text-align:center;vertical-align:middle;">{section_index:02d}</span><strong style="box-sizing:border-box;display:inline-block;width:82%;margin-left:10px;padding:8px 0 11px;border-bottom:2px solid {p["primary"]};color:{p["ink"]};font-family:Georgia,Noto Serif SC,serif;font-size:22px;line-height:1.5;vertical-align:middle;">{text}</strong><p style="margin:8px 0 0 54px;color:{p["accent"]};font:700 8px Georgia;letter-spacing:.2em;">FIELD OBSERVATION{leaf}</p></section>'
         if grammar == "business":
             return f'<section data-heading-level="2" data-theme-grammar="report-heading" style="margin:48px 0 24px;border-top:3px solid {p["accent"]};white-space:normal;"><span style="display:inline-block;width:27%;padding:14px 0;color:{p["secondary"]};font:800 34px/1 Georgia;vertical-align:top;">{section_index:02d}</span><section style="box-sizing:border-box;display:inline-block;width:73%;padding:14px 0 15px 18px;border-left:1px solid #CAD2D5;vertical-align:top;"><p style="margin:0 0 8px;color:{p["accent"]};font-size:8px;letter-spacing:.2em;">ANALYSIS CHAPTER</p><strong style="display:block;color:{p["primary"]};font-size:22px;line-height:1.5;">{text}</strong></section></section>'
         return f'<section data-heading-level="2" data-theme-grammar="opening-credit" style="margin:48px 0 25px;white-space:normal;"><span style="display:inline-block;width:22%;padding:8px 10px 0 0;color:{p["accent"]};font:700 9px Georgia;letter-spacing:.18em;vertical-align:top;">SCENE<br><b style="font-size:25px;line-height:1.4;">{section_index:02d}</b></span><section style="box-sizing:border-box;display:inline-block;width:78%;padding:4px 0 14px 18px;border-left:1px dashed {p["primary"]};border-bottom:4px solid {p["secondary"]};vertical-align:top;"><p style="margin:0 0 9px;color:{p["accent"]};font:700 8px Georgia;letter-spacing:.24em;">OPENING SHOT / EXT. DAY</p><strong style="display:block;color:{p["primary"]};font-family:Georgia,Noto Serif SC,serif;font-size:22px;font-weight:700;line-height:1.52;">{text}</strong></section></section>'
@@ -952,7 +975,7 @@ def render_extended_heading(content: str, level: int, section_index: int, config
                 f"background-color:{p['primary']}",
                 f"background-color:{p['surface']}",
             ).replace("color:#FFFFFF", f"color:{p['primary']}")
-        if level == 2:
+        if level == 2 and not (grammar == "atlas" and current_theme_styles_enabled()):
             heading_assets = {
                 "oriental": ("oriental-branch.png", "35%"),
                 "press": ("press-burst.png", "11%"),
@@ -1209,6 +1232,9 @@ def render_extended_hero(title: str, plan_name: str, component_version: str, kic
     _ = (plan_name, component_version)
     distinct = _distinct_hero(title_html, kicker, grammar, p, quiet_folio=config.get("theme_id") == "oriental_archive", reading=reading)
     if distinct is not None:
+        if grammar == "atlas" and current_theme_styles_enabled():
+            # The notebook cover already has a pair of leaves below the title.
+            return distinct
         hero_assets = {
             "oriental": ("oriental-branch.png", "47%"),
             "press": ("press-tape.png", "52%"),

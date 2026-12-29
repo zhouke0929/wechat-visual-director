@@ -66,6 +66,17 @@ APPROVED_INK_SAMPLES = {
     "warm_humanist/paragraph": "354209311ef7b09ba31bc3079fb6910d4757e8805709109367fbf21a0c1fc919",
     "warm_humanist/whole_article": "8c3239df994812884f58352a7b860ea8a0582d359a90ce5468bfa9a7bf803a42",
 }
+# S5/15a: replace the natural atlas leaf image, retaining the legacy baseline.
+ATLAS_LEAF_SAMPLES = {
+    "natural_atlas/hero": "871764a39783f5e7de76d24cd8a57029d9be4f23f5ac6c317ab4914d2e9069e5",
+    "natural_atlas/lead": "0919b95ce696bd24be6fcaa880f0a767ba4c3709fe00b3618fca0d4c3d9a720c",
+    "natural_atlas/section_heading": "1de6413b019da682baea106618dead9ff514495c4b20f78a78bbd79f71b95013",
+    "natural_atlas/ordered_list": "9c1f20f60a8576a58f4ce01f24f6795723073282d40b14ea2ac6d4d4be684c9b",
+    "natural_atlas/action_checklist": "e2bba11459f11ca4eef6e804acc2eab918f666276074d9810ab5eba2c5559fc8",
+    "natural_atlas/numbered_insight": "fe6777526b4e0dc34fb9396df7897b5c1d1ab07905f862d1f661baed2e668444",
+    "natural_atlas/whole_article": "0d2fbffc118cb8222b938a4cfb35fa7c85548ba961fa15ca9abafbc325372442",
+}
+
 # S5/14a: the native editorial caption alone changes from 9px to 12px
 # with a wrap fallback for long unbroken identifiers.
 APPROVED_CAPTION_SAMPLES = {
@@ -220,6 +231,7 @@ def test_complete_catalog_matches_pinned_renderer(mode, fixed_catalog):
         expected.update(STORYBOARD_SAMPLES)
         expected.update(APPROVED_INK_SAMPLES)
         expected.update(APPROVED_CAPTION_SAMPLES)
+        expected.update(ATLAS_LEAF_SAMPLES)
         # Campus evidence card: single-line radio sticker above the note.
         expected["youth_campus/evidence_callout"] = "03f24b1dd1b1298938bb827a87aa1be51f565b8857e02b5e1ccabf7d8075a826"
         # Storybook: the pinned paragraph's existing strong gets a pale fill, nothing else.
