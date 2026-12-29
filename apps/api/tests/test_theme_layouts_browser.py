@@ -20,52 +20,6 @@ from visual_director.theme_packs import configure_theme_packs, validate_theme_pa
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def test_heading_stickers_fit_inside_existing_section_gap(monkeypatch):
-    """A zero-height layer can still prevent the previous block's margin from collapsing."""
-    from visual_director.brief_compiler import visual_system_configuration
-    from visual_director.delivery import build_clipboard_payload
-    from visual_director.theme_extensions import render_extended_heading
-
-    playwright = pytest.importorskip("playwright.sync_api")
-    monkeypatch.setenv("WVD_RENDERER_PILOT", "1")
-    gaps = {"natural_atlas": 47, "vintage_press": 47, "oriental_archive": 48,
-            "business_review": 48, "cinematic_story": 48}
-    cases = {}
-    for theme in gaps:
-        heading = render_extended_heading("第二步：把结果拆回关键决策", 2, 2, visual_system_configuration(theme))
-        for after in (18, 31, 56):
-            cases[theme, after] = f'<p style="margin:0 0 {after}px;">前文</p>{heading}'
-    document = '<main>' + ''.join(cases.values()) + '</main>'
-    clipboard = build_clipboard_payload(
-        {"metadata": {"title": "章节间距"}, "frozen_html": document}, [], lambda key: key,
-    )["html"]
-    with playwright.sync_playwright() as p:
-        try:
-            browser = p.chromium.launch(headless=True)
-        except playwright.Error as exc:
-            pytest.skip(f"Local Chromium not available: {exc}")
-        try:
-            page = browser.new_page()
-            page.route("https://fixture.test/api/v1/theme-assets/*", lambda route: route.fulfill(
-                path=ROOT / "assets/theme-stickers" / Path(route.request.url).name))
-            for markup in (document, clipboard):
-                page.set_content('<base href="https://fixture.test/"><body style="margin:0;padding:0 24px">' + markup)
-                for width in (368, 405, 648):
-                    page.set_viewport_size({"width": width, "height": 800})
-                    rows = page.locator('[data-heading-level="2"]').evaluate_all("""headings => headings.map(h => {
-                        const wrapper = h.parentElement, img = wrapper.querySelector('img');
-                        const prev = wrapper.previousElementSibling.getBoundingClientRect().bottom;
-                        const top = h.getBoundingClientRect().top, rect = img.getBoundingClientRect();
-                        return [top - prev, img.naturalWidth, rect.height, rect.top - prev, top - rect.bottom];
-                    })""")
-                    assert len(rows) == len(cases)
-                    for (theme, after), (actual, loaded, height, above, below) in zip(cases, rows, strict=True):
-                        assert actual == max(gaps[theme], after), (theme, width, after, actual)
-                        assert loaded and height > 0 and min(above, below) >= 0, (theme, width, above, below)
-        finally:
-            browser.close()
-
-
 def test_structured_grid_gutters_stay_with_their_rows(monkeypatch):
     """An orphaned marker increases row height without causing horizontal overflow."""
     playwright = pytest.importorskip("playwright.sync_api")

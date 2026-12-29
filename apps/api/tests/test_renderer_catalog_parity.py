@@ -56,21 +56,8 @@ STORYBOARD_SAMPLES = {
     "cinematic_story/logic_path": "688c30f34d99b70252dfe1f02e0cc755f4af81cee5650569b9a2bf4ce2be1f33",
     "cinematic_story/numbered_insight": "36bc368c28d327cb4275e6858d35187ffa060f9140297dee728ec29e8294a735",
     "cinematic_story/section_summary": "01e4d207f0cb8f954ad10ee074e7e6df5a376be9424a79bc61a2ed681cbb0318",
+    "cinematic_story/whole_article": "98655680214a0e0bd9d8bb8a18ce7fbedf83f85a82121160332fb58df9d8d67a",
     "cinematic_story/logic_path_stress": "a2ed966684a28b915e07eb09d9b1e6d0ebdeac50ab0449eec30947de54be161c",
-}
-# Sticker H2s share the preceding margin instead of adding it. Movie article
-# includes the previously approved storyboard samples as well.
-HEADING_STICKER_SAMPLES = {
-    "oriental_archive/section_heading": "1c0d626aaaa697a01df01bb44da51a6ef44431885bc0bff590d4a1bd6f74b3cc",
-    "oriental_archive/whole_article": "305d65b63ab04c026440e398b1f3ef962088c1699af94d03382bb1bda2a3de68",
-    "vintage_press/section_heading": "66f360ae523c47e0b769fe6956e60b749b109f6af723844e7fc48d8efa6c6336",
-    "vintage_press/whole_article": "7153810379f8eccfe2986a73e52dc0056621ec16452fca12944b0f36b5f137bf",
-    "natural_atlas/section_heading": "a192d12b78dd49fcdbcfe339937562ca077558ed51eb4e5f1f7041e066420047",
-    "natural_atlas/whole_article": "27158581837b7de6b6111ae86885c925d7f658d484448a09b639a8a502e307fa",
-    "business_review/section_heading": "308d2db7390b84266a4322157f3542780ef680a1e1628af258cc55026fde72f0",
-    "business_review/whole_article": "7719baa0462c79aa64ed7644845ae2b07936cab9d5a5373afb79e06912406886",
-    "cinematic_story/section_heading": "de030e4187ea803c112fc7df8f537e494ee80e3d3fb8520f18ffc6c795c23cf6",
-    "cinematic_story/whole_article": "1dc0169613e52a83c6669ebbce508d464b20f80ca93c6fc182a6895abb38a1ea",
 }
 # S5/18: change only the pinned v1 “变化前” label (#FF826E to #BC453A)
 # and the paragraph's inline emphasis (#D66B4D to #B64C34).
@@ -231,7 +218,6 @@ def test_complete_catalog_matches_pinned_renderer(mode, fixed_catalog):
         expected.update(STEP_WEIGHT_SAMPLES)
         expected.update(GRID_REGISTER_SAMPLES)
         expected.update(STORYBOARD_SAMPLES)
-        expected.update(HEADING_STICKER_SAMPLES)
         expected.update(APPROVED_INK_SAMPLES)
         expected.update(APPROVED_CAPTION_SAMPLES)
         # Campus evidence card: single-line radio sticker above the note.

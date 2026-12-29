@@ -12,7 +12,7 @@ from .semantic_content import BoundSemanticContent, SemanticField, bind_semantic
 from .source_inline import render_inline as _inline
 from .component_presentation import ComponentRecipe, resolve_component_recipe
 from .cinema_lists import render_storyboard
-from .render_pilot import current_theme_styles_enabled, renderer_pilot_enabled
+from .render_pilot import renderer_pilot_enabled
 from .timeline_recipe import timeline_field, timeline_margin
 from .parser import ParsedArticle
 from .reading_rules import LIST_BODY, STEP_BODY, apply_reading_css
@@ -906,8 +906,7 @@ def extended_inline_emphasis_style(config: dict[str, Any]) -> str | None:
 
 
 def _distinct_heading(
-    content: str, level: int, section_index: int, grammar: str, p: dict[str, str], *,
-    top_gap: int, quiet_folio: bool = False, reading: ReadingProfile | None = None,
+    content: str, level: int, section_index: int, grammar: str, p: dict[str, str], *, quiet_folio: bool = False, reading: ReadingProfile | None = None,
 ) -> str | None:
     if grammar not in REDESIGNED_GRAMMARS:
         return None
@@ -919,14 +918,14 @@ def _distinct_heading(
                 f'<span style="display:inline-block;width:10px;height:10px;margin-top:4px;border:3px double {p["accent"]};"></span>'
                 if explicit else f"卷 {section_index:02d}"
             )
-            return f'<section data-heading-level="2" data-theme-grammar="folio-heading" style="margin:{top_gap}px 0 24px;white-space:normal;"><span style="display:inline-block;width:18%;padding:5px 0;color:{p["accent"]};font:700 9px Georgia;letter-spacing:.22em;vertical-align:top;">{mark}</span><section style="box-sizing:border-box;display:inline-block;width:82%;padding:0 0 15px 19px;border-left:1px solid {p["secondary"]};border-bottom:1px solid #DDD1BA;vertical-align:top;"><strong style="display:block;color:{p["ink"]};font-family:Georgia,Noto Serif SC,serif;font-size:22px;font-weight:650;line-height:1.55;">{text}</strong><span style="display:block;width:28px;height:5px;margin:12px 0 0 auto;background-color:{p["accent"]};"></span></section></section>'
+            return f'<section data-heading-level="2" data-theme-grammar="folio-heading" style="margin:48px 0 24px;white-space:normal;"><span style="display:inline-block;width:18%;padding:5px 0;color:{p["accent"]};font:700 9px Georgia;letter-spacing:.22em;vertical-align:top;">{mark}</span><section style="box-sizing:border-box;display:inline-block;width:82%;padding:0 0 15px 19px;border-left:1px solid {p["secondary"]};border-bottom:1px solid #DDD1BA;vertical-align:top;"><strong style="display:block;color:{p["ink"]};font-family:Georgia,Noto Serif SC,serif;font-size:22px;font-weight:650;line-height:1.55;">{text}</strong><span style="display:block;width:28px;height:5px;margin:12px 0 0 auto;background-color:{p["accent"]};"></span></section></section>'
         if grammar == "press":
-            return f'<section data-heading-level="2" data-theme-grammar="edition-heading" style="margin:{top_gap}px 0 24px;padding:7px 0 12px;border-top:4px double {p["ink"]};border-bottom:1px solid {p["ink"]};"><p style="margin:0 0 9px;color:{p["accent"]};font:800 8px Georgia;letter-spacing:.23em;text-align:center;">SECTION {section_index:02d} · SPECIAL EDITION</p><strong style="display:block;color:{p["ink"]};font-family:Georgia,Noto Serif SC,serif;font-size:23px;font-weight:900;line-height:1.42;text-align:center;">{text}</strong></section>'
+            return f'<section data-heading-level="2" data-theme-grammar="edition-heading" style="margin:47px 0 24px;padding:7px 0 12px;border-top:4px double {p["ink"]};border-bottom:1px solid {p["ink"]};"><p style="margin:0 0 9px;color:{p["accent"]};font:800 8px Georgia;letter-spacing:.23em;text-align:center;">SECTION {section_index:02d} · SPECIAL EDITION</p><strong style="display:block;color:{p["ink"]};font-family:Georgia,Noto Serif SC,serif;font-size:23px;font-weight:900;line-height:1.42;text-align:center;">{text}</strong></section>'
         if grammar == "atlas":
-            return f'<section data-heading-level="2" data-theme-grammar="notebook-heading" style="margin:{top_gap}px 0 24px;padding:4px 0 0 8px;border-left:2px dotted {p["sky"]};white-space:normal;"><span style="display:inline-block;width:42px;height:42px;border:1px solid {p["primary"]};border-radius:50%;background-color:{p["surface"]};color:{p["primary"]};font:700 9px/42px Georgia;text-align:center;vertical-align:middle;">{section_index:02d}</span><strong style="box-sizing:border-box;display:inline-block;width:82%;margin-left:10px;padding:8px 0 11px;border-bottom:2px solid {p["primary"]};color:{p["ink"]};font-family:Georgia,Noto Serif SC,serif;font-size:22px;line-height:1.5;vertical-align:middle;">{text}</strong><p style="margin:8px 0 0 54px;color:{p["accent"]};font:700 8px Georgia;letter-spacing:.2em;">FIELD OBSERVATION</p></section>'
+            return f'<section data-heading-level="2" data-theme-grammar="notebook-heading" style="margin:47px 0 24px;padding:4px 0 0 8px;border-left:2px dotted {p["sky"]};white-space:normal;"><span style="display:inline-block;width:42px;height:42px;border:1px solid {p["primary"]};border-radius:50%;background-color:{p["surface"]};color:{p["primary"]};font:700 9px/42px Georgia;text-align:center;vertical-align:middle;">{section_index:02d}</span><strong style="box-sizing:border-box;display:inline-block;width:82%;margin-left:10px;padding:8px 0 11px;border-bottom:2px solid {p["primary"]};color:{p["ink"]};font-family:Georgia,Noto Serif SC,serif;font-size:22px;line-height:1.5;vertical-align:middle;">{text}</strong><p style="margin:8px 0 0 54px;color:{p["accent"]};font:700 8px Georgia;letter-spacing:.2em;">FIELD OBSERVATION</p></section>'
         if grammar == "business":
-            return f'<section data-heading-level="2" data-theme-grammar="report-heading" style="margin:{top_gap}px 0 24px;border-top:3px solid {p["accent"]};white-space:normal;"><span style="display:inline-block;width:27%;padding:14px 0;color:{p["secondary"]};font:800 34px/1 Georgia;vertical-align:top;">{section_index:02d}</span><section style="box-sizing:border-box;display:inline-block;width:73%;padding:14px 0 15px 18px;border-left:1px solid #CAD2D5;vertical-align:top;"><p style="margin:0 0 8px;color:{p["accent"]};font-size:8px;letter-spacing:.2em;">ANALYSIS CHAPTER</p><strong style="display:block;color:{p["primary"]};font-size:22px;line-height:1.5;">{text}</strong></section></section>'
-        return f'<section data-heading-level="2" data-theme-grammar="opening-credit" style="margin:{top_gap}px 0 25px;white-space:normal;"><span style="display:inline-block;width:22%;padding:8px 10px 0 0;color:{p["accent"]};font:700 9px Georgia;letter-spacing:.18em;vertical-align:top;">SCENE<br><b style="font-size:25px;line-height:1.4;">{section_index:02d}</b></span><section style="box-sizing:border-box;display:inline-block;width:78%;padding:4px 0 14px 18px;border-left:1px dashed {p["primary"]};border-bottom:4px solid {p["secondary"]};vertical-align:top;"><p style="margin:0 0 9px;color:{p["accent"]};font:700 8px Georgia;letter-spacing:.24em;">OPENING SHOT / EXT. DAY</p><strong style="display:block;color:{p["primary"]};font-family:Georgia,Noto Serif SC,serif;font-size:22px;font-weight:700;line-height:1.52;">{text}</strong></section></section>'
+            return f'<section data-heading-level="2" data-theme-grammar="report-heading" style="margin:48px 0 24px;border-top:3px solid {p["accent"]};white-space:normal;"><span style="display:inline-block;width:27%;padding:14px 0;color:{p["secondary"]};font:800 34px/1 Georgia;vertical-align:top;">{section_index:02d}</span><section style="box-sizing:border-box;display:inline-block;width:73%;padding:14px 0 15px 18px;border-left:1px solid #CAD2D5;vertical-align:top;"><p style="margin:0 0 8px;color:{p["accent"]};font-size:8px;letter-spacing:.2em;">ANALYSIS CHAPTER</p><strong style="display:block;color:{p["primary"]};font-size:22px;line-height:1.5;">{text}</strong></section></section>'
+        return f'<section data-heading-level="2" data-theme-grammar="opening-credit" style="margin:48px 0 25px;white-space:normal;"><span style="display:inline-block;width:22%;padding:8px 10px 0 0;color:{p["accent"]};font:700 9px Georgia;letter-spacing:.18em;vertical-align:top;">SCENE<br><b style="font-size:25px;line-height:1.4;">{section_index:02d}</b></span><section style="box-sizing:border-box;display:inline-block;width:78%;padding:4px 0 14px 18px;border-left:1px dashed {p["primary"]};border-bottom:4px solid {p["secondary"]};vertical-align:top;"><p style="margin:0 0 9px;color:{p["accent"]};font:700 8px Georgia;letter-spacing:.24em;">OPENING SHOT / EXT. DAY</p><strong style="display:block;color:{p["primary"]};font-family:Georgia,Noto Serif SC,serif;font-size:22px;font-weight:700;line-height:1.52;">{text}</strong></section></section>'
     if level == 3:
         if grammar == "oriental":
             return f'<section data-heading-level="3" style="margin:30px 0 14px;padding-left:18%;white-space:normal;"><strong style="display:block;padding:0 0 8px 15px;border-left:1px solid {p["accent"]};color:{p["primary"]};font-family:Georgia,"Noto Serif SC",serif;font-size:18px;line-height:1.58;">{text}</strong></section>'
@@ -946,14 +945,7 @@ def render_extended_heading(content: str, level: int, section_index: int, config
         return None
     p = _palette(config["palette"])
     grammar = EXTENDED_THEME_KITS[theme_id]["grammar"]
-    # An image in a zero-height layer still separates the inner heading from the
-    # preceding block. Own the gap on the wrapper so adjacent margins can collapse.
-    outer_gap = level == 2 and current_theme_styles_enabled()
-    gap = 47 if grammar in {"press", "atlas"} else 48
-    distinct = _distinct_heading(
-        content, level, section_index, grammar, p, top_gap=0 if outer_gap else gap,
-        quiet_folio=config.get("theme_id") == "oriental_archive", reading=reading,
-    )
+    distinct = _distinct_heading(content, level, section_index, grammar, p, quiet_folio=config.get("theme_id") == "oriental_archive", reading=reading)
     if distinct is not None:
         if grammar == "cinema":
             distinct = distinct.replace(
@@ -961,22 +953,19 @@ def render_extended_heading(content: str, level: int, section_index: int, config
                 f"background-color:{p['surface']}",
             ).replace("color:#FFFFFF", f"color:{p['primary']}")
         if level == 2:
-            # Keep the original proportional limit on narrow screens. At full
-            # width each PNG canvas fits in 40px, leaving air above and below.
-            asset, width, cap = {
-                "oriental": ("oriental-branch.png", "35%", "108px"),
-                "press": ("press-burst.png", "11%", "40px"),
-                "atlas": ("atlas-leaf.png", "17%", "40px"),
-                "business": ("business-signal.png", "27%", "108px"),
-                "cinema": ("cinema-clapper.png", "24%", "64px"),
-            }[grammar]
-            if outer_gap:
-                margin = f' style="margin-top:{gap}px;"'
-                sticker = _sticker_overlay(asset, cap, max_width=width, translate_y="-110%", opacity=".82")
-            else:
-                margin = ""
-                sticker = _sticker_overlay(asset, width, opacity=".82")
-            distinct = f'<section data-theme-decoration="heading-sticker"{margin}>{sticker}{distinct}</section>'
+            heading_assets = {
+                "oriental": ("oriental-branch.png", "35%"),
+                "press": ("press-burst.png", "11%"),
+                "atlas": ("atlas-leaf.png", "17%"),
+                "business": ("business-signal.png", "27%"),
+                "cinema": ("cinema-clapper.png", "24%"),
+            }
+            asset, width = heading_assets[grammar]
+            distinct = (
+                f'<section data-theme-decoration="heading-sticker">'
+                f'{_sticker_overlay(asset, width, opacity=".82")}'
+                f'{distinct}</section>'
+            )
         return distinct
     text = render_authored_text(_inline(content), SECTION_TITLE if level == 2 else SUBHEADING, reading)
     explicit = bool(re.match(r"^(?:第[一二三四五六七八九十百0-9]+[章节部分篇]|(?:PART|SECTION|CHAPTER)\s*[0-9IVX]+)", content, re.I))
