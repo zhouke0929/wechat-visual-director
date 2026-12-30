@@ -3,8 +3,10 @@
 This directory is the public, backend-free GitHub Pages surface for WeChat Visual Director.
 
 - `index.html`, `styles.css`, `editorial.css`, `app.js`: product landing page and interactive theme browser; `editorial.css` is the full-site editorial design layer;
+- `folio.js`: three paper excerpts built from copies of the public articles. It fits the excerpts to the available paper without changing the full reader;
 - `brand.css`: shared colors, typography and page gutters for the homepage and article pages;
-- `data/themes.json`: generated from the production theme catalog by `python scripts/export_theme_gallery.py`;
+- `data/theme-index.json` and `data/previews/<id>.json`: lightweight covers and individual article previews;
+- `data/themes.json`: the full renderer snapshot used by export checks and workbench fixtures, not fetched by the homepage. `python scripts/export_theme_gallery.py` produces all three from the same catalog;
 - `articles/`: curated static 405px article previews with local image assets;
 - `assets/generated/`: compressed showcase images approved for public display.
 
@@ -15,11 +17,12 @@ with `#B83450` for small accent text. The approved comma mascot is used in
 the navigation, footer and favicon. Full article contents and theme-catalog
 HTML retain their own typography and palettes.
 
-The hero shows an editorial paper composition beside a short product
-introduction. Its play button opens the approved 48-second film in place, with native
-playback, volume and fullscreen controls. It does not autoplay or download the
-MP4 on page load (`preload="none"`). Without JavaScript, native video controls
-remain available. The finished-article gallery follows in its own section.
+The hero pairs a café photograph with paper excerpts. Visitors can copy the
+Agent installation instructions, open GitHub or select “排版演示” to watch
+the 48-second film in a dialog with native playback, volume and fullscreen
+controls. The MP4 does not autoplay or download on page load (`preload="none"`).
+Without JavaScript, the link opens the MP4 directly. “看排版” in the navigation
+leads to the three finished articles.
 
 Run `python scripts/sync_public_brand_assets.py` after updating the approved
 repository mascot, video or poster. It mirrors those exact files into the
@@ -27,53 +30,47 @@ self-contained `site/assets/` deployment and records hashes in
 `assets/media/sources.json`; it does not publish anything. Video music has its
 own third-party license and is not licensed as project source code.
 
-After a website brand change, run the showcase check with
-`--refresh-promotional-assets` to regenerate the README/social hero, article
-montage and theme screenshot. The article montage imports brand tokens from
-the live site while retaining each article's actual heading and text styles.
-
 ## A gallery, not a long-form manual
 
-The homepage has four chapters: the product film, the finished-article
-walkthrough, the interactive theme library, and custom theme creation with
-installation and delivery information. On desktop, crossing a chapter boundary
-brings the next paper sheet up in a short animation. The previous sheet recedes
-into the stack and leaves its top edge showing. Native scroll still drives the
-article and theme sequences within their chapters. Narrow, short or zoomed-in
-viewports use normal document flow. The last chapter links to setup, cost and
-privacy details in a dialog.
+The homepage has four chapters: the introduction, finished articles, theme
+library and custom theme creation. In the desktop stack, one wheel gesture
+adds or removes a pair of hero excerpts, turns a chapter or switches one
+featured theme. Articles scroll independently inside the reader and previews.
+Narrow or short viewports use normal document flow.
 
-The walkthrough shows three article excerpts side by side, using the original
-components at the workbench's 405px mobile width and 24px inner gutters. The
-papers scale in proportion to their columns. Scrolling reveals one excerpt
-at a time on desktop. On narrow screens the finished excerpts form a
-horizontal strip. Select any paper to open its complete article. Its link
-also works without JavaScript.
+On wide screens, `#cases` shows three papers side by side on a walnut desk
+(`assets/generated/desk-walnut.webp`). They show a checklist, an illustrated
+passage, and a quotation with a table. Each excerpt uses blocks from its
+published article, sized to fit the sheet. Select a paper to read the full
+article, then close the reader or try its theme. The article links also work
+without JavaScript. The three complete articles share `articles/article.css`:
+a 405px viewport with 24px inner gutters, matching the workbench's mobile
+source width (not its 600px proofreading content width). Smaller screens fit
+their available width; larger screens do not stretch the article. Keep source
+width and article labels in sync with `ArticlePreviewViewport`.
+
 The theme library shows six representative covers in a stack. On wide
 screens, page scroll and the previous and next buttons draw each cover from
-behind the stack and lay it on top. The phone updates the same article, stage
-color and theme description with each selection. The catalog selector exposes every built-in
-theme. Narrow screens use the existing horizontal specimen strip and short
+behind the stack and lay it on top. Each selection restyles the same article
+and updates the description and solid circle behind the phone. The paper
+texture stays on the page background. The catalog selector exposes every
+built-in theme. Narrow screens use a horizontal specimen strip and short
 phones use the catalog selector.
-Use `?theme=<id>#themes` to preselect a theme.
+Use `?theme=<id>#themes` to load that sample instead of the default. The browser
+reuses loaded articles. A failed switch keeps the current article and scroll
+position and offers a retry; a late response never replaces a newer selection.
 Preserve the established
 `#cases`, `#themes`, `#image-system`, `#workflow` and `#faq` link targets.
-The three complete articles share `articles/article.css`: a 405px viewport with
-24px inner gutters, matching the workbench's mobile source width (not its 600px
-proofreading content width). Smaller screens fit their available width; larger
-screens do not stretch the article. Keep source width and article labels in
-sync with `ArticlePreviewViewport`. The walkthrough uses those same rendered examples.
 The workbench theme album includes 14 foundation specimens and 12 semantic
 components. The public theme phone shows a sample article.
-At `#custom-themes`, three original reference images point to the cover,
-chapter heading, and Q&A heading in the Spring Fold Notes edition of the coffee-corner
-article. The samples use the actual static article export, including its
-workbench illustrations, so this case also works without a running workbench.
-On narrow screens, the selected reference controls which sample is shown.
-The theme prompt and installer are available below the comparison.
-The phone uses the original showcase's metal-rimmed shell and shrinks to fit
-on narrow screens. Check that the final article block is reachable and that
-selecting a new theme resets the screen scroll without moving the frame.
+The phone shrinks to fit on narrow screens. Check that the final article block
+is reachable and that selecting a new theme resets the scroll position
+without moving the frame.
+
+At `#custom-themes`, the desktop layout pairs three reference images with
+the Spring Fold Notes edition of the coffee-corner article on a plum cutting
+mat. The full article and illustrations come from the static export.
+The theme and installation prompts are available below the comparison.
 Installation copy feedback uses a fixed-position toast and a fixed-size button;
 if both clipboard paths fail, show a selectable prompt in an accessible dialog.
 The manual dialog must show the prompt associated with the clicked button,
@@ -101,13 +98,11 @@ refresh only the README gallery screenshot. `--refresh-promotional-assets` refre
 article excerpts and theme screenshots used in README/social sharing; do not
 overwrite approved art. README keeps three visual groups: finished editions,
 theme switching and the real editing workbench. Avoid repeating the same image
-examples in another large feature panel; the three article links retain compact
-image thumbnails. Promotional screenshots render at 3x device pixel density so
-GitHub can display them clearly across large and high-density screens.
-README uses a dedicated three-column composition from `scripts/readme-assets/editions.html`:
-the actual article heading and complete first paragraph flow above the curated
-image, with consistent gutters and aligned image rows. Do not splice artwork
-onto a clipped live-iframe paragraph or reuse the tilted website crop here.
+examples in another large feature panel. Promotional screenshots render at 2x
+device pixel density for clarity on large and high-density screens.
+The README article screenshot captures `.layout-demo` directly. When updating
+the public articles, check that each sheet still shows its intended excerpt
+in full before refreshing the screenshot.
 
 Product-facing prose describes capabilities and user outcomes. Do not import
 internal iteration history or compare the product against its own old interface

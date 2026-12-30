@@ -120,10 +120,12 @@ def main():
                             page.locator("#nextTheme").click()
                     else:
                         choices.nth(index).click()
+                    page.locator(f'#themeLive[data-theme="{theme_id}"][aria-busy="false"]').wait_for()
                     assert live.get_attribute("data-theme") == picker.input_value() == theme_id
                     assert choices.nth(index).get_attribute("aria-pressed") == "true"
                 for theme_id, name in expected.items():
                     picker.select_option(theme_id)
+                    page.locator(f'#themeLive[data-theme="{theme_id}"][aria-busy="false"]').wait_for()
                     assert live.get_attribute("data-theme") == theme_id
                     assert page.locator("#themeLiveLabel").inner_text() == name
                     assert live.locator("[data-gallery-production-article] > main").count() == 1

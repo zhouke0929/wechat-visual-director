@@ -25,6 +25,8 @@ from visual_director.theme_gallery import (  # noqa: E402
     THEME_GALLERY_SCHEMA_VERSION,
     build_theme_gallery,
 )
+from visual_director.theme_packs import THEME_PACK_ID_RE  # noqa: E402
+from visual_director.theme_specimens import _Nodes  # noqa: E402
 
 DECORATION = re.compile(
     r'(<img data-theme-decoration=")([a-f0-9]{64})'
@@ -120,6 +122,71 @@ def render_payload() -> str:
     return rendered + "\n"
 
 
+def showcase_payloads(snapshot: str) -> dict[Path, dict]:
+    """Split the public snapshot without re-rendering or reserializing its markup."""
+    gallery = json.loads(snapshot)
+    cards = []
+    files = {}
+    for theme in gallery["themes"]:
+        theme_id = theme["id"]
+        if (
+            not isinstance(theme_id, str)
+            or not THEME_PACK_ID_RE.fullmatch(theme_id)
+            or re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", theme_id)
+        ):
+            raise ValueError(f"Unsafe gallery theme ID: {theme_id!r}")
+        preview = Path("previews") / f"{theme_id}.json"
+        if preview in files:
+            raise ValueError(f"Duplicate gallery theme ID: {theme_id}")
+        article = theme["article_preview_html"]
+        # Match querySelector('header, [data-theme-layout="hero"]') in source
+        # order. The full hero specimen can also contain a preceding sticker.
+        matches = (
+            markup for tag, attrs, markup in _Nodes(article).nodes
+            if tag == "header" or attrs.get("data-theme-layout") == "hero"
+        )
+        hero = min(matches, key=article.index, default=None)
+        if not hero:
+            raise ValueError(f"Missing gallery hero: {theme_id}")
+        card = {key: theme[key] for key in ("id", "label", "english", "description", "palette")}
+        cards.append({**card, "hero_html": hero})
+        files[preview] = {"id": theme_id, "article_preview_html": article}
+    files[Path("theme-index.json")] = {"schema_version": gallery["schema_version"], "themes": cards}
+    return files
+
+
+def showcase_files(snapshot: str) -> dict[Path, dict]:
+    files = showcase_payloads(snapshot)
+    data = OUTPUT.parent.absolute()
+    for name in files:
+        if (data / name).resolve() != data / name:
+            raise ValueError(f"Refusing to export through a link: {name}")
+    return files
+
+
+def showcase_differences(snapshot: str) -> Iterator[str]:
+    files = showcase_files(snapshot)
+    for name, payload in files.items():
+        path = OUTPUT.parent / name
+        try:
+            if json.loads(path.read_text(encoding="utf-8")) != payload:
+                yield f"site/data/{name.as_posix()}: out of sync"
+        except (OSError, ValueError) as error:
+            yield f"site/data/{name.as_posix()}: {error}"
+    # Report unreferenced previews; do not delete unknown files automatically.
+    names = {name.as_posix() for name in files}
+    for path in sorted((OUTPUT.parent / "previews").glob("*.json")):
+        if path.relative_to(OUTPUT.parent).as_posix() not in names:
+            yield f"site/data/previews/{path.name}: stale preview"
+
+
+def write_showcase(snapshot: str) -> None:
+    for name, payload in showcase_files(snapshot).items():
+        path = OUTPUT.parent / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
 def sticker_assets_are_current() -> bool:
     source_files = sorted(STICKER_SOURCE.glob("*.png"))
     output_files = sorted(STICKER_OUTPUT.glob("*.png")) if STICKER_OUTPUT.exists() else []
@@ -153,8 +220,15 @@ def main() -> int:
 
     expected = render_payload()
     if args.check:
-        current = OUTPUT.read_text(encoding="utf-8") if OUTPUT.exists() else ""
-        differences = list(gallery_differences(current, expected))
+        try:
+            current = OUTPUT.read_text(encoding="utf-8")
+            differences = list(gallery_differences(current, expected))
+            if not differences:
+                # Allow platform-specific PNG encoding in the snapshot, then
+                # require both public views to match that exact snapshot.
+                differences.extend(showcase_differences(current))
+        except (OSError, ValueError) as error:
+            differences = [f"site/data: {error}"]
         if not sticker_assets_are_current():
             differences.append("site/assets/theme-stickers")
         if differences:
@@ -166,7 +240,7 @@ def main() -> int:
         print("static theme gallery is in sync")
         return 0
 
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    write_showcase(expected)
     OUTPUT.write_text(expected, encoding="utf-8")
     copy_sticker_assets()
     print(f"exported {len(json.loads(expected)['themes'])} themes to {OUTPUT}")

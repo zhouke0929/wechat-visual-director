@@ -267,7 +267,8 @@ def test_showcase_article_width_matches_workbench_mobile_viewport() -> None:
         assert f"{width}PX WECHAT PREVIEW" in text
         assert "390PX" not in text and "width:390px" not in text
     gallery_css = (ROOT / "site/editorial.css").read_text(encoding="utf-8")
-    preview_rule = re.search(r"\.edition-preview\s*\{([^}]+)\}", gallery_css)
+    # The phone shows the full workbench article. Excerpts fit individual paper sizes.
+    preview_rule = re.search(r"\.theme-preview-article\s*\{([^}]+)\}", gallery_css)
     assert preview_rule and f"width: {width}px;" in preview_rule.group(1)
     script = (ROOT / "site/app.js").read_text(encoding="utf-8")
     assert f"const phoneSourceWidth = {width};" in script

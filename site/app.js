@@ -1,3 +1,5 @@
+import { mountSample } from "./folio.js?v=20261230";
+
 const copyToast = document.querySelector("#copyToast");
 const dialog = document.querySelector("#installDialog");
 const promptField = document.querySelector("#installPromptText");
@@ -46,14 +48,11 @@ document.addEventListener("keydown", event => {
   if (restoreFocus) chapterPicker.querySelector("summary").focus();
 });
 
-function renderLiveTheme(theme) {
+function renderLiveTheme(theme, content) {
   const viewport = $("#themeLive");
   const previous = viewport.dataset.theme;
   if (previous === theme.id) return;
   $("#themeStage").style.setProperty("--wash", theme.palette[0]);
-  const content = document.createElement("div");
-  content.className = "theme-preview-article";
-  content.innerHTML = theme.article_preview_html;
   viewport.replaceChildren(content);
   viewport.dataset.theme = theme.id;
   viewport.setAttribute("aria-label", `${theme.label} · 文章预览`);
@@ -93,8 +92,7 @@ function themeSpecimen(theme, shortCover = false) {
   sample.style.setProperty("--mini-paper", theme.palette[3]);
   const source = document.createElement("div");
   source.className = "theme-mini-source";
-  const article = new DOMParser().parseFromString(theme.article_preview_html, "text/html");
-  source.innerHTML = article.querySelector('header, [data-theme-layout="hero"]')?.outerHTML ?? "";
+  source.innerHTML = theme.hero_html;
   const title = source.querySelector("h1");
   if (shortCover && title) title.textContent = theme.label;
   source.querySelectorAll("[id]").forEach(element => element.removeAttribute("id"));
@@ -179,9 +177,87 @@ function animateThemeDraw(incoming, outgoing, outgoingStart) {
   return draw;
 }
 
-function displayThemeDeck(position, theme, draw = true) {
+const previewRequests = new Map();
+let pendingTheme;
+let failedTheme;
+const retryPreview = $("#themeRetry");
+
+function loadPreview(theme) {
+  if (!previewRequests.has(theme.id)) {
+    const request = fetch(`./data/previews/${encodeURIComponent(theme.id)}.json`, { cache: "no-cache" })
+      .then(async response => {
+        if (!response.ok) throw new Error("theme_preview_failed");
+        const preview = await response.json();
+        if (preview.id !== theme.id || typeof preview.article_preview_html !== "string") {
+          throw new Error("theme_preview_invalid");
+        }
+        // Validate off-screen, before replacing the current article or caching a blank one.
+        const content = document.createElement("div");
+        content.className = "theme-preview-article";
+        content.innerHTML = preview.article_preview_html;
+        if (!content.querySelector("[data-gallery-production-article] > main")?.textContent.trim()) {
+          throw new Error("theme_preview_empty");
+        }
+        return content;
+      }).catch(error => {
+        previewRequests.delete(theme.id);
+        throw error;
+      });
+    previewRequests.set(theme.id, request);
+  }
+  return previewRequests.get(theme.id);
+}
+
+// Keep the deck, selected label and phone on the same edition until the next one is ready.
+async function displayThemeDeck(position, theme, draw = true) {
   queuedDeckPosition = undefined;
-  if (position === deckPosition && frontCover?.dataset.theme === theme.id) return;
+  if (pendingTheme === theme) return;
+  const viewport = $("#themeLive");
+  const current = themeCatalog.find(item => item.id === viewport.dataset.theme);
+  const description = $("#stageThemeDescription");
+  if (failedTheme) {
+    failedTheme = undefined;
+    retryPreview.hidden = true;
+    if (current) description.textContent = current.description;
+    else viewport.textContent = "正在加载文章预览…";
+  }
+  if (current === theme) {
+    // Reselecting the visible edition also cancels a slower, different selection.
+    pendingTheme = undefined;
+    $("#themeCatalog").value = theme.id;
+    viewport.setAttribute("aria-busy", "false");
+    return;
+  }
+  pendingTheme = theme;
+  $("#themeCatalog").value = theme.id;
+  viewport.setAttribute("aria-busy", "true");
+  try {
+    const article = await loadPreview(theme);
+    if (pendingTheme !== theme) return;
+    commitThemeDeck(position, theme, article, draw);
+  } catch {
+    if (pendingTheme !== theme) return;
+    failedTheme = theme;
+    manualThemeAnchor = deckProgress;
+    $("#themeCatalog").value = current?.id ?? theme.id;
+    const message = `${theme.label}暂时未加载。`;
+    $("#themeLiveStatus").textContent = message;
+    (current ? description : viewport).replaceChildren(message, retryPreview);
+    retryPreview.hidden = false;
+  } finally {
+    if (pendingTheme === theme) {
+      pendingTheme = undefined;
+      viewport.setAttribute("aria-busy", "false");
+    }
+  }
+}
+
+retryPreview.addEventListener("click", () => {
+  if (failedTheme) selectGalleryTheme(failedTheme, { stay: true });
+});
+
+function commitThemeDeck(position, theme, content, draw) {
+  queuedDeckPosition = undefined;
   const outgoing = frontCover;
   const animate = draw && outgoing && wideThemeDeck.matches;
   const outgoingStart = animate ? getComputedStyle(outgoing).transform : undefined;
@@ -214,7 +290,7 @@ function displayThemeDeck(position, theme, draw = true) {
     const next = queuedDeckPosition;
     if (next !== undefined) displayThemeDeck(next, deckThemes[next]);
   };
-  renderLiveTheme(theme);
+  renderLiveTheme(theme, content);
 }
 
 function showThemeProgress(value, remeasure = false, scrolling = false) {
@@ -243,8 +319,13 @@ function selectGalleryTheme(theme, { stay = false } = {}) {
   displayThemeDeck(index < 0 ? deckPosition : index, theme, !stay);
 }
 
+function selectedDeckPosition() {
+  const id = pendingTheme?.id ?? $("#themeLive").dataset.theme;
+  return deckThemes.findIndex(theme => theme.id === id);
+}
+
 function stepThemeDeck(direction) {
-  const index = deckThemes.findIndex(theme => theme.id === $("#themeLive").dataset.theme);
+  const index = selectedDeckPosition();
   const count = deckThemes.length;
   if (count < 2) return;
   const next = index < 0 ? (direction > 0 ? 0 : count - 1) : (index + direction + count) % count;
@@ -284,7 +365,7 @@ function renderGallery(catalog, requested) {
     label.textContent = theme.label;
     button.append(themeSpecimen(theme), label);
     button.addEventListener("click", () => {
-      if (button.getAttribute("aria-pressed") !== "true") selectGalleryTheme(theme);
+      if (pendingTheme || failedTheme || button.getAttribute("aria-pressed") !== "true") selectGalleryTheme(theme);
     });
     return button;
   }));
@@ -300,7 +381,8 @@ $("#themeCatalog").addEventListener("change", event => {
 
 function visitTheme(theme) {
   selectGalleryTheme(theme, { stay: true });
-  $("#themeLive").scrollTop = 0;
+  // A new edition resets on successful mount. Keep the old reading position on failure.
+  if ($("#themeLive").dataset.theme === theme.id) $("#themeLive").scrollTop = 0;
   goToChapter(themeChapter);
   $("#themes-title").focus({ preventScroll: true });
 }
@@ -309,7 +391,7 @@ async function loadThemes() {
   const gallery = $("#themeLive");
   gallery.setAttribute("aria-busy", "true");
   try {
-    const response = await fetch("./data/themes.json", { cache: "no-cache" });
+    const response = await fetch("./data/theme-index.json", { cache: "no-cache" });
     if (!response.ok) throw new Error("theme_fetch_failed");
     const payload = await response.json();
     if (!Array.isArray(payload.themes) || !payload.themes.length) throw new Error("theme_catalog_empty");
@@ -329,7 +411,7 @@ async function loadThemes() {
     notice.append(retry);
     gallery.replaceChildren(notice);
   } finally {
-    gallery.setAttribute("aria-busy", "false");
+    if (!pendingTheme) gallery.setAttribute("aria-busy", "false");
     themeChapter.dispatchEvent(new Event("theme-gallery-ready"));
   }
 }
@@ -426,7 +508,6 @@ productFilm.addEventListener("error", () => { filmFile.hidden = false; });
 // Keep mobile browsing horizontal, without moving the page to an anchor.
 const layoutChapter = $("#layout-demo");
 const editionCards = [...layoutChapter.querySelectorAll(".edition")];
-layoutChapter.toggleAttribute("data-full-preview", new URLSearchParams(location.search).get("preview") === "paper-arrival-full");
 function syncEditionVisibility() {
   layoutChapter.toggleAttribute("data-page-hidden", document.hidden);
 }
@@ -438,51 +519,8 @@ const phonePreviewResize = new ResizeObserver(entries => {
   entries.forEach(({ target }) => {
     const scale = Math.min(1, target.clientWidth / phoneSourceWidth);
     target.style.setProperty("--phone-preview-scale", scale || 1);
-    if (scale && target.classList.contains("edition-sheet")) {
-      target.style.setProperty("--edition-source-height", `${target.clientHeight / scale}px`);
-    }
   });
 });
-const editionSelections = {
-  natural_atlas: [
-    "#slot-003",
-    "#image-slot-001",
-    "#slot-002"
-  ],
-  warm_humanist: [
-    '[data-heading-level="2"]',
-    "#image-slot-001",
-    "#slot-004"
-  ],
-  editorial_contrast: [
-    "#slot-003",
-    "#image-slot-001",
-    '[data-heading-level="2"]'
-  ]
-};
-const editionMobileStyles = `
-  *, *::before, *::after { box-sizing: border-box !important; }
-  .wechat-document {
-    width: ${phoneSourceWidth}px;
-    min-height: var(--edition-source-height, 0px);
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    padding: 13px 24px 14px;
-    color: #000;
-    font-family: "Noto Sans SC", "Microsoft YaHei", Arial, sans-serif;
-  }
-  img { max-width: 100%; height: auto; }
-  :is(p, span, strong, b, em, i, a, blockquote, li, td, th) { overflow-wrap: anywhere !important; word-break: break-word; }
-  .preview-part, .preview-part > div { display: flow-root; }
-  /* Keep the authored component styles. The excerpt's host sets the spacing between them. */
-  .preview-part + .preview-part { margin-top: 15px; }
-  .preview-part > div > :first-child,
-  .preview-part:first-child [data-content-role="article-metadata-preview"],
-  .preview-part :is([id^="slot-"] > section:only-child, [id^="slot-"] > section:only-child > :is(section, blockquote):only-child) {
-    margin-block: 0 !important;
-  }
-`;
 
 function isPlainClick(event) {
   return event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
@@ -557,45 +595,16 @@ function makeEditionArticle(documentBody) {
   return article;
 }
 
-async function renderEditionPreview(card) {
-  const { documentBody } = await loadEdition(card.href);
-  const main = documentBody.querySelector("main");
-  const parts = [
-    documentBody.firstElementChild,
-    ...editionSelections[card.dataset.editionTheme].map(selector => main.querySelector(selector))
-  ];
-  if (parts.some(part => !part)) throw new Error("missing_edition_component");
-
-  const host = document.createElement("div");
-  host.className = "edition-preview";
-  const shadow = host.attachShadow({ mode: "open" });
-  const style = document.createElement("style");
-  style.textContent = editionMobileStyles;
-  const article = document.createElement("div");
-  article.className = "wechat-document";
-  parts.forEach(source => {
-    const part = document.createElement("div");
-    part.className = "preview-part";
-    const content = document.createElement("div");
-    content.append(source.cloneNode(true));
-    if (source.id === "slot-002" && card.dataset.editionTheme === "natural_atlas") {
-      // The complete article keeps all four steps of the published component.
-      content.querySelector("[data-list-role] > section:last-child")?.remove();
-    }
-    content.querySelectorAll("img").forEach(image => { image.loading = "eager"; });
-    part.append(content);
-    article.append(part);
-  });
-  demoteEditionTitle(article);
-  shadow.append(style, article);
-
-  const sheet = card.querySelector(".edition-sheet");
-  sheet.replaceChildren(host);
-  phonePreviewResize.observe(sheet);
-}
-
 async function buildEditionPreviews() {
-  await Promise.allSettled(editionCards.map(renderEditionPreview));
+  await Promise.all(editionCards.map(async card => {
+    try {
+      const { documentBody } = await loadEdition(card.href);
+      mountSample(card, makeEditionArticle(documentBody));
+    } catch (err) {
+      // A missing excerpt keeps its original illustration and article link.
+      console.warn("暂用文章封面展示：" + card.id, err);
+    }
+  }));
   layoutChapter.dispatchEvent(new Event("edition-ready"));
 }
 
@@ -777,9 +786,6 @@ function setupChapterStack() {
   let galleryReady = false;
   let themeCaseReady = false;
   let activeChapter = -1;
-  let lastEditionWheel = 0;
-  let lastEditionDelta = 0;
-  let tailUntil = 0;
   let chapterAnimation;
   let layerAnimations = [];
   let departingChapter;
@@ -814,8 +820,6 @@ function setupChapterStack() {
     if (previous?.sheet === themeChapter) previous.progress = null;
     departingChapter = animateTurn && direction < 0 ? previous : undefined;
     activeChapter = next;
-    lastEditionWheel = 0;
-    tailUntil = 0;
     chapters.forEach((chapter, index) => {
       chapter.sheet.toggleAttribute("data-stack-visible", index <= next || chapter === departingChapter);
       chapter.sheet.toggleAttribute("data-stack-active", index === next);
@@ -911,7 +915,11 @@ function setupChapterStack() {
 
   function measure() {
     const previousY = window.scrollY;
-    const previousChapter = chapters.findLast(chapter => chapter.at !== 0 && chapter.at <= previousY + 2);
+    // The runway lengths change with the viewport. Anchor to what the reader
+    // sees, not an old pixel offset that may now belong to another chapter.
+    const anchor = stacked ? chapters[activeChapter] : undefined;
+    const progress = anchor?.distance ? clamp((previousY - anchor.at) / anchor.distance, 0, 1) : 0;
+    const previousChapter = anchor || chapters.findLast(chapter => chapter.at !== 0 && chapter.at <= previousY + 2);
     const previousOffset = previousChapter ? previousY - previousChapter.at : 0;
     const wasStacked = stacked;
     const eligible = stackingViewport.matches && (viewport?.scale ?? 1) <= 1.01;
@@ -925,8 +933,8 @@ function setupChapterStack() {
     );
     main.classList.toggle("is-stacked", stacked);
     if (stacked !== wasStacked) {
-      if (stacked) window.addEventListener("wheel", paceEditionWheel, { passive: false });
-      else window.removeEventListener("wheel", paceEditionWheel);
+      if (stacked) window.addEventListener("wheel", handleChapterWheel, { passive: false });
+      else window.removeEventListener("wheel", handleChapterWheel);
     }
     if (!stacked && activeChapter >= 0) {
       stopChapterAnimation();
@@ -952,8 +960,11 @@ function setupChapterStack() {
       chapter.progressStart = chapter.at;
       chapter.distance = runwayHeight;
     });
-    // Probing fixed sheets can temporarily shorten the document on a small desktop.
-    if (previousChapter && previousY > 0) {
+    if (anchor && stacked) {
+      const top = Math.ceil(anchor.at + progress * anchor.distance);
+      if (top !== window.scrollY) window.scrollTo({ top, behavior: "instant" });
+    } else if (previousChapter && previousY > 0) {
+      // Probing fixed sheets can temporarily shorten the document on a small desktop.
       const top = wasStacked === stacked ? previousY : previousChapter.at + previousOffset;
       if (Math.abs(window.scrollY - top) > 1) window.scrollTo({ top, behavior: "instant" });
     }
@@ -994,47 +1005,84 @@ function setupChapterStack() {
   }
 
   window.addEventListener("scroll", handleScroll, { passive: true });
-  // Let the three papers settle before another forward wheel tick turns the page.
-  // Leave nested readers, zoom gestures and horizontal scrolling alone.
-  function paceEditionWheel(event) {
-    if (!event.cancelable || event.defaultPrevented || event.ctrlKey || !event.deltaY ||
-        Math.abs(event.deltaX) > Math.abs(event.deltaY) || document.querySelector("dialog[open]") ||
-        event.target.closest?.("select")) return;
+  // Wheel gestures use the original page's scroll positions, one paper pair,
+  // chapter or featured theme at a time. Keep native dragging and anchors.
+  const gesture = { last: -Infinity, sign: 0, magnitude: 0, travel: 0, used: false, settled: 0 };
+  function lastStop(chapter) {
+    if (!chapter.distance) return 0;
+    if (chapter.sheet === cover) return Math.ceil(coverSlots.length / 2);
+    if (chapter === themes) return Math.max(0, deckThemes.length - 1);
+    return 0;
+  }
+
+  function advanceWheel(direction) {
+    const current = chapters[activeChapter];
+    if (!current) return;
+    if (current === editions && direction > 0 && !reducedMotion.matches) {
+      // Don't cover the last of the three papers while it is still arriving.
+      if (editionCards.at(-1)?.getAnimations().some(animation =>
+        animation.animationName === "edition-arrive" && animation.playState !== "finished")) return;
+    }
+    const end = lastStop(current);
+    let index = 0;
+    if (current.sheet === cover) index = shownCoverPairs;
+    if (current === themes) {
+      // "Try this theme" opens a specific cover at the start of the runway.
+      const selected = manualThemeAnchor === undefined ? -1 : selectedDeckPosition();
+      index = selected >= 0 ? selected :
+        clamp(Math.round((window.scrollY - current.at) / Math.max(1, current.distance) * end), 0, end);
+    }
+    const next = index + direction;
+    const turning = next < 0 || next > end;
+    const target = turning ? chapters[activeChapter + direction] : current;
+    if (!target) return;
+    const stop = turning ? (direction > 0 ? 0 : lastStop(target)) : next;
+    if (current === themes || target === themes) {
+      manualThemeAnchor = undefined;
+      themes.progress = null;
+    }
+    const top = target.at + target.distance * stop / Math.max(1, lastStop(target));
+    window.scrollTo({ top: Math.ceil(top), behavior: "instant" });
+    paint();
+    gesture.settled = performance.now() + (reducedMotion.matches ? 95 : turning ? 590 : 310);
+  }
+
+  function handleChapterWheel(event) {
+    if (!event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey ||
+        event.shiftKey || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY) ||
+        document.querySelector("dialog[open]") || event.target.closest?.("select")) return;
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1;
+    const delta = event.deltaY * unit;
+    const sign = Math.sign(delta);
+    const reverse = sign !== gesture.sign;
+    // Slow frames can spread the last few pixels of one fling over several ticks.
+    // Use input time and discount only a shrinking tail, never a reverse gesture.
+    const gap = event.timeStamp - gesture.last;
+    const magnitude = Math.abs(delta);
+    const tail = gesture.used && event.deltaMode === 0 && magnitude <= 24 && magnitude < gesture.magnitude;
+    const fresh = reverse || gap > (tail ? 280 : 165);
+    gesture.last = event.timeStamp;
+    gesture.sign = sign;
+    gesture.magnitude = magnitude;
     const reader = event.target.closest?.(".preview-scroll, .case-reading-window");
-    if (reader && (event.deltaY < 0 ? reader.scrollTop > 0 :
-        reader.scrollTop + reader.clientHeight < reader.scrollHeight - 1)) return;
-    const activeSheet = chapters[activeChapter]?.sheet;
-    if (activeSheet !== layoutChapter) {
-      // A single fast wheel tick can cross both boundaries of this short chapter.
-      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1;
-      const destination = window.scrollY + event.deltaY * unit;
-      if ((activeSheet === cover && event.deltaY > 0 && destination >= themes.at) ||
-          (activeSheet === themeChapter && event.deltaY < 0 && destination < editions.at)) {
-        event.preventDefault();
-        window.scrollTo({ top: (editions.at + themes.at) / 2, behavior: "instant" });
-        paint();
-      }
+    if (reader && (sign < 0 ? reader.scrollTop > 0 :
+        reader.scrollTop + reader.clientHeight < reader.scrollHeight - 1)) {
+      // Momentum at the end of an inner article must not turn the outer page.
+      gesture.used = true;
+      gesture.travel = 0;
       return;
     }
-    const now = performance.now();
-    const delta = event.deltaY;
-    const trailing = now < tailUntil && now - lastEditionWheel < 90 &&
-      event.deltaMode === 0 && delta <= 16 && delta <= lastEditionDelta;
-    lastEditionWheel = now;
-    lastEditionDelta = delta;
-    if (delta > 0) {
-      // The last paper finishes last, even when the layout switches at a breakpoint.
-      const arriving = editionCards.at(-1)?.getAnimations().some(animation =>
-        animation.animationName === "edition-arrive" && animation.playState !== "finished");
-      if (arriving || trailing) event.preventDefault();
+    event.preventDefault();
+    if (fresh) {
+      gesture.travel = 0;
+      gesture.used = !reverse && performance.now() < gesture.settled;
     }
-    if (delta < 0 && departingChapter && chapterAnimation) event.preventDefault();
+    if (gesture.used) return;
+    gesture.travel += magnitude;
+    if (gesture.travel < 13) return;
+    gesture.used = true;
+    advanceWheel(sign);
   }
-  editionCards.at(-1)?.addEventListener("animationend", event => {
-    if (event.animationName === "edition-arrive" && chapters[activeChapter]?.sheet === layoutChapter) {
-      tailUntil = performance.now() + 240;
-    }
-  });
   window.addEventListener("resize", measure);
   viewport?.addEventListener("resize", measure);
   stackingViewport.addEventListener("change", measure);

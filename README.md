@@ -31,7 +31,7 @@ https://github.com/user-attachments/assets/ed6c0f8a-3f1a-4396-892d-10387bf63380
 
 教程、商业分析和品牌观点，同一套排版能力，不同的阅读气质。点击下方示例即可阅读完整推文，无需安装。
 
-[![官网的三篇成稿并排预览：教程展示步骤，社区观察穿插场景图，品牌评论突出引文](docs/assets/readme/product-showcase-articles.png)](https://zhouke0929.github.io/wechat-visual-director/#cases)
+[![官网的三篇成稿并排预览：作品集教程的四页清单、社区咖啡店的图文片段、品牌评论的引文与表格](docs/assets/readme/product-showcase-articles.png)](https://zhouke0929.github.io/wechat-visual-director/#cases)
 
 - [把课程作业变成作品集 · 自然图鉴](https://zhouke0929.github.io/wechat-visual-director/articles/campus.html)
 - [社区咖啡店，如何让客人再来 · 温暖人文](https://zhouke0929.github.io/wechat-visual-director/articles/coffee.html)

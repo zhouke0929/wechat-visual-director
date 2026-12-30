@@ -42,7 +42,7 @@
     </script>
     <link rel="stylesheet" href="./brand.css?v=20261122-editorial" />
     <link rel="stylesheet" href="./styles.css?v=20261122-masthead" />
-    <link rel="stylesheet" href="./editorial.css?v=20261123-reader-scroll" />
+    <link rel="stylesheet" href="./editorial.css?v=20261230" />
   </head>
   <body>
     <a class="skip-link" href="#main">跳到主要内容</a>
@@ -92,7 +92,7 @@
               <div class="cover-actions">
                 <button class="cover-install" type="button" data-copy-install>复制安装指令</button>
                 <a class="cover-repo" href="https://github.com/zhouke0929/wechat-visual-director" target="_blank" rel="noreferrer" aria-label="GitHub 项目仓库" title="GitHub 项目仓库"><svg width="19" height="19" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><use href="#github-mark"/></svg></a>
-                <a class="cover-play" id="product-film" href="./assets/media/product-demo.mp4"><span class="cover-play-icon" aria-hidden="true"></span>排版演示</a>
+                <a class="cover-play" id="product-film" href="./assets/media/product-demo.mp4" aria-label="观看排版演示视频"><span class="cover-play-icon" aria-hidden="true"></span><span>排版演示</span></a>
               </div>
             </div>
           </div>
@@ -110,19 +110,19 @@
                 <div class="edition-sheet" aria-hidden="true">
                   <div class="edition-fallback"><h3>别让课程作业<br />停在文件夹里</h3><img src="./assets/generated/campus-portfolio-desk.webp" alt="" width="1672" height="941" /></div>
                 </div>
-                <div class="edition-caption"><strong>自然图鉴</strong><span>作品集教程</span></div>
+                <div class="edition-caption"><strong>自然图鉴</strong><span>作品集教程</span><b>读整篇 <i>↗</i></b></div>
               </a>
               <a class="edition" id="edition-coffee" href="./articles/coffee.html" data-edition-theme="warm_humanist" aria-label="阅读温暖人文成稿：社区咖啡店如何留住熟客">
                 <div class="edition-sheet" aria-hidden="true">
                   <div class="edition-fallback"><h3>社区咖啡店<br />如何留住熟客</h3><img src="./assets/generated/coffee-repeat-scene.webp" alt="" width="768" height="512" /></div>
                 </div>
-                <div class="edition-caption"><strong>温暖人文</strong><span>社区观察</span></div>
+                <div class="edition-caption"><strong>温暖人文</strong><span>社区观察</span><b>读整篇 <i>↗</i></b></div>
               </a>
               <a class="edition" id="edition-pop" href="./articles/pop-collaboration.html" data-edition-theme="editorial_contrast" aria-label="阅读编辑对比成稿：为什么有些联名记不住">
                 <div class="edition-sheet" aria-hidden="true">
                   <div class="edition-fallback"><h3>为什么有些联名<br />让人记不住</h3><img src="./assets/generated/collaboration-package.webp" alt="" width="1672" height="941" /></div>
                 </div>
-                <div class="edition-caption"><strong>编辑对比</strong><span>品牌评论</span></div>
+                <div class="edition-caption"><strong>编辑对比</strong><span>品牌评论</span><b>读整篇 <i>↗</i></b></div>
               </a>
             </div>
             <span class="sr-only" id="image-system">成稿配图与组件</span>
@@ -152,6 +152,7 @@
                   <label class="theme-catalog" for="themeCatalog"><span>全部主题</span><select id="themeCatalog" aria-label="选择全部主题中的任意一套"></select></label>
                 </div>
                 <p id="stageThemeDescription" class="theme-current-description"></p>
+                <button type="button" id="themeRetry" class="theme-retry" hidden>重新加载</button>
               </div>
               <div class="theme-live-stage" id="themeStage">
                 <div class="stage-note" aria-hidden="true"><span>LIVE ON YOUR PAGE</span><b>内容不变，<br />风格随你。</b></div>
@@ -251,6 +252,6 @@
     </dialog>
     <div class="copy-toast" id="copyToast" role="status" aria-live="polite"></div>
     <noscript><style>button[data-copy-install], button[data-copy-theme] { display: none; }</style></noscript>
-    <script src="./app.js?v=20261123-reader-scroll" type="module"></script>
+    <script src="./app.js?v=20261230" type="module"></script>
   </body>
 </html>

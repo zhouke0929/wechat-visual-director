@@ -51,14 +51,18 @@ docs/assets/readme/article-mobile-review.png
   at 2x device scale. No fake UI, no private content or credentials, no new
   image generation. Original demonstration theme restored after capture.
 
+site/assets/generated/desk-walnut.webp
+  Generated walnut desk background approved for the three public article
+  excerpts. The papers, folded corners and captions are rendered in CSS.
+
+docs/assets/readme/product-showcase-hero.png
 docs/assets/readme/product-showcase-articles.png
 docs/assets/readme/product-showcase-themes.png
-  Refreshed from the current local public showcase on 2026-10-30.
-  Three article excerpts use actual rendered headings, introductions and
-  existing curated public images; the sheet composes them into three columns.
-  The theme screenshot shows the current twelve-theme gallery. Static theme
-  output was checked against the current product source before capture.
-  No new images were generated for this refresh.
+  Captures of the public showcase, 2026-12-30. The article spread shows
+  excerpts of the campus, coffee and collaboration articles. The theme
+  picker uses the same 26 articles as the static renderer snapshot.
+  Reproduce with scripts/check-product-showcase-ui.py --channel chromium
+  --refresh-promotional-assets.
 
 Website brand synchronization, 2026-10-30
   site/index.html and site/styles.css now implement the accepted light brand
