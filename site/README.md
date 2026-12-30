@@ -111,8 +111,9 @@ installation, cost and permission boundaries, expressed as current behavior.
 
 `python scripts/capture_readme_workbench.py` refreshes `article-review.png` and
 `article-mobile-review.png` from the real built workbench. README shows two full
-screenshots vertically: editing first, mobile preview below. Both retain the
-image-review workspace on the left and show the same article on the right;
+screenshots vertically: the theme picker with the editable proof first, then
+image review with a read-only phone preview of the same article. Pass
+`--workbench-only` to keep the website screenshots unchanged. In both views,
 do not crop out the phone or combine the views into a promotional board.
 It uses only the public campus sample and curated local
 images, a fresh test database and a loopback service that stops after capture.

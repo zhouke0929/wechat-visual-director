@@ -5,8 +5,9 @@ No model calls, real credentials, publishing, or existing tasks are used.
 """
 from __future__ import annotations
 
-import json
+import argparse
 import functools
+import json
 import os
 import socket
 import sys
@@ -60,6 +61,9 @@ def capture_showcase(browser):
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workbench-only", action="store_true", help="Keep existing website screenshots.")
+    args = parser.parse_args()
     runtime = ROOT / ".visual-director-test-runtime" / f"readme-capture-{uuid.uuid4().hex[:8]}"
     runtime.mkdir(parents=True)
     # Only this short-lived process is changed; never load the user's env file.
@@ -74,7 +78,7 @@ def main() -> None:
     })
     sys.path.insert(0, str(ROOT / "apps/api/src"))
     from fastapi.testclient import TestClient
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import expect, sync_playwright
     import uvicorn
     from visual_director.main import app
 
@@ -118,27 +122,41 @@ def main() -> None:
             time.sleep(.05)
         assert server.started
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True, channel="msedge")
+            # Edge can size sandboxed card frames at half their CSS width if
+            # the emulated page and the browser process use different scales.
+            browser = p.chromium.launch(headless=True, channel="msedge", args=["--force-device-scale-factor=2"])
             context = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=2, reduced_motion="reduce")
             # The screenshot may access only this isolated loopback service.
             context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(base + "/") else route.abort())
+            context.route("**/api/v1/settings/software-update", lambda route: route.abort())
             page = context.new_page()
             page.goto(base + f'/tasks/{task["id"]}', wait_until="networkidle")
             page.get_by_role("tab", name="内容校对", exact=True).click()
             preview = page.frame_locator("iframe.preview-frame")
-            editable = preview.locator("[data-workbench-inline-editor]").first
-            editable.wait_for(state="visible")
+            expect(preview.get_by_role("textbox").first).to_be_editable()
+            expect(page.locator(".preview-editing-note")).to_be_visible()
             page.get_by_role("tab", name="主题选择", exact=False).click()
-            page.locator("#workbench-theme-picker").wait_for(state="visible")
+            card = page.locator("#workbench-theme-picker iframe").first
+            expect(card).to_be_visible()
+            body = card.content_frame.locator("body")
+            expect(body).not_to_be_empty()
+            assert abs(card.evaluate("el => el.clientWidth") - body.evaluate("() => innerWidth")) <= 1, (
+                "The theme sample is clipped; check the browser device scale."
+            )
             page.screenshot(path=str(ROOT / "docs/assets/readme/article-review.png"))
             page.get_by_role("tab", name="配图审核", exact=False).click()
             page.get_by_role("tab", name="手机预览", exact=True).click()
-            page.locator(".preview-mode-mobile").wait_for(state="visible")
-            preview.locator("main").wait_for(state="visible")
+            expect(preview.locator("html")).to_have_attribute("data-workbench-preview-mode", "mobile")
+            expect(preview.locator('[contenteditable="true"]')).to_have_count(0)
+            expect(page.locator(".preview-editing-note")).to_have_count(0)
+            expect(page.locator(".mobile-device-shell")).to_be_in_viewport(ratio=0.99)
+            expect(preview.locator("main")).to_be_visible()
+            page.locator("img:visible").evaluate_all("images => Promise.all(images.map(img => img.decode()))")
             page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
             page.screenshot(path=str(ROOT / "docs/assets/readme/article-mobile-review.png"))
             context.close()
-            capture_showcase(browser)
+            if not args.workbench_only:
+                capture_showcase(browser)
             browser.close()
         print(f"Captured real workbench: {runtime.name}")
     finally:
