@@ -86,6 +86,12 @@ def test_punctuation_change_cannot_erase_a_sentence():
     ("每人仅限 5 次。", "每人仅限", "每人"), ("不得超过三百毫升。", "不得超过", "超过"),
     ("应不少于 8 份。", "不少于", "少于"), ("低于三成。", "低于", "高于"),
     ("五天以内。", "以内", "以外"), ("3 人以上。", "以上", "以下"),
+    ("步行 3 公里。", "公里", "英里"), ("步行 3公里。", "公里", "英里"),
+    ("路程一公里。", "一公里", "不远"), ("限速 5 公里/小时。", "小时", "分钟"),
+    ("升高 3 摄氏度。", "摄氏度", "华氏度"), ("气温升高一度。", "升高一度", "升高"),
+    ("气温升高一摄氏度。", "摄氏度", "华氏度"), ("气温升高一度左右。", "左右", "以上"),
+    ("容量 5\u3000纳升。", "纳升", "皮升"), ("样本为 8  微摩尔。", "微摩尔", "纳摩尔"),
+    ("距离 3\u00a0英尺。", "英尺", "英寸"),
 ])
 def test_quantities_protect_units_and_adjacent_limits_across_edit_boundaries(body, old, new):
     assert prepare(body, edit(old, new)) == ({}, [])
@@ -96,6 +102,8 @@ def test_quantities_protect_units_and_adjacent_limits_across_edit_boundaries(bod
     ("如果顺利的话，半小时就能做完。", "顺利的话，半小时就能做完。"),
     ("按要求来说，每人只限一次。", "按要求，每人只限一次。"),
     ("把大家来挑的照片放在同一个文件夹里，放在一起。", "把要挑的照片放进同一个文件夹。"),
+    ("我和朋友一起走了 3 公里才走到那里。", "我和朋友走了 3 公里才到。"),
+    ("气温又再次升高一度。", "气温又升高一度。"),
 ])
 def test_trimming_filler_around_unchanged_quantities_is_allowed(old, new):
     assert prepare(old, edit(old, new))[0] == {"block-002": new}

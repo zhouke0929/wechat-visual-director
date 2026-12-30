@@ -38,10 +38,12 @@ _LIMIT = (
     r"|仅限|只限|限|至少|至多|最多|最少|仅有|只有|约|[≤≥≈]"
 )
 _UNIT = (
-    r"(?:[a-zA-Zμµ％%‰℃°²³]+|个百分点|个?(?:小时|星期|月|人)|分钟|人民币|美元|欧元|"
+    r"(?:[a-zA-Zμµ％%‰℃℉°²³]+|个百分点|个?(?:小时|星期|月|人)|分钟|人民币|美元|欧元|"
+    r"(?:摄氏|华氏)?度|(?:平方)?[公英海]里|英[尺寸]|"
     r"(?:平方|立方)?[微毫厘分千公]?(?:米|升|克|瓦|秒)|"
     r"[年周日天时分倍元斤吨岁成份张次名位个件台本条只辆套杯瓶袋盒遍])"
 )
+_UNLISTED_UNIT = re.compile(r"\s*([\u3400-\u9fff]{0,2})")
 _QUANTITY = re.compile(
     rf"(?:(?P<limit>{_LIMIT})\s*)?"
     rf"(?P<value>[¥￥$€£]?[-+−]?(?:\d+(?:[.:：,/-]\d+)*(?:\s*[万亿])?|[{_CHINESE_DIGITS}半]+))"
@@ -55,15 +57,14 @@ def _quantities(text: str) -> list[str]:
     for m in _QUANTITY.finditer(text):
         # 一 can be grammatical (一起、要做的一件事情). Only skip indefinite
         # uses in running prose; explicit limits and terminal counts still bind.
-        following = text[m.end():m.end() + 2]
+        following = text[m.end():m.end() + 1]
         if (m["value"] == "一" and not m["limit"] and not m["tail"] and
-                (not m["unit"] or (m["unit"] in {"个", "件"} and following[:1].isalpha()))):
+                (not m["unit"] or (m["unit"] in {"个", "件"} and following.isalpha()))):
             continue
         token = m.group()
         if not m["unit"] and not m["tail"]:
-            # Retain unfamiliar adjacent Chinese units without consuming the
-            # start of a later quantity in the scanner.
-            token += re.match(r"[\u3400-\u9fff]{0,2}", following).group()
+            # Look past unit spacing without advancing the quantity scanner.
+            token += _UNLISTED_UNIT.match(text, m.end()).group(1)
         result.append(token)
     return result
 

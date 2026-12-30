@@ -45,7 +45,7 @@ def _create(client, enabled=True, source=ARTICLE, key=None):
                        data={"allow_light_edits": "true"} if enabled else {})
 
 
-def _planning(client, url):
+def _planning(client, url, edits=((FIRST, FIRST_NEW), (SECOND, SECOND_NEW), (THIRD, THIRD_NEW))):
     info = client.get(url + "/editorial-brief/context").raise_for_status().json()
     ctx = info["context"]
     article = ctx["planner_input"]["article"]
@@ -59,7 +59,7 @@ def _planning(client, url):
         "art_direction": {"tone": ["清晰"], "palette_roles": ["deep_navy", "warm_ivory"],
                           "style_family": "editorial_paper_cut", "avoid_recent_patterns": []},
         "sections": [], "image_intents": [], "facts_locked": True,
-        "light_edits": [suggestion(FIRST, FIRST_NEW), suggestion(SECOND, SECOND_NEW), suggestion(THIRD, THIRD_NEW)],
+        "light_edits": [suggestion(old, new) for old, new in edits],
     }
     return {"mode": "start", "expected_task_version": info["expected_task_version"], "editorial_brief": brief}
 
@@ -128,6 +128,33 @@ def test_first_plan_is_atomic_bound_and_skips_only_invalid_edits(desk):
     assert "light_edits" not in desk.get(url).json()["task"]
     task = desk.app.state.repository.get_task(url.split("/")[-1])
     assert task["markdown"] == ARTICLE and THIRD in task["normalized_markdown"]
+
+
+def test_unit_changes_never_reach_preview_or_copy_and_valid_edit_is_reversible(desk):
+    unsafe = [
+        ("步行 3 公里。", "步行 3 英里。"),
+        ("气温升高 3 摄氏度。", "气温升高 3 华氏度。"),
+        ("气温升高一度。", "气温升高。"),
+    ]
+    source = ARTICLE + "".join(f"\n{old}\n" for old, _ in unsafe)
+    url = _url(_create(desk, source=source))
+    payload = _planning(desk, url, [*unsafe, (THIRD, THIRD_NEW)])
+    result = _plan(desk, url, payload).raise_for_status().json()
+    assert result["accepted_decisions"]["light_edit_count"] == 1
+
+    def check_proof(expected, absent):
+        doc = _editor(desk, url)
+        preview = desk.get(doc["preview_url"]).raise_for_status().text
+        copied = _copy(desk, url, _preview(desk, url)).raise_for_status().json()["html"]
+        for html in (preview, copied):
+            assert expected in html and absent not in html
+            for old, new in unsafe:
+                assert old in html and new not in html
+        return doc
+
+    doc = check_proof(THIRD_NEW, THIRD)
+    _restore(desk, url, doc, doc["light_edits"][0]["id"]).raise_for_status()
+    check_proof(THIRD, THIRD_NEW)
 
 
 def test_restore_protects_manual_edits_and_requires_current_confirmation(desk):
