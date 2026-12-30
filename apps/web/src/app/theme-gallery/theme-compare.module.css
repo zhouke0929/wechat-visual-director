@@ -75,6 +75,10 @@
   .column[data-active="false"] { visibility: hidden; }
   .selector { padding-block: 8px; }
 }
+@media (max-width: 880px) and (prefers-reduced-motion: reduce) {
+  /* Even the global 0.01ms transition delays inherited visibility by a frame per nested layer. */
+  .column, .column * { transition: none !important; }
+}
 @media (max-width: 560px) {
   .dialog[open] { --dialog-gap: 0px; width: 100%; border-inline: 0; }
   .passages button { padding-inline: 4px; }

@@ -96,6 +96,31 @@ def test_compare_across_groups_and_return_from_detail_read_only(settings_page, w
     assert not [(r.method, r.url) for r in requests if r.method not in {"GET", "HEAD"}]
 
 
+def test_reduced_motion_switch_shows_only_the_selected_quote_on_first_frame(settings_page):
+    page, pw, _ = settings_page
+    page.set_viewport_size({"width": 375, "height": 812})
+    page.emulate_media(reduced_motion="reduce")
+    _open_gallery(page)
+    page.get_by_role("button", name="轻盈阅读加入对比").click()
+    page.get_by_role("button", name="靛蓝布标与轻盈阅读对比").click()
+    dialog = page.get_by_role("dialog", name="同稿对比")
+    pw.expect(dialog.locator(ARTICLE)).to_have_count(2)
+    dialog.get_by_role("button", name="引用", exact=True).click()
+    for label in ("靛蓝布标", "轻盈阅读"):
+        # Retrying visibility assertions would miss the old page flashing over the new one.
+        visible = dialog.get_by_role("button", name=label, exact=True).evaluate("""button => {
+            const quotes = button.closest('dialog').querySelectorAll('main > [data-editor-block-type="quote"]');
+            button.click();
+            return new Promise(resolve => requestAnimationFrame(() => resolve(
+                Array.from(quotes).filter(q => getComputedStyle(q).visibility === 'visible')
+                    .map(q => q.closest('[role="region"]').getAttribute('aria-label'))
+            )));
+        }""")
+        assert visible == [f"{label}样张"]
+        sample = dialog.get_by_role("region", name=f"{label}样张")
+        pw.expect(sample.locator('main > [data-editor-block-type="quote"]').first).to_be_in_viewport()
+
+
 def test_retry_failed_side_keeps_the_other_sample(settings_page):
     page, pw, _ = settings_page
     reads = []
