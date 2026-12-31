@@ -14,10 +14,11 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from .data_recovery import DataRecoveryError, _copy_dataset
+from .local_state import exclusive_lock, write_json
 from .upgrade_data import dataset_snapshot
+from .workbench_address import validate_address
 
 SCHEMA = "user_profile.v1"
 
@@ -26,40 +27,12 @@ def _asset_signature(assets: dict[str, str]) -> str:
     return hashlib.sha256(json.dumps(assets, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def _atomic_json(path: Path, value: dict[str, Any]) -> None:
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
 @contextmanager
 def profile_lock(home: Path):
-    home.mkdir(parents=True, exist_ok=True)
-    with (home / ".profile.lock").open("a+b") as handle:
-        if handle.tell() == 0:
-            handle.write(b"0")
-            handle.flush()
-        handle.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            raise DataRecoveryError("user_profile_busy", "另一安装操作正在使用共享数据，请稍后重试") from exc
-        try:
-            yield
-        finally:
-            handle.seek(0)
-            if os.name == "nt":
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    with exclusive_lock(home / ".profile.lock") as acquired:
+        if not acquired:
+            raise DataRecoveryError("user_profile_busy", "另一安装操作正在使用共享数据，请稍后重试")
+        yield
 
 
 def read_user_profile(home: Path) -> dict[str, Any] | None:
@@ -157,7 +130,7 @@ def prepare_user_profile(home: Path, install_root: Path) -> dict[str, Any]:
                        "active_install_root": None, "legacy_database_sha256": before["database_sha256"],
                        "legacy_assets_sha256": _asset_signature(before["assets"]),
                        "api_base": "http://127.0.0.1:8000/api/v1", "web_base": "http://127.0.0.1:8000"}
-            _atomic_json(home / "profile.json", profile)
+            write_json(home / "profile.json", profile)
             return {"profile": profile, "created": True, "copied_legacy": before["exists"],
                     "preserved_source": str(legacy), "task_count": staged["task_count"]}
         finally:
@@ -176,15 +149,11 @@ def register_user_install(home: Path, install_root: Path, *, api_base: str | Non
             raise DataRecoveryError("shared_data_binding_mismatch", "程序未绑定同一份历史数据，拒绝登记")
         if manifest.get("user_profile_id") and manifest["user_profile_id"] != profile["profile_id"]:
             raise DataRecoveryError("shared_data_binding_mismatch", "共享历史身份不一致，拒绝登记")
-        for address in (api_base, web_base):
-            if address:
-                url = urlsplit(address)
-                if url.scheme != "http" or url.hostname not in {"127.0.0.1", "localhost", "::1"} or url.username or url.password:
-                    raise DataRecoveryError("shared_runtime_not_local", "共享工作台只允许本地地址")
         profile["active_install_root"] = str(install_root)
-        if api_base:
-            profile["api_base"] = api_base
-        if web_base:
-            profile["web_base"] = web_base
-        _atomic_json(home / "profile.json", profile)
+        if api_base is not None or web_base is not None:
+            try:
+                profile["api_base"], profile["web_base"] = validate_address(api_base, web_base)
+            except ValueError as exc:
+                raise DataRecoveryError("shared_runtime_not_local", "共享工作台只允许同源本机地址") from exc
+        write_json(home / "profile.json", profile)
         return profile

@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 import pytest
+from installer_fixture import copy_install_checks
 
 ROOT = Path(__file__).resolve().parents[3]
 HELPER = ROOT / "scripts/sync-workbuddy-skill.py"
@@ -79,6 +80,7 @@ def package(tmp_path):
     source, install, home = [tmp_path / d for d in ("source", "program", "host home")]
     scripts = source / "scripts"
     scripts.mkdir(parents=True)
+    copy_install_checks(source)
     for name in ("install", "persistent-launcher", "uninstall", "visual-director"):
         for ext in (".ps1", ".sh", ".cmd"):
             path = ROOT / "scripts" / (name + ext)

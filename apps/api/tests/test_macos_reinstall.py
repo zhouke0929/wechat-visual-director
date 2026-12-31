@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+from installer_fixture import copy_install_checks
 
 
 SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
@@ -17,6 +18,7 @@ def mac_install(tmp_path):
     src, app, home = (tmp_path / p for p in ("source", "old installation", "host"))
     home.mkdir()
     (src / "scripts").mkdir(parents=True)
+    copy_install_checks(src)
     for file in ("install.sh", "visual-director.sh", "persistent-launcher.sh",
                  "uninstall.sh", "sync-workbuddy-skill.py"):
         shutil.copy2(SCRIPTS / file, src / "scripts")
@@ -46,21 +48,33 @@ python3() {
         return "${PIPESTATUS[0]}"
     fi
 }
-source scripts/install.sh --install-root "$(cygpath -au "$1")" --host-home "$(cygpath -au "$2")" --skip-dependencies
+source scripts/install.sh --install-root "$(cygpath -au "$1")" --host-home "$(cygpath -au "$2")" --skip-dependencies "${@:3}"
 ''', "test", str(app), str(home)]
     else:
         cmd += ["--install-root", str(app), "--host-home", str(home), "--skip-dependencies"]
 
-    def run():
-        return subprocess.run(cmd, cwd=src, env=env, capture_output=True, timeout=60)
+    def run(*args):
+        return subprocess.run([*cmd, *args], cwd=src, env=env, capture_output=True, timeout=60)
 
-    first = run()
+    first = run("--web-base", "http://127.0.0.1:19981")
     assert first.returncode == 0, (first.stdout, first.stderr)
     assert json.loads(first.stdout)["ok"]
+    manifest = json.loads((app / "install.json").read_text(encoding="utf-8"))
+    assert manifest["api_base"] == "http://127.0.0.1:19981/api/v1"
+    assert manifest["web_base"] == "http://127.0.0.1:19981"
     (app / "data/keep").write_bytes(b"article")
     (app / "config/.env.local").write_bytes(b"changed locally")
     index.write_text("new workbench")
     return src, app, run
+
+
+def test_bad_address_leaves_installed_software_intact(mac_install):
+    _, app, run = mac_install
+    before = (app / "install.json").read_bytes()
+    result = run("--api-base", "http://127.0.0.1:3/api/v1", "--web-base", "http://127.0.0.1:4")
+    assert result.returncode == 2
+    assert json.loads(result.stdout)["error"]["code"] == "invalid_workbench_address"
+    assert (app / "install.json").read_bytes() == before
 
 
 @pytest.mark.parametrize("defect", ["workbench", "runtime", "registration", "metadata", "none"])
@@ -86,6 +100,9 @@ def test_same_version_activation(mac_install, defect):
                              encoding="utf-8", newline="\n")
     result = run()
     if defect == "none":
+        manifest = json.loads((app / "install.json").read_text(encoding="utf-8"))
+        assert manifest["api_base"] == "http://127.0.0.1:19981/api/v1"
+        assert manifest["web_base"] == "http://127.0.0.1:19981"
         assert result.returncode == 0, (result.stdout, result.stderr)
         assert (app / "versions/1.2.0/apps/web/dist/index.html").read_text() == "new workbench"
         assert b"# candidate launcher" in (app / "visual-director").read_bytes()

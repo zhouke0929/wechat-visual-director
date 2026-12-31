@@ -2,8 +2,8 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$ArchivePath,
-    [string]$ApiBase = "http://127.0.0.1:8000/api/v1",
-    [string]$WebBase = "http://127.0.0.1:8000"
+    [string]$ApiBase = "",
+    [string]$WebBase = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,9 +19,30 @@ if (-not $TestRoot.StartsWith($TempParent + "\", [StringComparison]::OrdinalIgno
 $ExtractRoot = Join-Path $TestRoot "extracted"
 $InstallRoot = Join-Path $TestRoot "installed"
 $HostHome = Join-Path $TestRoot "host"
+if (-not $WebBase -and $ApiBase) { $WebBase = $ApiBase -replace '/api/v1$', '' }
+if (-not $WebBase) {
+    $Listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    try {
+        $Listener.Start()
+        $WebBase = "http://127.0.0.1:$($Listener.LocalEndpoint.Port)"
+    } finally {
+        $Listener.Stop()
+    }
+}
+if (-not $ApiBase) { $ApiBase = "$WebBase/api/v1" }
+if ($WebBase -notmatch '^http://127\.0\.0\.1:([1-9][0-9]{4})$' -or
+    [int]$Matches[1] -gt 65535 -or $ApiBase -ne "$WebBase/api/v1") {
+    throw "Use a dedicated high loopback port for this isolated package test."
+}
 New-Item -ItemType Directory -Force -Path $ExtractRoot, $HostHome | Out-Null
 
+$PreviousApi = $env:VISUAL_DIRECTOR_API_BASE
+$PreviousWeb = $env:VISUAL_DIRECTOR_WEB_BASE
+$PreviousHostHome = $env:VISUAL_DIRECTOR_HOST_HOME
 try {
+    $env:VISUAL_DIRECTOR_API_BASE = $null
+    $env:VISUAL_DIRECTOR_WEB_BASE = $null
+    $env:VISUAL_DIRECTOR_HOST_HOME = $HostHome
     Expand-Archive -LiteralPath $ArchivePath -DestinationPath $ExtractRoot -Force
     $PackageRoot = Join-Path $ExtractRoot "wechat-visual-director"
     $Manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $PackageRoot "release-manifest.json") | ConvertFrom-Json
@@ -35,6 +56,9 @@ try {
     $BootstrapResult = (@($Raw) -join [Environment]::NewLine) | ConvertFrom-Json
     if (-not $BootstrapResult.ok) { throw "Bootstrap failed: $($BootstrapResult | ConvertTo-Json -Compress -Depth 8)" }
     if (-not $BootstrapResult.installation.runtime_match) { throw "Installed runtime identity mismatch." }
+    if ($BootstrapResult.api_base -ne $ApiBase -or $BootstrapResult.web_base -ne $WebBase) {
+        throw "Bootstrap ignored the requested test endpoint."
+    }
     if (-not $BootstrapResult.data_continuity.checked -or -not $BootstrapResult.data_continuity.preserved) {
         throw "Package installation did not verify data continuity."
     }
@@ -64,10 +88,14 @@ try {
         }
     }
 
+    Copy-Item -LiteralPath (Join-Path $InstallRoot "runtime\runtime.json") -Destination (Join-Path $TestRoot "started.json")
     $Launcher = [string]$BootstrapResult.launcher
-    $DoctorRaw = & powershell -NoProfile -ExecutionPolicy Bypass -File $Launcher doctor --api-base $ApiBase --web-base $WebBase --json
+    $DoctorRaw = & powershell -NoProfile -ExecutionPolicy Bypass -File $Launcher doctor --json
     $Doctor = (@($DoctorRaw) -join [Environment]::NewLine) | ConvertFrom-Json
     if (-not $Doctor.ok -or -not $Doctor.core_ready -or -not $Doctor.workbench_ready) { throw "Doctor failed." }
+    if (-not $Doctor.installation.runtime_match -or $Doctor.api_base -ne $ApiBase -or $Doctor.web_base -ne $WebBase) {
+        throw "Bare doctor did not find the original installation."
+    }
     if ($Doctor.setup.onboarding_pending -ne $true -or @($Doctor.setup.first_run_guide.lines).Count -ne 4) {
         throw "A repeated health check lost the pending first-run guide."
     }
@@ -85,28 +113,32 @@ try {
     }
 
     $Sample = Join-Path $PackageRoot "samples\skill-alpha\canonical-article.md"
-    $TaskRaw = & powershell -NoProfile -ExecutionPolicy Bypass -File $Launcher task create --file $Sample --open --api-base $ApiBase --web-base $WebBase --json
+    $TaskRaw = & powershell -NoProfile -ExecutionPolicy Bypass -File $Launcher task create --file $Sample --json
     $Task = (@($TaskRaw) -join [Environment]::NewLine) | ConvertFrom-Json
     if (-not $Task.ok -or [string]::IsNullOrWhiteSpace([string]$Task.task_id)) { throw "Sample task creation failed." }
     if ($Task.opened -ne $false -or $null -ne $Task.review_url) { throw "Raw sample was offered as a reviewable draft." }
-    $ReadyRaw = & powershell -NoProfile -ExecutionPolicy Bypass -File $Launcher task list --api-base $ApiBase --web-base $WebBase --json
+    $ReadyRaw = & powershell -NoProfile -ExecutionPolicy Bypass -File $Launcher task list --json
     $Ready = (@($ReadyRaw) -join [Environment]::NewLine) | ConvertFrom-Json
     if (-not $Ready.ok -or $Ready.total -ne 0) { throw "Unplanned sample leaked into recent tasks." }
-    $ListRaw = & powershell -NoProfile -ExecutionPolicy Bypass -File $Launcher task list --include-unplanned --api-base $ApiBase --web-base $WebBase --json
+    $ListRaw = & powershell -NoProfile -ExecutionPolicy Bypass -File $Launcher task list --include-unplanned --json
     $TaskList = (@($ListRaw) -join [Environment]::NewLine) | ConvertFrom-Json
     if (-not $TaskList.ok -or $TaskList.total -ne 1 -or $TaskList.items[0].id -ne $Task.task_id -or
         $null -ne $TaskList.items[0].review_url) {
         throw "Packaged CLI could not find the existing sample task."
     }
 
-    # Reinstall an occupied dataset, not just an empty first installation.
-    $Raw = & powershell -NoProfile -ExecutionPolicy Bypass -File $Bootstrap -Isolated -InstallRoot $InstallRoot -HostHome $HostHome -ApiBase $ApiBase -WebBase $WebBase
+    & $BundledPython -B (Join-Path $PSScriptRoot "check-package-endpoint.py") $InstallRoot $HostHome $WebBase $Task.task_id
+    if ($LASTEXITCODE -ne 0) { throw "Packaged endpoint recovery failed." }
+
+    # Reinstall the occupied dataset without telling the installer its previous port.
+    $Raw = & powershell -NoProfile -ExecutionPolicy Bypass -File $Bootstrap -Isolated -InstallRoot $InstallRoot -HostHome $HostHome
     $Upgrade = (@($Raw) -join [Environment]::NewLine) | ConvertFrom-Json
-    if (-not $Upgrade.ok -or -not $Upgrade.data_continuity.preserved -or
+    if (-not $Upgrade.ok -or -not $Upgrade.installation.runtime_match -or
+        $Upgrade.api_base -ne $ApiBase -or $Upgrade.web_base -ne $WebBase -or -not $Upgrade.data_continuity.preserved -or
         $Upgrade.data_continuity.before_task_count -ne 1 -or $Upgrade.installation.running_task_count -ne 1) {
         throw "Reinstall did not preserve the sample task."
     }
-    $RestoredRaw = & powershell -NoProfile -ExecutionPolicy Bypass -File $Launcher task status $Task.task_id --api-base $ApiBase --web-base $WebBase --json
+    $RestoredRaw = & powershell -NoProfile -ExecutionPolicy Bypass -File $Launcher task status $Task.task_id --json
     $Restored = (@($RestoredRaw) -join [Environment]::NewLine) | ConvertFrom-Json
     if (-not $Restored.ok -or $Restored.task_id -ne $Task.task_id -or $null -ne $Restored.review_url) {
         throw "The original unplanned task is no longer recoverable after reinstall."
@@ -136,11 +168,15 @@ try {
         archive = $ArchivePath
     } | ConvertTo-Json -Depth 5 -Compress
 } finally {
-    if (Test-Path -LiteralPath $InstallRoot) {
+    try {
         $StableLauncher = Join-Path $InstallRoot "visual-director.ps1"
         if (Test-Path -LiteralPath $StableLauncher) {
             & powershell -NoProfile -ExecutionPolicy Bypass -File $StableLauncher stop --json 2>$null | Out-Null
         }
+    } finally {
+        $env:VISUAL_DIRECTOR_API_BASE = $PreviousApi
+        $env:VISUAL_DIRECTOR_WEB_BASE = $PreviousWeb
+        $env:VISUAL_DIRECTOR_HOST_HOME = $PreviousHostHome
     }
     if (Test-Path -LiteralPath $TestRoot) {
         Remove-Item -LiteralPath $TestRoot -Recurse -Force -ErrorAction SilentlyContinue

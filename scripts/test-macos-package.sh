@@ -36,6 +36,7 @@ mkdir -p "$EXTRACT_ROOT" "$HOST_HOME"
 # target passed to the installer. Real users naturally have both values equal.
 export HOME="$HOST_HOME" VISUAL_DIRECTOR_HOST_HOME="$HOST_HOME"
 unset VISUAL_DIRECTOR_WEB_DIST PYTHONHOME PYTHONPATH PYTHONOPTIMIZE
+unset VISUAL_DIRECTOR_WEB_BASE VISUAL_DIRECTOR_API_BASE
 export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
 
 cleanup() {
@@ -73,19 +74,19 @@ assert manifest["runtime_mode"] == "bundled_python" and manifest["requires_syste
 assert manifest["python_runtime"] == platform.python_version()
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
+    assert sock.getsockname()[1] >= 10000, "Expected an ephemeral high port."
     print(f"http://127.0.0.1:{sock.getsockname()[1]}")
 PY
 )"
-export VISUAL_DIRECTOR_WEB_BASE="$WEB_BASE" VISUAL_DIRECTOR_API_BASE="$WEB_BASE/api/v1"
+API_BASE="$WEB_BASE/api/v1"
 bootstrap() {
-  bash "$PACKAGE_ROOT/scripts/bootstrap.sh" --install-root "$INSTALL_ROOT" --host-home "$HOST_HOME" \
-    --api-base "$VISUAL_DIRECTOR_API_BASE" --web-base "$WEB_BASE"
+  bash "$PACKAGE_ROOT/scripts/bootstrap.sh" --install-root "$INSTALL_ROOT" --host-home "$HOST_HOME"
 }
 
 # Exercise the documented no-argument entry with the system Bash, not Homebrew.
 # Serve the candidate archive locally; only redirect the bootstrap target/port
 # after checking that the installer really passed no optional arguments.
-TEST_ARCHIVE="$ARCHIVE_PATH" TEST_ROOT="$ROOT" TEST_INSTALL="$INSTALL_ROOT" \
+TEST_ARCHIVE="$ARCHIVE_PATH" TEST_ROOT="$ROOT" TEST_INSTALL="$INSTALL_ROOT" TEST_WEB_BASE="$WEB_BASE" \
   /bin/bash -s > "$TEMP_ROOT/bootstrap.json" <<'BASH'
 set -euo pipefail
 curl() {
@@ -104,14 +105,15 @@ curl() {
 bash() {
   [[ "$#" == 1 && "$1" == */scripts/bootstrap.sh ]] || return 2
   /bin/bash "$1" --install-root "$TEST_INSTALL" --host-home "$HOME" \
-    --api-base "$VISUAL_DIRECTOR_API_BASE" --web-base "$VISUAL_DIRECTOR_WEB_BASE"
+    --api-base "$TEST_WEB_BASE/api/v1" --web-base "$TEST_WEB_BASE"
 }
 source "$TEST_ROOT/scripts/install-release.sh"
 BASH
-"$PACKAGE_PYTHON" - "$TEMP_ROOT/bootstrap.json" <<'PY'
+"$PACKAGE_PYTHON" - "$TEMP_ROOT/bootstrap.json" "$WEB_BASE" <<'PY'
 import json, sys
 payload = json.load(open(sys.argv[1], encoding="utf-8"))
 assert payload["install_source"] == "github_release", payload
+assert payload["web_base"] == sys.argv[2] and payload["api_base"] == sys.argv[2] + "/api/v1", payload
 assert payload["ok"] is True, payload
 assert payload["first_install"] is True, payload
 assert payload["runtime_mode"] == "bundled_python", payload
@@ -134,17 +136,19 @@ for SKILL_ROOT in "$HOST_HOME/.codex/skills/wechat-visual-director" "$HOST_HOME/
   }
 done
 
+cp "$INSTALL_ROOT/runtime/runtime.json" "$TEMP_ROOT/started.json"
 "$INSTALL_ROOT/visual-director" doctor --json > "$TEMP_ROOT/doctor.json"
-"$PACKAGE_PYTHON" - "$TEMP_ROOT/doctor.json" <<'PY'
+"$PACKAGE_PYTHON" - "$TEMP_ROOT/doctor.json" "$WEB_BASE" <<'PY'
 import json, sys
 payload = json.load(open(sys.argv[1], encoding="utf-8"))
 assert payload["ok"] is True, payload
+assert payload["web_base"] == sys.argv[2] and payload["api_base"] == sys.argv[2] + "/api/v1", payload
 assert payload["installation"]["runtime_match"] is True, payload
 assert payload["setup"]["onboarding_pending"] is True, payload
 assert len(payload["setup"]["first_run_guide"]["lines"]) == 4, payload
 PY
 
-"$PACKAGE_PYTHON" - "$VISUAL_DIRECTOR_API_BASE" <<'PY'
+"$PACKAGE_PYTHON" - "$API_BASE" <<'PY'
 import json, sys, urllib.request
 with urllib.request.urlopen(sys.argv[1] + "/theme-gallery", timeout=60) as response:
     gallery = json.load(response)
@@ -158,7 +162,7 @@ PY
 
 SAMPLE="$PACKAGE_ROOT/samples/skill-alpha/canonical-article.md"
 COVER="$PACKAGE_ROOT/assets/identity/mascot.png"
-"$INSTALL_ROOT/visual-director" task create --file "$SAMPLE" --open --json > "$TEMP_ROOT/task.json"
+"$INSTALL_ROOT/visual-director" task create --file "$SAMPLE" --json > "$TEMP_ROOT/task.json"
 "$INSTALL_ROOT/visual-director" task list --json > "$TEMP_ROOT/ready.json"
 "$INSTALL_ROOT/visual-director" task list --include-unplanned --json > "$TEMP_ROOT/task-list.json"
 "$PACKAGE_PYTHON" - "$TEMP_ROOT/task.json" "$TEMP_ROOT/task-list.json" "$TEMP_ROOT/ready.json" <<'PY'
@@ -171,9 +175,11 @@ assert listing["items"][0]["id"] == task["task_id"], listing
 assert listing["items"][0]["review_url"] is None, listing
 PY
 
-# Give the existing draft an actual asset and distinguish user config from defaults.
 TASK_ID="$("$PACKAGE_PYTHON" -c 'import json,sys;print(json.load(open(sys.argv[1]))["task_id"])' "$TEMP_ROOT/task.json")"
-TASK_URL="$VISUAL_DIRECTOR_API_BASE/article-tasks/$TASK_ID"
+"$PACKAGE_PYTHON" -B "$ROOT/scripts/check-package-endpoint.py" "$INSTALL_ROOT" "$HOST_HOME" "$WEB_BASE" "$TASK_ID"
+
+# Give the existing draft an actual asset and distinguish user config from defaults.
+TASK_URL="$API_BASE/article-tasks/$TASK_ID"
 TASK_VERSION="$(curl -q -fsS --max-time 15 "$TASK_URL" | "$PACKAGE_PYTHON" -c 'import sys,json;print(json.load(sys.stdin)["task"]["version"])')"
 curl -q -fsS --max-time 30 -F "expected_task_version=$TASK_VERSION" -F "image_file=@$COVER;type=image/png" \
   "$TASK_URL/preflight/findings/missing_cover/replace-asset" > "$TEMP_ROOT/with-cover.json"
@@ -208,11 +214,13 @@ PY
 }
 
 bootstrap > "$TEMP_ROOT/upgrade.json"
-"$PACKAGE_PYTHON" - "$TEMP_ROOT/upgrade.json" <<'PY'
+"$PACKAGE_PYTHON" - "$TEMP_ROOT/upgrade.json" "$WEB_BASE" <<'PY'
 import json, sys
 payload = json.load(open(sys.argv[1], encoding="utf-8"))
 assert payload["ok"] is True, payload
 assert payload["first_install"] is False, payload
+assert payload["web_base"] == sys.argv[2] and payload["api_base"] == sys.argv[2] + "/api/v1", payload
+assert payload["installation"]["runtime_match"] is True, payload
 assert payload["data_continuity"]["preserved"] is True, payload
 assert payload["data_continuity"]["before_task_count"] == 1, payload
 assert payload["installation"]["running_task_count"] == 1, payload

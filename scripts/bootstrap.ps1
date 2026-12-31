@@ -4,8 +4,8 @@ param(
     [string]$HostHome = "",
     [string]$UserDataHome = "",
     [switch]$Isolated,
-    [string]$ApiBase = "http://127.0.0.1:8000/api/v1",
-    [string]$WebBase = "http://127.0.0.1:8000",
+    [string]$ApiBase = "",
+    [string]$WebBase = "",
     [switch]$SkipDependencies
 )
 
@@ -56,10 +56,6 @@ try {
     . (Join-Path $SourceRoot 'skills\wechat-visual-director\scripts\windows-install-paths.ps1')
     $UserDataHome = Get-WvdUserDataHome $UserDataHome $HostHome -Isolated:$Isolated
     $SharedProfile = if ($UserDataHome) { Read-WvdUserProfile $UserDataHome } else { $null }
-    if ($SharedProfile) {
-        if (-not $PSBoundParameters.ContainsKey('ApiBase')) { $ApiBase = [string]$SharedProfile.api_base }
-        if (-not $PSBoundParameters.ContainsKey('WebBase')) { $WebBase = [string]$SharedProfile.web_base }
-    }
     $Location = Resolve-WvdInstallLocation $InstallRoot $UserDataHome
     $InstallRoot = $Location.actual_root
     Assert-WvdDataHomeSeparation $UserDataHome $InstallRoot
@@ -99,14 +95,21 @@ if (-not (Test-Path -LiteralPath $CheckPython -PathType Leaf)) {
 }
 $Snapshot = Join-Path $InstallRoot ("runtime\upgrade-data-" + [Guid]::NewGuid().ToString("N") + ".json")
 Write-ProgressMessage "Checking the current data source before installation."
-$CaptureArgs = @('capture','--install-root',$InstallRoot,'--snapshot',$Snapshot,'--api-base',$ApiBase,'--candidate',(Join-Path $SourceRoot 'apps\api\data'))
-if ($SharedProfile) { $CaptureArgs += @('--target-data-root', $SharedProfile.data_root) }
+$CaptureArgs = @('capture','--install-root',$InstallRoot,'--snapshot',$Snapshot,'--candidate',(Join-Path $SourceRoot 'apps\api\data'))
+if ($ApiBase) { $CaptureArgs += @('--api-base', $ApiBase) }
+if ($WebBase) { $CaptureArgs += @('--web-base', $WebBase) }
+if ($SharedProfile) {
+    $CaptureArgs += @('--target-data-root', $SharedProfile.data_root,
+                      '--profile-api-base', $SharedProfile.api_base, '--profile-web-base', $SharedProfile.web_base)
+}
 $CheckRaw = & $CheckPython $CheckScript @CaptureArgs
 $CheckExit = $LASTEXITCODE
 $CheckResult = Parse-JsonResult $CheckRaw "data_continuity"
 if ($CheckExit -ne 0 -or -not $CheckResult.ok) {
     Write-BootstrapFailure $CheckResult.error.code $CheckResult.error.message @{ data_check = $CheckResult; next_action = $CheckResult.next_action }
 }
+$ApiBase = $CheckResult.data_continuity.api_base
+$WebBase = $CheckResult.data_continuity.web_base
 
 $StopLauncher = $StableLauncher
 if ($SharedProfile -and $SharedProfile.active_install_root) { $StopLauncher = Join-Path $SharedProfile.active_install_root 'visual-director.ps1' }
@@ -138,6 +141,7 @@ if ($SkipDependencies) {
     $InstallArgs += "-SkipDependencies"
 }
 if ($UserDataHome) { $InstallArgs += @('-UserDataHome', $UserDataHome) }
+else { $InstallArgs += @('-ApiBase', $ApiBase, '-WebBase', $WebBase) }
 if ($Isolated) { $InstallArgs += '-Isolated' }
 $InstallRaw = & powershell @InstallArgs
 $InstallExitCode = $LASTEXITCODE

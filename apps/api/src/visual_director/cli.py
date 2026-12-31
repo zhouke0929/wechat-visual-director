@@ -6,17 +6,19 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
 import uuid
 import webbrowser
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Sequence
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urljoin
+from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
 
 from .version import TASK_WORKFLOW_CONTRACT_VERSION, application_version, runtime_identity
@@ -25,10 +27,10 @@ from .image_import import SOURCE_MIME_TYPES
 from .task_handoff import task_handoff
 from .onboarding import DEFAULT_PUBLIC_IP_ENDPOINTS, PublicIpProbe
 from .data_recovery import DATASET_DATABASE, DataRecoveryError, recover_dataset, scan_datasets
+from .local_state import exclusive_lock, write_json
+from .workbench_address import DEFAULT_API_BASE, DEFAULT_WEB_BASE, resolve_install_address, validate_address
 
 
-DEFAULT_API_BASE = "http://127.0.0.1:8000/api/v1"
-DEFAULT_WEB_BASE = "http://127.0.0.1:8000"
 CLI_SCHEMA_VERSION = "visual_director_cli.v0.2"
 WORKBENCH_ID = "wechat_visual_director_workbench"
 
@@ -158,7 +160,7 @@ def _raise_runtime_mismatch(
 ) -> None:
     raise CliError(
         "core_runtime_mismatch",
-        "Port 8000 is occupied by another Visual Director runtime. Stop the source/test service, then retry the installed launcher.",
+        "The selected address belongs to another Visual Director runtime. Check the installation before retrying.",
         exit_code=3,
         retryable=True,
         details={
@@ -249,16 +251,28 @@ def _cleanup_backups(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     return {"ok": False, **result, "error": error}, 5
 
 
-def _is_local_api(base: str) -> bool:
-    local = re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?/api/v1", base)
-    return bool(local and 1 <= int(local.group(1) or 80) <= 65535)
+def _connection_address(api: str | None = None, web: str | None = None) -> tuple[str, str]:
+    install = os.environ.get("VISUAL_DIRECTOR_INSTALL_ROOT")
+    if not install:
+        # A source checkout may run the development UI on a separate port.
+        return (api or os.environ.get("VISUAL_DIRECTOR_API_BASE", DEFAULT_API_BASE),
+                web or os.environ.get("VISUAL_DIRECTOR_WEB_BASE", DEFAULT_WEB_BASE))
+    if api is None and web is None:
+        # Shared Windows launchers have already resolved the active profile.
+        api = os.environ.get("VISUAL_DIRECTOR_API_BASE")
+        web = os.environ.get("VISUAL_DIRECTOR_WEB_BASE")
+    try:
+        return resolve_install_address(Path(install), api, web)
+    except (OSError, ValueError) as exc:
+        raise CliError("invalid_workbench_address", "本机工作台地址无效，请检查安装记录。", exit_code=2) from exc
 
 
 def _unfinished_service() -> tuple[str, dict[str, str]]:
     # No implicit startup, --api-base override or fallback to a different profile.
-    base = os.environ.get("VISUAL_DIRECTOR_API_BASE", DEFAULT_API_BASE).removesuffix("/")
-    if not _is_local_api(base):
-        raise CliError("local_settings_required", "未完成稿只能在本机工作台操作，请检查启动配置。", exit_code=2)
+    try:
+        base, _ = validate_address(_connection_address()[0], None)
+    except ValueError as exc:
+        raise CliError("local_settings_required", "未完成稿只能在本机工作台操作，请检查启动配置。", exit_code=2) from exc
     expected = _local_data_identity()
     try:
         health = _request_json("GET", f"{_api_origin(base)}/health", timeout=5, local_only=True)
@@ -310,8 +324,15 @@ def _data_unfinished(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
 
 
 def _data_recover(args: argparse.Namespace) -> dict[str, Any]:
+    with _runtime_lock():
+        return _recover_stopped(args)
+
+
+def _recover_stopped(args: argparse.Namespace) -> dict[str, Any]:
     installation = _installation_summary()
-    if _probe_json(urljoin(f"{_api_origin(args.api_base)}/", "health"), timeout=1) is not None:
+    if _managed_process_active(_read_runtime_state()) or _probe_json(
+        urljoin(f"{_api_origin(args.api_base)}/", "health"), timeout=1
+    ) is not None:
         raise CliError(
             "services_must_be_stopped",
             "恢复数据前必须停止视觉主编服务，避免正在运行的 SQLite 连接写入旧数据",
@@ -392,9 +413,30 @@ def _read_runtime_state() -> dict[str, Any]:
         return {}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return payload if isinstance(payload, dict) else {}
+        if not isinstance(payload, dict) or not isinstance(payload.get("processes", {}), dict):
+            raise ValueError
+        return payload
+    except (OSError, ValueError) as exc:
+        raise CliError("invalid_runtime_state", "无法核对运行记录，请检查本机工作台状态。", exit_code=3) from exc
+
+
+@contextmanager
+def _runtime_lock():
+    with exclusive_lock(_runtime_home() / ".services.lock") as acquired:
+        if not acquired:
+            raise CliError("runtime_busy", "工作台正在启动、停止或恢复，请稍后重试。", exit_code=3, retryable=True)
+        yield
+
+
+def _managed_process_active(state: dict[str, Any]) -> bool:
+    for service, raw_pid in state.get("processes", {}).items():
+        try:
+            command = _process_command_line(int(raw_pid))
+        except (ValueError, TypeError, OSError, subprocess.SubprocessError) as exc:
+            raise CliError("runtime_unknown", "无法核对旧工作台进程，请稍后重试。", exit_code=3) from exc
+        if command and _command_matches_service(service, command):
+            return True
+    return False
 
 
 def _api_origin(api_base: str) -> str:
@@ -464,8 +506,8 @@ def _request_json(
 
 def _probe_json(url: str, timeout: float = 1.5) -> dict[str, Any] | None:
     try:
-        return _request_json("GET", url, timeout=timeout)
-    except CliError:
+        return _request_json("GET", url, timeout=timeout, local_only=bool(os.environ.get("VISUAL_DIRECTOR_INSTALL_ROOT")))
+    except (CliError, HTTPException, OSError):
         return None
 
 
@@ -501,7 +543,12 @@ def _require_workflow_contract(health: dict[str, Any] | None, api_base: str) -> 
 
 
 def _check_task_service(api_base: str) -> None:
-    _require_workflow_contract(_probe_json(f"{_api_origin(api_base)}/health", timeout=5), api_base)
+    health = _probe_json(f"{_api_origin(api_base)}/health", timeout=5)
+    _require_workflow_contract(health, api_base)
+    if os.environ.get("VISUAL_DIRECTOR_INSTALL_ROOT"):
+        matches, expected, running = _runtime_identity_match(health)
+        if not matches:
+            _raise_runtime_mismatch(api_base=api_base, expected=expected, running=running)
 
 
 def _multipart_markdown(
@@ -727,14 +774,23 @@ def _wait_until(check: Any, *, timeout: float, label: str) -> None:
 
 
 def _ensure_services(api_base: str, web_base: str, *, timeout: float = 45) -> dict[str, Any]:
+    with _runtime_lock():
+        return _start_or_reuse(api_base, web_base, timeout=timeout)
+
+
+def _start_or_reuse(api_base: str, web_base: str, *, timeout: float) -> dict[str, Any]:
+    previous = _read_runtime_state()
+    installation = _installation_summary()
+    changed = (previous.get("api_base"), previous.get("web_base")) != (api_base, web_base)
+    if installation["persistent"] and changed and _managed_process_active(previous):
+        raise CliError(
+            "runtime_address_conflict", "这套工作台已在其他地址运行，请先停止旧服务再更换端口。",
+            exit_code=3, details={"action": "visual-director stop", "requested": web_base},
+        )
     api_health_url = urljoin(f"{_api_origin(api_base)}/", "health")
     api_health = _probe_json(api_health_url)
-    web_reachable = _probe_http(web_base)
-    web_ready = _probe_web(web_base)
     started: dict[str, int] = {}
-    started_commands: dict[str, list[str]] = {}
     root = _project_root()
-    installation = _installation_summary()
 
     running_version = str((api_health or {}).get("application_version") or "")
     running_settings_schema = str(
@@ -781,13 +837,22 @@ def _ensure_services(api_base: str, web_base: str, *, timeout: float = 45) -> di
                 exit_code=2,
                 details={"expected": str(api_dir)},
             )
-        api_port = _port_from_url(_api_origin(api_base), 8000)
+        api_port = _port_from_url(_api_origin(api_base), 80)
+        host = "::1" if urlsplit(api_base).hostname == "::1" else "127.0.0.1"
+        if installation["persistent"]:
+            if not changed and _managed_process_active(previous):
+                raise CliError("runtime_busy", "工作台正在运行但尚未就绪，请稍后重试。", exit_code=3, retryable=True)
+            try:
+                with socket.create_connection((host, api_port), timeout=1):
+                    raise CliError("runtime_port_in_use", "本机端口已被占用，请核对运行中的服务。", exit_code=3)
+            except OSError:
+                pass
         api_command = [
             _service_python_executable(),
             "-m",
             "visual_director.service_host",
             "--host",
-            "127.0.0.1",
+            host,
             "--port",
             str(api_port),
             "--log-file",
@@ -798,9 +863,21 @@ def _ensure_services(api_base: str, web_base: str, *, timeout: float = 45) -> di
             cwd=api_dir,
             log_name=None,
         )
-        started_commands["api"] = api_command
+        # Even a slow or failed startup must remain stoppable.
+        state = {
+            "schema_version": "runtime_state.v0.2",
+            "started_at": datetime.now(UTC).isoformat(),
+            "processes": started,
+            "commands": {"api": api_command},
+            "api_base": api_base,
+            "web_base": web_base,
+        }
+        write_json(_runtime_state_path(), state)
         _wait_until(lambda: _probe_json(api_health_url) is not None, timeout=timeout, label="API")
-        started["api"] = _listening_process_id(api_port) or started["api"]
+        listener = _listening_process_id(api_port)
+        if listener and listener != started["api"] and _matches_api_instance(_process_command_line(listener) or "", state):
+            started["api"] = listener
+            write_json(_runtime_state_path(), state)
         api_health = _probe_json(api_health_url)
 
     runtime_match, expected_runtime, running_runtime = _runtime_identity_match(
@@ -814,7 +891,6 @@ def _ensure_services(api_base: str, web_base: str, *, timeout: float = 45) -> di
         )
 
     # Alpha.16 serves the static workbench from the same FastAPI process.
-    web_reachable = _probe_http(web_base)
     web_ready = _probe_web(web_base)
 
     running_version = str((api_health or {}).get("application_version") or "")
@@ -853,24 +929,6 @@ def _ensure_services(api_base: str, web_base: str, *, timeout: float = 45) -> di
             },
         )
 
-    if started:
-        previous = _read_runtime_state()
-        previous_processes = previous.get("processes", {}) if isinstance(previous.get("processes"), dict) else {}
-        previous_commands = previous.get("commands", {}) if isinstance(previous.get("commands"), dict) else {}
-        if previous.get("api_base") != api_base or previous.get("web_base") != web_base:
-            previous_processes = {}
-            previous_commands = {}
-        state = {
-            "schema_version": "runtime_state.v0.2",
-            "started_at": datetime.now(UTC).isoformat(),
-            "processes": previous_processes | started,
-            "commands": previous_commands | started_commands,
-            "api_base": api_base,
-            "web_base": web_base,
-        }
-        _runtime_state_path().write_text(
-            json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
     return {"api_health": api_health or {}, "web_ready": web_ready, "started": started}
 
 
@@ -886,6 +944,7 @@ def _process_command_line(pid: int) -> str | None:
         return None
     if os.name == "nt":
         script = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
             f"$p = Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}' -ErrorAction SilentlyContinue; "
             "if ($null -ne $p) { [Console]::Out.Write($p.CommandLine) }"
         )
@@ -907,7 +966,7 @@ def _process_command_line(pid: int) -> str | None:
         except OSError:
             return None
     result = subprocess.run(
-        ["ps", "-p", str(pid), "-o", "command="],
+        ["ps", "-ww", "-p", str(pid), "-o", "command="],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -928,6 +987,22 @@ def _command_matches_service(service: str, command_line: str) -> bool:
         is_start_command = " dev" in normalized or " start" in normalized
         return is_start_command and ("pnpm" in normalized or "next" in normalized)
     return False
+
+
+def _matches_api_instance(command_line: str, state: dict[str, Any]) -> bool:
+    # A recycled PID can point at another installation of the very same module.
+    try:
+        api, _ = validate_address(state["api_base"], state.get("web_base"))
+    except (KeyError, ValueError):
+        return False
+    command = command_line.replace('"', "")
+    port = _port_from_url(api, 80)
+    if not re.search(rf"(?:^|\s)--port(?:=|\s+){port}(?:\s|$)", command):
+        return False
+    if "visual_director.service_host" not in command:
+        return _command_matches_service("api", command)
+    log_path = re.search(r"\s--log-file\s+(.+)$", command)
+    return bool(log_path and Path(log_path[1]) == _runtime_home() / "logs" / "api.log")
 
 
 def _terminate_process_tree(pid: int) -> tuple[bool, str]:
@@ -951,6 +1026,11 @@ def _terminate_process_tree(pid: int) -> tuple[bool, str]:
 
 
 def _stop_services() -> tuple[dict[str, Any], int]:
+    with _runtime_lock():
+        return _stop_recorded_services()
+
+
+def _stop_recorded_services() -> tuple[dict[str, Any], int]:
     state = _read_runtime_state()
     processes = state.get("processes", {}) if isinstance(state.get("processes"), dict) else {}
     if not processes:
@@ -977,11 +1057,12 @@ def _stop_services() -> tuple[dict[str, Any], int]:
             absent[service] = pid
             remaining.pop(service, None)
             continue
-        if not _command_matches_service(service, command_line):
+        if not _command_matches_service(service, command_line) or (
+            service == "api" and not _matches_api_instance(command_line, state)
+        ):
             refused[service] = {
                 "pid": pid,
                 "reason": "process_identity_mismatch",
-                "command_line": command_line,
             }
             continue
         success, message = _terminate_process_tree(pid)
@@ -993,7 +1074,7 @@ def _stop_services() -> tuple[dict[str, Any], int]:
 
     state["processes"] = remaining
     if remaining:
-        _runtime_state_path().write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json(_runtime_state_path(), state)
     elif _runtime_state_path().exists():
         _runtime_state_path().unlink()
     payload = {
@@ -1650,9 +1731,10 @@ def _task_status(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _theme_pack_service(args: argparse.Namespace) -> str:
-    base = args.api_base.rstrip("/")
-    if not _is_local_api(base):
-        raise CliError("local_operator_required", "主题扩展包只能在本机工作台操作。", exit_code=2)
+    try:
+        base, _ = validate_address(args.api_base, None)
+    except ValueError as exc:
+        raise CliError("local_operator_required", "主题扩展包只能在本机工作台操作。", exit_code=2) from exc
     if not args.no_start:
         _ensure_services(args.api_base, args.web_base, timeout=args.start_timeout)
     return f"{base}/theme-packs"
@@ -1779,12 +1861,20 @@ def _emit(payload: dict[str, Any], *, json_output: bool) -> None:
 
 
 def _add_connection_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--api-base", default=os.environ.get("VISUAL_DIRECTOR_API_BASE", DEFAULT_API_BASE))
-    parser.add_argument("--web-base", default=os.environ.get("VISUAL_DIRECTOR_WEB_BASE", DEFAULT_WEB_BASE))
+    parser.add_argument("--api-base")
+    parser.add_argument("--web-base")
+
+
+class _DirectorParser(argparse.ArgumentParser):
+    def parse_args(self, args=None, namespace=None):
+        result = super().parse_args(args, namespace)
+        if hasattr(result, "api_base"):
+            result.api_base, result.web_base = _connection_address(result.api_base, result.web_base)
+        return result
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="visual-director", description="公众号视觉主编本地 CLI")
+    parser = _DirectorParser(prog="visual-director", description="公众号视觉主编本地 CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     doctor = subparsers.add_parser("doctor", help="检查本地运行状态")
@@ -1983,8 +2073,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def run(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = argparse.Namespace()
     try:
+        parser.parse_args(argv, namespace=args)
         if args.command == "task" and args.task_command not in {"create", "plan"}:
             _check_task_service(args.api_base)
         if args.command == "doctor":

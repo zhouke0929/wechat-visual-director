@@ -6,7 +6,9 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 
 import pytest
 
@@ -15,6 +17,7 @@ from visual_director.backup_catalog import list_backups
 from visual_director.version import runtime_identity
 from visual_director.upgrade_data import backup_upgrade_data, capture_upgrade_data, dataset_snapshot, verify_upgrade_data
 from test_data_recovery import make_dataset
+from installer_fixture import copy_install_checks
 
 
 REPO = Path(__file__).resolve().parents[3]
@@ -294,6 +297,56 @@ def test_helper_uses_only_stdlib_and_emits_structured_failure(tmp_path: Path) ->
     assert not (tmp_path / "snapshot.json").exists()
 
 
+@pytest.mark.parametrize("record", ["install", "legacy-runtime", "shared-profile"])
+def test_upgrade_checks_registered_workbench_before_changing_port(tmp_path, record):
+    install = tmp_path / "installed"
+    install.mkdir()
+    target = (tmp_path / "shared" if record == "shared-profile" else install) / "data"
+    hits = []
+
+    class Health(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"application": "wechat_visual_director_workbench",
+                                        "runtime_identity": {"data_root": str(target)}}).encode())
+
+    with HTTPServer(("127.0.0.1", 0), Health) as server:
+        origin = f"http://127.0.0.1:{server.server_port}"
+        address = {"api_base": origin + "/api/v1", "web_base": origin}
+        snapshot = tmp_path / "snapshot.json"
+        args = [sys.executable, "-S", str(REPO / "scripts/check-upgrade-data.py"),
+                "capture", "--install-root", str(install), "--snapshot", str(snapshot)]
+        manifest = {"data_root": str(target)}
+        if record == "install":
+            manifest.update(address)
+        elif record == "legacy-runtime":
+            (install / "runtime").mkdir()
+            (install / "runtime/runtime.json").write_text(json.dumps(address), encoding="utf-8")
+        else:
+            manifest.update(api_base="http://127.0.0.1:2/api/v1", web_base="http://127.0.0.1:2")
+            args += ["--target-data-root", str(target), "--profile-api-base", address["api_base"],
+                     "--profile-web-base", address["web_base"]]
+        (install / "install.json").write_text(json.dumps(manifest), encoding="utf-8-sig")
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            switched = subprocess.run([*args, "--web-base", "http://127.0.0.1:1"], cwd=tmp_path,
+                                      capture_output=True, timeout=10)
+            assert switched.returncode == 2
+            assert json.loads(switched.stdout)["error"]["code"] == "upgrade_address_in_use"
+            assert not snapshot.exists()
+            same = subprocess.run(args, cwd=tmp_path, capture_output=True, timeout=10)
+            assert same.returncode == 0, same.stdout
+            captured = json.loads(same.stdout)["data_continuity"]
+            assert {key: captured[key] for key in address} == address
+            assert hits == ["/health", "/health"]
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 @pytest.mark.parametrize("explicit_candidate", [False, True])
 def test_helper_in_developer_working_directory_can_start_independently(tmp_path, explicit_candidate):
     source = tmp_path / "developer/apps/api/data"
@@ -319,15 +372,11 @@ def _bootstrap_fixture(tmp_path):
     source = tmp_path / "package"
     scripts = source / "scripts"
     scripts.mkdir(parents=True)
-    for name in ("bootstrap.ps1", "check-upgrade-data.py"):
-        shutil.copy2(REPO / "scripts" / name, scripts / name)
+    shutil.copy2(REPO / "scripts/bootstrap.ps1", scripts)
+    copy_install_checks(source)
     helper = source / "skills/wechat-visual-director/scripts/windows-install-paths.ps1"
     helper.parent.mkdir(parents=True)
     shutil.copy2(REPO / "skills/wechat-visual-director/scripts/windows-install-paths.ps1", helper)
-    package = source / "apps/api/src/visual_director"
-    package.mkdir(parents=True)
-    for name in ("__init__.py", "data_recovery.py", "upgrade_data.py"):
-        shutil.copy2(REPO / "apps/api/src/visual_director" / name, package / name)
     return source, scripts
 
 

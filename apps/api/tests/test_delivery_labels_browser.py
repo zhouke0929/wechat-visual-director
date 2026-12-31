@@ -114,7 +114,13 @@ def test_retry_only_the_missing_delivery_dependency(publication_page, endpoint, 
     page, pw, task_url = publication_page
     target = f"{task_url}/{endpoint}"
     page.route(target, lambda route: route.fulfill(status=503, json={}), times=1)
-    page.reload(wait_until="networkidle")
+    # Wait for both delivery reads, not for unrelated background requests to settle.
+    other = "content-editor" if endpoint == "publication-readiness" else "publication-readiness"
+    with page.expect_response(f"{task_url}/{other}") as healthy:
+        page.reload(wait_until="domcontentloaded")
+    assert healthy.value.ok
+    retry = page.get_by_role("button", name="重新加载" + label, exact=True)
+    pw.expect(retry).to_be_enabled()
     save = page.get_by_role("button", name="保存最终版本", exact=True)
     pw.expect(save).to_be_disabled()
     if endpoint == "publication-readiness":
@@ -123,7 +129,7 @@ def test_retry_only_the_missing_delivery_dependency(publication_page, endpoint, 
         pw.expect(page.get_by_role("button", name="复制图文", exact=True)).to_be_disabled()
     requests = []
     page.on("request", lambda request: requests.append(request))
-    page.get_by_role("button", name="重新加载" + label, exact=True).click()
+    retry.click()
     pw.expect(save).to_be_enabled()
     assert [(r.method, r.url) for r in requests if r.url.startswith(task_url)] == [("GET", target)]
 

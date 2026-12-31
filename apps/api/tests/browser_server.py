@@ -1,6 +1,8 @@
 """Loopback-only Uvicorn fixture for isolated Workbench browser tests."""
 
+import asyncio
 import secrets
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -31,9 +33,20 @@ def browser_server(app):
     with _browser_listener() as listener:
         host, port = listener.getsockname()
         server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
+
+        def serve():
+            if sys.platform == "win32":
+                # A reset during Proactor transport shutdown can skip the
+                # server detach and hang wait_closed() on Python 3.12. Use a
+                # socket-only loop here; Playwright still needs subprocess support.
+                with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+                    runner.run(server.serve(sockets=[listener]))
+            else:
+                server.run(sockets=[listener])
+
         # Hand off the bound socket itself. Probing a port and rebinding races
         # both parallel tests and other applications on the same machine.
-        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        thread = threading.Thread(target=serve, daemon=True)
         thread.start()
         try:
             deadline = time.monotonic() + 15

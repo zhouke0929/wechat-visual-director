@@ -4,6 +4,7 @@ set -euo pipefail
 SOURCE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALL_ROOT="${HOME}/Library/Application Support/wechat-visual-director"
 HOST_HOME="$HOME"
+ADDRESS_ARGS=(address)
 SKIP_DEPENDENCIES=0
 MIGRATE_LEGACY_DATA=0
 
@@ -11,6 +12,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --install-root) INSTALL_ROOT="$2"; shift 2 ;;
     --host-home) HOST_HOME="$2"; shift 2 ;;
+    --api-base|--web-base) ADDRESS_ARGS+=("$1" "$2"); shift 2 ;;
     --skip-dependencies) SKIP_DEPENDENCIES=1; shift ;;
     --migrate-legacy-data) MIGRATE_LEGACY_DATA=1; shift ;;
     *) printf 'Unknown option: %s\n' "$1" >&2; exit 2 ;;
@@ -77,6 +79,11 @@ except (KeyError, OSError, TypeError, ValueError):
 PY
 )" || { printf '%s\n' "$PREVIOUS_VERSION"; exit 2; }
 fi
+
+ADDRESS="$("$UTILITY_PYTHON" "$SOURCE_ROOT/scripts/check-upgrade-data.py" "${ADDRESS_ARGS[@]}" --install-root "$INSTALL_ROOT")" || {
+  printf '%s\n' "$ADDRESS"
+  exit 2
+}
 
 # Keep both sides of a reinstall on the same volume. Never unpack over a live
 # interpreter, and never follow an alias to a different installation.
@@ -251,13 +258,13 @@ HOST_REGISTRATION="$("$ACTIVE_PYTHON" "$VERSION_ROOT/scripts/sync-workbuddy-skil
 export HOST_REGISTRATION
 
 INSTALLED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-"$ACTIVE_PYTHON" - "$MANIFEST" "$HISTORY" "$VERSION" "$PREVIOUS_VERSION" "$INSTALL_ROOT" "$VERSION_ROOT" "$DATA_ROOT" "$CONFIG_FILE" "$RUNTIME_ROOT" "$INSTALLED_AT" "$HOST_HOME" "$RUNTIME_MODE" <<'PY'
+"$ACTIVE_PYTHON" - "$MANIFEST" "$HISTORY" "$VERSION" "$PREVIOUS_VERSION" "$INSTALL_ROOT" "$VERSION_ROOT" "$DATA_ROOT" "$CONFIG_FILE" "$RUNTIME_ROOT" "$INSTALLED_AT" "$HOST_HOME" "$RUNTIME_MODE" "$ADDRESS" <<'PY'
 import json, os, sys, tempfile
 from pathlib import Path
 (
     manifest_path, history_path, version, previous_version, install_root,
     version_root, data_root, config_file, runtime_root, installed_at,
-    host_home, runtime_mode,
+    host_home, runtime_mode, address,
 ) = sys.argv[1:]
 manifest = {
     "schema_version": "persistent_install.v0.2",
@@ -271,6 +278,7 @@ manifest = {
     "launcher": f"{install_root}/visual-director",
     "uninstaller": f"{install_root}/uninstall.sh",
     "runtime_mode": runtime_mode,
+    **json.loads(address),
     "host_registration": json.loads(os.environ["HOST_REGISTRATION"]),
     "installed_at": installed_at,
 }

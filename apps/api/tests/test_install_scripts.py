@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from installer_fixture import copy_install_checks
 from test_data_recovery import make_dataset
 from visual_director.upgrade_data import dataset_snapshot
 
@@ -88,6 +89,7 @@ def test_same_version_reinstall_rejects_bad_package_without_removing_previous(tm
     source = tmp_path / "source"
     scripts = source / "scripts"
     scripts.mkdir(parents=True)
+    copy_install_checks(source)
     for name in ("install.ps1", "persistent-launcher.ps1", "persistent-launcher.cmd", "uninstall.ps1", "sync-workbuddy-skill.py"):
         shutil.copy2(REPOSITORY_ROOT / "scripts" / name, scripts / name)
     (source / "VERSION").write_text("0.1.0-reinstall-test", encoding="utf-8")
@@ -126,6 +128,7 @@ def test_independent_source_install_requires_explicit_data_and_config_import(tmp
     source = tmp_path / "source"
     scripts = source / "scripts"
     scripts.mkdir(parents=True)
+    copy_install_checks(source)
     for name in ("install.ps1", "persistent-launcher.ps1", "persistent-launcher.cmd", "uninstall.ps1", "sync-workbuddy-skill.py"):
         shutil.copy2(REPOSITORY_ROOT / "scripts" / name, scripts / name)
     (source / "VERSION").write_text("0.1.0-isolation-test", encoding="utf-8")
@@ -169,6 +172,7 @@ def test_fresh_install_does_not_import_source_data_and_reinstall_is_clean(
     source = tmp_path / "source"
     scripts = source / "scripts"
     scripts.mkdir(parents=True)
+    copy_install_checks(source)
     for name in ("install.ps1", "persistent-launcher.ps1", "persistent-launcher.cmd", "uninstall.ps1", "sync-workbuddy-skill.py"):
         shutil.copy2(REPOSITORY_ROOT / "scripts" / name, scripts / name)
     (source / "VERSION").write_text("0.1.0-test")
@@ -185,6 +189,7 @@ def test_fresh_install_does_not_import_source_data_and_reinstall_is_clean(
     (stale_codex_skill / "apps" / "old-source.py").write_text("stale", encoding="utf-8")
 
     first_completed, first = _run_installer(
+        "-ApiBase", "http://127.0.0.1:19981/api/v1",
         "-InstallRoot",
         str(install_root),
         "-HostHome",
@@ -195,6 +200,8 @@ def test_fresh_install_does_not_import_source_data_and_reinstall_is_clean(
     assert first["ok"] is True
     manifest = json.loads((install_root / "install.json").read_text(encoding="utf-8-sig"))
     assert manifest["physical_install_root"] == str(install_root.resolve())
+    assert manifest["api_base"] == "http://127.0.0.1:19981/api/v1"
+    assert manifest["web_base"] == "http://127.0.0.1:19981"
     assert first["install_location"]["actual_root"] == str(install_root.resolve())
     assert first["legacy_data_migration_requested"] is False
     assert first["migrated"]["database"] is False
@@ -217,8 +224,18 @@ def test_fresh_install_does_not_import_source_data_and_reinstall_is_clean(
     )
     assert second_completed.returncode == 0, second_completed.stderr
     assert second["ok"] is True
+    reinstalled = json.loads((install_root / "install.json").read_text(encoding="utf-8-sig"))
+    assert reinstalled["api_base"] == manifest["api_base"]
+    assert reinstalled["web_base"] == manifest["web_base"]
     assert not stale_marker.exists()
     assert not (version_root / ".runtime").exists()
+    invalid, error = _run_installer(
+        "-InstallRoot", str(install_root), "-HostHome", str(host_home), "-SkipDependencies",
+        "-ApiBase", manifest["api_base"], "-WebBase", "http://127.0.0.1:3",
+    )
+    assert invalid.returncode == 2
+    assert error["error"]["code"] == "invalid_workbench_address"
+    assert json.loads((install_root / "install.json").read_text(encoding="utf-8-sig")) == reinstalled
 
     expected_files = {
         path.relative_to(SKILL_SOURCE)

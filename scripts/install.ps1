@@ -4,6 +4,8 @@ param(
     [string]$HostHome = "",
     [string]$UserDataHome = "",
     [switch]$Isolated,
+    [string]$ApiBase = "",
+    [string]$WebBase = "",
     [switch]$SkipDependencies,
     [switch]$MigrateLegacyData
 )
@@ -302,6 +304,24 @@ if (-not (Test-Path -LiteralPath (Join-Path $SourceRoot 'apps\web\dist\index.htm
     Write-Failure 'prebuilt_workbench_missing' 'The release package does not contain the prebuilt workbench.'
 }
 $HasBundledRuntime = Test-Path -LiteralPath (Join-Path $SourceRoot 'runtime\python\python.exe') -PathType Leaf
+if (-not $UserDataHome) {
+    $AddressArgs = @('address', '--install-root', $InstallRoot)
+    if ($ApiBase) { $AddressArgs += @('--api-base', $ApiBase) }
+    if ($WebBase) { $AddressArgs += @('--web-base', $WebBase) }
+    try {
+        $CheckPython = if ($HasBundledRuntime) { Join-Path $SourceRoot 'runtime\python\python.exe' } else { (Get-Command python -ErrorAction Stop).Source }
+        $AddressRaw = & $CheckPython (Join-Path $SourceRoot 'scripts\check-upgrade-data.py') @AddressArgs
+        $AddressExit = $LASTEXITCODE
+        $Address = $AddressRaw | ConvertFrom-Json
+    } catch {
+        if ($HasBundledRuntime) { Write-Failure 'bundled_runtime_invalid' 'The packaged workbench address check could not start.' }
+        Write-Failure 'upgrade_check_runtime_missing' 'The Python workbench address check could not start.'
+    }
+    if ($AddressExit -ne 0 -or -not $Address.api_base -or -not $Address.web_base) {
+        if ($Address.error.code) { Write-Failure $Address.error.code $Address.error.message $Address.error.details }
+        Write-Failure 'invalid_workbench_address' 'The packaged workbench address check failed.'
+    }
+}
 $UseStage = $HasBundledRuntime -or $SkipDependencies
 $CopyRoot = if ($UseStage) { Join-Path $VersionsRoot ('.staging-' + [guid]::NewGuid().ToString('N')) } else { $VersionRoot }
 Assert-ChildPath $VersionsRoot $CopyRoot
@@ -500,6 +520,10 @@ $Manifest = [ordered]@{
     uninstaller = $StableUninstaller
     host_registration = $HostRegistration
     installed_at = $InstalledAt
+}
+if (-not $UserDataHome) {
+    $Manifest.api_base = $Address.api_base
+    $Manifest.web_base = $Address.web_base
 }
 $InstallHistory = [ordered]@{
     schema_version = "install_history.v0.1"

@@ -4,8 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALL_ROOT="${HOME}/Library/Application Support/wechat-visual-director"
 HOST_HOME="$HOME"
-API_BASE="http://127.0.0.1:8000/api/v1"
-WEB_BASE="http://127.0.0.1:8000"
+API_BASE=""
+WEB_BASE=""
 SKIP_DEPENDENCIES=0
 
 while [[ $# -gt 0 ]]; do
@@ -41,10 +41,15 @@ if [[ ! -x "$CHECK_PYTHON" ]]; then CHECK_PYTHON="$(command -v python3 || true)"
 [[ -n "$CHECK_PYTHON" ]] || bootstrap_failure "upgrade_check_runtime_missing" "The package Python required for data continuity checks is missing."
 SNAPSHOT="$INSTALL_ROOT/runtime/upgrade-data-$(basename "$TEMP_ROOT").json"
 progress "Checking the current data source before installation."
-if ! "$CHECK_PYTHON" "$ROOT/scripts/check-upgrade-data.py" capture --install-root "$INSTALL_ROOT" --snapshot "$SNAPSHOT" --api-base "$API_BASE" --candidate "$ROOT/apps/api/data" > "$TEMP_ROOT/data-check.json"; then
+CAPTURE_ARGS=(capture --install-root "$INSTALL_ROOT" --snapshot "$SNAPSHOT" --candidate "$ROOT/apps/api/data")
+if [[ -n "$API_BASE" ]]; then CAPTURE_ARGS+=(--api-base "$API_BASE"); fi
+if [[ -n "$WEB_BASE" ]]; then CAPTURE_ARGS+=(--web-base "$WEB_BASE"); fi
+if ! "$CHECK_PYTHON" "$ROOT/scripts/check-upgrade-data.py" "${CAPTURE_ARGS[@]}" > "$TEMP_ROOT/data-check.json"; then
   cat "$TEMP_ROOT/data-check.json"
   exit 2
 fi
+ADDRESS="$("$CHECK_PYTHON" -c 'import json, sys; d = json.load(sys.stdin)["data_continuity"]; print(d["api_base"], d["web_base"])' < "$TEMP_ROOT/data-check.json")"
+read -r API_BASE WEB_BASE <<< "$ADDRESS"
 
 if [[ -x "$INSTALL_ROOT/visual-director" ]]; then
   progress "Stopping the currently installed runtime before upgrade."
@@ -56,7 +61,7 @@ if [[ -x "$INSTALL_ROOT/visual-director" ]]; then
 fi
 
 progress "Installing the release into the persistent local application directory."
-INSTALL_ARGS=(--install-root "$INSTALL_ROOT" --host-home "$HOST_HOME")
+INSTALL_ARGS=(--install-root "$INSTALL_ROOT" --host-home "$HOST_HOME" --api-base "$API_BASE" --web-base "$WEB_BASE")
 if [[ "$SKIP_DEPENDENCIES" -eq 1 ]]; then
   INSTALL_ARGS+=(--skip-dependencies)
 fi

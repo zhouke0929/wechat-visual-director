@@ -208,7 +208,8 @@ def _package(tmp_path):
     shutil.copytree(REPO / "skills/wechat-visual-director", source / "skills/wechat-visual-director")
     api = source / "apps/api/src/visual_director"
     api.mkdir(parents=True)
-    for name in ("__init__.py", "user_profile.py", "upgrade_data.py", "data_recovery.py"):
+    for name in ("__init__.py", "user_profile.py", "upgrade_data.py", "data_recovery.py",
+                 "workbench_address.py", "local_state.py"):
         shutil.copy2(REPO / "apps/api/src/visual_director" / name, api / name)
     (source / "VERSION").write_text("0.1.0-shared-test")
     (source / ".env.example").write_text("TEST_ONLY_CONFIG=default\n")
