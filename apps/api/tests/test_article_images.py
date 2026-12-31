@@ -207,8 +207,12 @@ def illustrated(tmp_path, request):
         url = f'/api/v1/article-tasks/{task["id"]}'
         for block in (None, "block-003", "block-006"):
             code = "source_image_requires_import" if block else "missing_cover"
+            # Match the workbench: a cover has no block_id, not an empty one.
+            form = {"expected_task_version": str(task["version"])}
+            if block:
+                form["block_id"] = block
             upload = client.post(f"{url}/preflight/findings/{code}/replace-asset",
-                                 data={"expected_task_version": task["version"], "block_id": block or ""},
+                                 data=form,
                                  files=_png("orange") if block else _png("grey", (1080, 864)))
             assert upload.status_code == 200, upload.text
             task = upload.json()["task"]
