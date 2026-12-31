@@ -46,10 +46,78 @@ def test_embedded_motion_warning_is_specific_to_animated_webp(tmp_path):
     paths["body-id"][0].write_bytes(data)
     assets[1]["output_sha256"] = hashlib.sha256(data).hexdigest()
     result = prepare()
-    assert "动画 WebP" in result["motion_warning"]
+    assert "正文图片 1 是动画 WebP" in result["motion_warning"]
     assert result["motion_warning"] == result["warnings"][0]
     assert result["motion_warning"] not in result["html"]
     assert base64.b64encode(data).decode() in result["html"]
+
+
+def test_motion_warning_counts_rendered_originals_not_files_or_database_order(tmp_path):
+    assets, paths, _ = fixture(tmp_path)
+    data = motion_bytes("WEBP", ["red", "yellow"])
+    assets[1]["asset_role"] = "source_body_image"
+    assets += [
+        {**assets[1], "asset_token": "decoration", "id": "sticker", "asset_role": "theme_decoration"},
+        {**assets[1], "asset_token": "animation", "id": "motion", "output_sha256": hashlib.sha256(data).hexdigest()},
+        {**assets[1], "asset_token": "unused", "id": "missing"},
+    ]
+    paths["sticker"] = paths["body-id"]
+    paths["motion"] = (data, "image/webp")
+    revision = _revision()
+    revision["frozen_html"] = (
+        '<main><img src="asset://decoration"><img src="asset://animation">'
+        '<img src="asset://body-one"><img src="asset://animation"></main>'
+    )
+    result = build_clipboard_payload(revision, assets, lambda _: "", read_asset=paths.__getitem__)
+    assert "原图 1、3 是动画 WebP" in result["motion_warning"]
+    assert result["html"].count("data:image/webp") == 2
+
+
+def test_motion_locations_match_review_in_working_copy_freeze_and_both_uploads(illustrated, tmp_path):
+    from test_wechat_upload_recovery import publisher
+
+    client, artifact, _, decide, working_copy, freeze = illustrated
+    record = client.app.state.repository.get_artifact_record(artifact)
+    url = f'/api/v1/article-tasks/{record["task_id"]}'
+    plan_url = f'{url}/plans/{record["plan_id"]}'
+    data = motion_bytes("WEBP", ["blue", "red"])
+    files = {"image_file": ("private-file.webp", data, "image/webp")}
+    for block_id in ("block-006", "block-003"):
+        upload = client.post(url + "/preflight/findings/source_image_requires_import/replace-asset",
+                             data={"block_id": block_id, "expected_task_version": client.get(url).json()["task"]["version"]},
+                             files=files)
+        assert upload.status_code == 200, upload.text
+    decide(0, None)
+    second = client.get(plan_url + "/image-slots").json()["items"][1]
+    replaced = client.post(f'{plan_url}/image-slots/{second["image_slot_id"]}/replace',
+                           data={"expected_image_revision": second["state"]["image_revision"]}, files=files)
+    assert replaced.status_code == 200, replaced.text
+    working = working_copy()
+    frozen = freeze().json()
+    revision = frozen["revision"]
+    final = "/api/v1/publication-revisions/" + revision["id"]
+    locations = "原图 1、2、配图 02 是动画 WebP"
+    for response in (working, client.get(final + "/clipboard")):
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert locations in payload["motion_warning"]
+        assert payload["html"].count("data:image/webp") == 3
+        assert "visual_plan" not in payload and "private-file" not in payload["motion_warning"]
+        assert "动画 WebP" not in payload["text"] + payload["html"]
+
+    client.app.state.wechat_publisher = publisher(tmp_path, lambda *a, **kw: pytest.fail("No token or uploads"))
+    hosted = client.post(final + "/clipboard/wechat", headers={"X-Local-Intent": "local-operator"})
+    assert hosted.status_code == 409, hosted.text
+    draft = client.post(final + "/wechat-draft", headers={"Idempotency-Key": "webp"},
+                        json={"expected_task_version": frozen["task"]["version"], "draft_slot": revision["suggested_draft_slot"]})
+    assert draft.status_code == 200, draft.text
+    operation = draft.json()["operation"]
+    assert operation["status"] == "failed"
+    for error in (hosted.json()["error"], operation["last_error"]):
+        assert error["code"] == "animated_webp_requires_gif"
+        assert locations in error["message"] and "原始 GIF" in error["message"]
+        assert "Agent" in error["message"] and "配图审核" in error["message"]
+        assert "private-file" not in error["message"]
 
 
 def test_original_and_replacement_gifs_survive_switch_freeze_copy_and_bundle(illustrated):

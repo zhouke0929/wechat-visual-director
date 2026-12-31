@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 from PIL import Image, ImageOps
 
-from .delivery import _responsive_delivery_document, extract_delivery_body
+from .delivery import _responsive_delivery_document, animated_webp_notice, extract_delivery_body
 from .delivery_markup import DeliveryMarkup
 from .publication import render_frozen_asset_urls
 from .theme_delivery import legacy_drawing_present
@@ -83,10 +83,13 @@ def _plan_uploads(
     assets: list[dict[str, Any]],
     read_asset: Callable[[str], tuple[Path, str]],
     *,
+    revision: dict[str, Any],
+    sources: list[str],
     clipboard: bool,
 ) -> list[_ImageUpload]:
     """Check every selected frozen file before obtaining a token or uploading any file."""
     uploads = []
+    animated_webps: set[str] = set()
     try:
         for asset in assets:
             path, mime = read_asset(asset["id"])
@@ -106,10 +109,8 @@ def _plan_uploads(
             elif webp:
                 with Image.open(path) as image:
                     if image.is_animated:
-                        raise _LocalDeliveryError(
-                            "animated_webp_requires_gif",
-                            "这篇稿含动画 WebP，本次未上传。请换回原始 GIF，或改用静态图片后重新保存最终版本。",
-                        )
+                        animated_webps.add(f'asset://{asset["asset_token"]}')
+                        continue
                     image.load()
                 filename, mime = filename.with_suffix(".png"), "image/png"
             elif mime.lower() in {"image/webp", "image/gif"} or filename.suffix.lower() in {".webp", ".gif"}:
@@ -122,6 +123,11 @@ def _plan_uploads(
         raise
     except (OSError, LookupError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
         raise _LocalDeliveryError() from exc
+    if animated_webps:
+        raise _LocalDeliveryError(
+            "animated_webp_requires_gif",
+            animated_webp_notice(revision, assets, sources, animated_webps, for_upload=True),
+        )
     return uploads
 
 
@@ -202,7 +208,8 @@ class WechatDraftPublisher:
             return {"error": {"code": "theme_delivery_refresh_required", "message": "请先更新主题渲染并重新确认最终版本", "retryable": False}}
         # Only upload assets actually used by the copied body; exclude cover/unused files.
         body = extract_delivery_body(_responsive_delivery_document(revision["frozen_html"]))
-        sources = set(DeliveryMarkup(body).image_sources)
+        markup = DeliveryMarkup(body)
+        sources = set(markup.image_sources)
         selected = [a for a in assets if a["asset_role"] != "cover" and f'asset://{a["asset_token"]}' in sources]
         if sources - {f'asset://{a["asset_token"]}' for a in selected}:
             return {"error": self._unresolved_body_image_error()}
@@ -213,7 +220,7 @@ class WechatDraftPublisher:
         urls: dict[str, str] = {}
         try:
             app_id = self._credentials()[0]
-            uploads = _plan_uploads(selected, read_asset, clipboard=True)
+            uploads = _plan_uploads(selected, read_asset, revision=revision, sources=markup.image_sources, clipboard=True)
             token = self._access_token(expected_app_id=app_id)
             for upload in uploads:
                 uploaded, token = self._upload_cached_image(token, upload, app_id)
@@ -501,7 +508,7 @@ class WechatDraftPublisher:
             if sum(a["asset_role"] == "cover" for a in selected) != 1:
                 raise _LocalDeliveryError("cover_upload_failed", "请检查封面后重新保存最终版本。")
             app_id = self._credentials()[0]
-            uploads = _plan_uploads(selected, read_asset, clipboard=False)
+            uploads = _plan_uploads(selected, read_asset, revision=revision, sources=markup.image_sources, clipboard=False)
             token = self._access_token(expected_app_id=app_id)
         except (WechatApiError, urllib.error.URLError, TimeoutError, OSError, ValueError, HTTPException) as error:
             return self._classified_error(error, stage="token")

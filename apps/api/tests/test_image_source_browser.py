@@ -13,6 +13,7 @@ from test_image_source_binding import article, returned
 from test_inline_blur_browser import blur_task, live_page  # noqa: F401 - isolated Workbench
 from test_inline_integrity_browser import blur
 from visual_director.image_provider import MockImageProvider
+from visual_director.wechat_publisher import WechatDraftPublisher
 
 
 CHAIR = "窗边摆着一把木椅。"
@@ -184,7 +185,7 @@ def _check_widths(page, control):
 
 
 @pytest.mark.parametrize("fmt", ["gif", "webp"])
-def test_original_motion_without_planned_slots_and_local_copy(blur_task, live_page, fmt):
+def test_original_motion_without_planned_slots_and_local_copy(blur_task, live_page, fmt, monkeypatch):
     page, pw = live_page
     url, review = _plan(page, blur_task[0], f"# 窗边\n\n{CHAIR}\n\n![清晨](./morning.{fmt})", [])
     page.goto(review, wait_until="networkidle")
@@ -206,17 +207,14 @@ def test_original_motion_without_planned_slots_and_local_copy(blur_task, live_pa
     pw.expect(toast).to_contain_text("图文已复制")
     assert f"data:image/{fmt};base64," + base64.b64encode(data).decode() in page.evaluate("window.copied")
     if fmt == "webp":
-        pw.expect(toast).to_contain_text("动画 WebP")
-        return
-    pw.expect(toast).not_to_contain_text("动画 WebP")
-    _check_gif_cover_and_fallback(page, pw, url)
-
-
-def _check_gif_cover_and_fallback(page, pw, url):
+        pw.expect(toast).to_contain_text("原图 1 是动画 WebP")
+    else:
+        pw.expect(toast).not_to_contain_text("动画 WebP")
     page.get_by_role("tab", name="文章封面").click()
-    reuse = page.get_by_role("button", name="原稿图片 1 取首帧")
-    pw.expect(reuse).to_be_visible()
-    _check_widths(page, reuse)
+    if fmt == "gif":
+        reuse = page.get_by_role("button", name="原稿图片 1 取首帧")
+        pw.expect(reuse).to_be_visible()
+        _check_widths(page, reuse)
     cover = page.get_by_label("上传并采用")
     assert "image/gif" not in cover.get_attribute("accept").split(",")
     with page.expect_response("**/missing_cover/replace-asset") as replaced:
@@ -224,8 +222,37 @@ def _check_gif_cover_and_fallback(page, pw, url):
     assert replaced.value.ok, replaced.value.text()
     frozen = _freeze(page, url)
     assert frozen.ok, frozen.text()
-    assert frozen.json()["revision"]["asset_summary"]["body_gif_count"] == 1
+    if fmt == "webp":
+        _check_webp_locations(page, pw, monkeypatch)
+    else:
+        assert frozen.json()["revision"]["asset_summary"]["body_gif_count"] == 1
+        _check_gif_fallback(page, pw)
 
+
+def _check_webp_locations(page, pw, monkeypatch):
+    # Use the real frozen copy and both real validation paths. Only the local
+    # clipboard size failure is simulated, to expose the fallback button.
+    monkeypatch.setattr(WechatDraftPublisher, "_credentials", lambda self: ("test", "test", "test"))
+    monkeypatch.setattr(WechatDraftPublisher, "_access_token", lambda *a, **kw: pytest.fail("Unexpected upload"))
+    page.reload(wait_until="networkidle")
+    page.evaluate("() => Object.defineProperty(navigator.clipboard, 'write', {value:async () => {}})")
+    copy = page.get_by_role("button", name="复制图文", exact=True)
+    copy.click()
+    pw.expect(page.locator(".toast-success")).to_contain_text("原图 1 是动画 WebP")
+    page.route("**/clipboard", _too_large)
+    copy.click()
+    page.get_by_role("button", name="上传图片后复制").click()
+    error = page.get_by_role("alert")
+    pw.expect(error).to_contain_text("原图 1 是动画 WebP")
+    _check_widths(page, error)
+    with page.expect_response("**/wechat-draft") as response:
+        page.get_by_role("button", name="保存到微信公众号草稿箱").click()
+    assert response.value.json()["operation"]["last_error"]["code"] == "animated_webp_requires_gif"
+    pw.expect(error).to_contain_text("原图 1 是动画 WebP")
+    pw.expect(page.locator(".toast-success")).to_have_count(0)
+
+
+def _check_gif_fallback(page, pw):
     # Simulate configured WeChat and a local size limit, never make an external request.
     uploads = []
 

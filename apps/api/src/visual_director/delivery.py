@@ -51,14 +51,64 @@ class ClipboardPreparationError(ValueError):
         self.code = code
 
 
-def _embedded_clipboard_sources(body, assets, read_asset):
+def animated_webp_notice(
+    revision: dict[str, Any], assets: list[dict[str, Any]], sources: list[str], animated: set[str],
+    *, for_upload: bool,
+) -> str:
+    """Work from rendered occurrences, not upload order, filenames or unique digests."""
+    by_source = {f'asset://{item["asset_token"]}': item for item in assets}
+    slots = (revision.get("visual_plan") or {}).get("image_slots") or []
+    slot_numbers = {slot["image_slot_id"]: i for i, slot in enumerate(slots, 1) if slot.get("image_slot_id")}
+    other_roles = {"cover": "封面", "brand_cta": "文末品牌图", "theme_decoration": "主题装饰"}
+    originals, planned, fallback = [], [], []
+    source_index = body_index = 0
+    for source in sources:
+        item = by_source[source]
+        role = item["asset_role"]
+        if role in other_roles:
+            continue
+        body_index += 1
+        if role in {"source_body_image", "source_image"}:
+            source_index += 1
+            if source in animated:
+                originals.append(str(source_index))
+        elif source in animated:
+            slot = slot_numbers.get(item.get("image_slot_id"))
+            if slot:
+                planned.append(f"{slot:02d}")
+            else:
+                # Older revisions may not identify the corresponding review card.
+                fallback.append(str(body_index))
+    labels = [
+        name + "、".join(numbers)
+        for name, numbers in (("原图 ", originals), ("配图 ", planned), ("正文图片 ", fallback))
+        if numbers
+    ]
+    animated_roles = {by_source[source]["asset_role"] for source in animated}
+    labels.extend(name for role, name in other_roles.items() if role in animated_roles)
+    locations = "、".join(labels)
+    if not for_upload:
+        return f"{locations} 是动画 WebP，粘贴到微信后可能不播放。建议改用原始 GIF。"
+
+    steps = []
+    if "cover" in animated_roles:
+        steps.append("封面请改用静图。")
+    if animated_roles - {"cover"}:
+        steps.append("正文请换成原始 GIF 或静图。")
+    if originals:
+        steps.append("原图可请 Agent 按编号替换。")
+    if planned:
+        steps.append("配图可在「配图审核」替换。")
+    return f"{locations} 是动画 WebP，本次未上传。{''.join(steps)}换好后重新保存最终版本。"
+
+
+def _embedded_clipboard_sources(body, sources, assets, read_asset):
     """Read only referenced frozen assets. No URL fetching or image recompression."""
-    sources = DeliveryMarkup(body).image_sources
     if len(sources) > CLIPBOARD_MAX_IMAGES:
         raise ClipboardPreparationError("clipboard_too_large", "图片数量超过复制上限（100 处）；请减少图片，或选择下方的备用交付方式。")
     by_source = {f'asset://{asset["asset_token"]}': asset for asset in assets}
     urls: dict[str, str] = {}
-    has_animated_webp = False
+    animated_webps: set[str] = set()
     projected_bytes = len(body.encode("utf-8"))
     for source in dict.fromkeys(sources):
         asset = by_source.get(source)
@@ -87,7 +137,7 @@ def _embedded_clipboard_sources(body, assets, read_asset):
                 if mime is None:
                     raise ValueError("unsupported image")
                 if mime == "image/webp" and getattr(picture, "is_animated", False):
-                    has_animated_webp = True
+                    animated_webps.add(source)
                 picture.verify()
         except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
             raise ClipboardPreparationError("clipboard_image_invalid", "正文图片格式不受支持或文件损坏，未复制；请在工作台替换该图片。") from exc
@@ -109,7 +159,7 @@ def _embedded_clipboard_sources(body, assets, read_asset):
         if projected_bytes > CLIPBOARD_HTML_MAX_BYTES:
             raise ClipboardPreparationError("clipboard_too_large", "图文超过复制大小上限（24 MiB）；请缩小图片后重试，或选择下方的备用交付方式。")
         urls[asset["id"]] = f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
-    return urls, has_animated_webp
+    return urls, animated_webps
 
 
 def extract_delivery_body(document: str) -> str:
@@ -287,11 +337,12 @@ def build_clipboard_payload(
         raise ValueError("Choose embedded or hosted clipboard images, not both")
     embedded_urls = None
     motion_warning = None
+    sources = DeliveryMarkup(original_body).image_sources
     if read_asset is not None:
-        embedded_urls, has_animated_webp = _embedded_clipboard_sources(original_body, assets, read_asset)
-        if has_animated_webp:
-            motion_warning = "正文含动画 WebP，粘贴到微信后可能不播放。建议改用原始 GIF。"
-    body_sources = set(DeliveryMarkup(original_body).image_sources)
+        embedded_urls, animated_webps = _embedded_clipboard_sources(original_body, sources, assets, read_asset)
+        if animated_webps:
+            motion_warning = animated_webp_notice(revision, assets, sources, animated_webps, for_upload=False)
+    body_sources = set(sources)
     cover_url: str | None = None
     token_to_url = {}
     for asset in assets:

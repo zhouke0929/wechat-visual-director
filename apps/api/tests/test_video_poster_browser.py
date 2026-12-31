@@ -102,6 +102,17 @@ def test_freeze_and_create_draft_in_one_click(posters):
     assert _freeze(page, url, "创建公众号草稿").ok
     pw.expect(page.locator(".toast-success")).to_contain_text("2 处视频")
     pw.expect(page.locator(".video-poster-note summary")).to_contain_text("2 处视频")
+    # The success notice precedes the frozen iframe's image requests. Check
+    # the actual handoff before closing Chromium and cutting off those reads.
+    frame = page.frame_locator(".frozen-preview-workspace iframe")
+    thumbnails = page.locator(".video-poster-note img")
+    pw.expect(thumbnails).to_have_count(2)
+    for thumbnail in thumbnails.all():
+        path = thumbnail.evaluate("img => new URL(img.src).pathname")
+        poster = frame.locator(f'img[src$="{path}"]')
+        pw.expect(poster).to_have_count(1)
+        poster.evaluate("img => img.decode()")
+    page.wait_for_load_state("networkidle")
     assert len(attempts) == 1
 
 

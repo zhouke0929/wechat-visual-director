@@ -193,6 +193,25 @@ def test_bad_last_asset_stops_both_transports_before_token(tmp_path, problem):
         assert result.error['code'] == 'frozen_image_invalid'
 
 
+def test_old_animated_cover_is_not_a_numbered_original_or_uploaded_by_copy(tmp_path):
+    assets, paths = _assets(tmp_path)
+    path = tmp_path / 'private.webp'
+    Image.new('RGB', (24, 24), 'red').save(
+        path, 'WEBP', save_all=True, append_images=[Image.new('RGB', (24, 24), 'blue')], duration=100, loop=0,
+    )
+    for item in assets:
+        paths[item['id']] = (path, 'image/webp')
+        item['output_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+    assets[1]['asset_role'] = 'source_body_image'
+    service = publisher(tmp_path, lambda *a, **kw: pytest.fail('No requests expected'))
+    draft = service.publish(_revision(), assets, paths.__getitem__)
+    copy = service.prepare_clipboard_images(_revision(), assets, paths.__getitem__)
+    assert '原图 1、封面 是动画 WebP' in draft.error['message']
+    assert '封面请改用静图' in draft.error['message']
+    assert '原图 1 是动画 WebP' in copy['error']['message']
+    assert '封面' not in copy['error']['message']
+
+
 @pytest.mark.parametrize("transport_error", [TimeoutError('test-timeout'), IncompleteRead(b'{', 42)])
 def test_draft_transport_failure_after_explicit_rejection_remains_unknown(tmp_path, transport_error):
     assets,paths=_assets(tmp_path)

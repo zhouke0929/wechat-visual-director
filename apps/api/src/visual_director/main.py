@@ -2732,7 +2732,8 @@ def create_app(
             assets = [{**source, "id": source["asset_token"]} for source in prepared["assets"]]
             by_id = {asset["id"]: asset for asset in assets}
             payload = build_clipboard_payload(
-                {"frozen_html": prepared["frozen_html"], "metadata": {"title": prepared["task"]["title"]}},
+                {"frozen_html": prepared["frozen_html"], "metadata": {"title": prepared["task"]["title"]},
+                 "visual_plan": prepared["plan"]},
                 assets,
                 lambda asset_id: f"asset://{asset_id}",
                 read_asset=lambda asset_id: (by_id[asset_id].get("path") or by_id[asset_id]["content"],
