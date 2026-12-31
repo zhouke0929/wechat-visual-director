@@ -5,6 +5,7 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
+from .image_caption_render import reliable_image_caption
 from .markdown_images import contains_unbound_image, promote_paragraph_images
 from .markdown_syntax import public_markdown
 from .parser import SOURCE_PARSER_VERSION, MarkdownInputError, ParsedArticle, parse_markdown
@@ -222,6 +223,9 @@ def _asset_findings(parsed: ParsedArticle) -> list[PreflightFinding]:
                 )
             continue
         source = str(block.content.get("source", "")).strip()
+        details = {"source": source}
+        if block.content.get("video_poster"):
+            details["video_poster_caption"] = reliable_image_caption(block.content["alt"])
         placeholder = bool(block.content.get("placeholder")) or any(
             marker in source.lower()
             for marker in ("placeholder", "placehold.co", "dummyimage.com", "example.com/image")
@@ -235,7 +239,7 @@ def _asset_findings(parsed: ParsedArticle) -> list[PreflightFinding]:
                     planning_blocking=False,
                     draft_blocking=True,
                     block_id=block.id,
-                    details={"source": source},
+                    details=details,
                 )
             )
         elif source.lower().startswith(("javascript:", "data:text/html")):
@@ -258,7 +262,7 @@ def _asset_findings(parsed: ParsedArticle) -> list[PreflightFinding]:
                     planning_blocking=False,
                     draft_blocking=True,
                     block_id=block.id,
-                    details={"source": source},
+                    details=details,
                 )
             )
     return findings

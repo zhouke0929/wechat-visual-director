@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MediaCandidate, MediaDialog } from "@/components/media-review";
 import { HostImageEntry } from "@/components/host-image-entry";
+import { BODY_IMAGE_ACCEPT } from "@/components/source-image-imports";
 
 import { absoluteApiUrl } from "@/lib/api";
 import { imageReason } from "@/lib/image-reason";
@@ -362,7 +363,7 @@ export function ImageReviewPanel({
                   <label className={`workspace-button image-upload-button${slotBusy ? " disabled" : ""}`}>
                     {slot.state.candidates.length ? "上传替换" : "上传图片"}
                     <input
-                      accept="image/png,image/jpeg,image/webp"
+                      accept={BODY_IMAGE_ACCEPT}
                       disabled={slotBusy}
                       onChange={(event) => {
                         const file = event.target.files?.[0];

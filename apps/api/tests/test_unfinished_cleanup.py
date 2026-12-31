@@ -9,6 +9,7 @@ import pytest
 
 from host_fixture import submit_fixture
 from test_backup_catalog import isolated_app, workbench  # noqa: F401
+from test_source_import_workflow import animated_gif
 from visual_director import repository
 from visual_director.unfinished_cleanup import UnfinishedCleanupError
 
@@ -114,6 +115,28 @@ def image(repo, task_id):
     row = repo.connection.execute("SELECT output_filename FROM preflight_asset_replacements WHERE task_id=?",
                                   (task_id,)).fetchone()
     return repo.image_asset_dir / row[0]
+
+
+def test_unfinished_gif_import_counted_and_removed_on_confirmation(tmp_path, workbench):
+    with workbench(tmp_path) as client:
+        repo = client.app.state.repository
+        markdown = b"# Sample\n\n![animation](clip.gif)"
+        gif = animated_gif()
+        then = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+        with pytest.MonkeyPatch.context() as p:
+            p.setattr(repository, "utc_now", lambda: then)
+            task = client.post(TASKS, files={"markdown_file": ("note.md", markdown, "text/markdown")}).json()["task"]
+            client.post(
+                f'{TASKS}/{task["id"]}/preflight/findings/source_image_requires_import/replace-asset',
+                data={"expected_task_version": task["version"], "block_id": "block-002"},
+                files={"image_file": ("clip.gif", gif, "image/gif")},
+            ).raise_for_status()
+        imported = image(repo, task["id"])
+        assert imported.suffix == ".gif" and imported.read_bytes() == gif
+        preview = repo.preview_unfinished()
+        assert preview["total_bytes"] == len(markdown) + len(gif)
+        assert cleanup(repo, preview, task["id"])["removed_count"] == 1
+        assert not imported.exists()
 
 
 def test_shared_file_is_counted_once_and_survives_cross_task_reuse(tmp_path, workbench):

@@ -20,8 +20,17 @@ def _image_at(line: str, start: int) -> tuple[int, str, str] | None:
     match = _ALT.match(line, start)
     if not match:
         return None
+    destination = _destination_at(line, match.end())
+    if not destination:
+        return None
+    end, title, source = destination
+    return end, match[1].strip() or title, source
+
+
+def _destination_at(line: str, start: int) -> tuple[int, str, str] | None:
+    """Scan from just after '(' through the matching ')' without resolving the path."""
     depth = 1
-    index = match.end()
+    index = start
     title = ""
     source_end = None
     while index < len(line):
@@ -41,12 +50,12 @@ def _image_at(line: str, start: int) -> tuple[int, str, str] | None:
         elif char == ")":
             depth -= 1
             if depth == 0:
-                source = line[match.end():source_end or index].strip()
+                source = line[start:source_end or index].strip()
                 if source.startswith("<") and source.endswith(">"):
                     source = source[1:-1].strip()
                 if not source or "![" in source:
                     return None
-                return index + 1, match[1].strip() or title.strip(), re.sub(r"\\([()])", r"\1", source)
+                return index + 1, title.strip(), re.sub(r"\\([()])", r"\1", source)
         index += 1
     return None
 
@@ -54,6 +63,37 @@ def _image_at(line: str, start: int) -> tuple[int, str, str] | None:
 def standalone_image(stripped: str) -> tuple[str, str] | None:
     image = _image_at(stripped, 0)
     return image[1:] if image and image[0] == len(stripped) else None
+
+
+def _local_path(source: str) -> bool:
+    path = source.replace("\\", "/")
+    if re.match(r"^[a-zA-Z]:/", path):
+        path = path[2:]
+    return not path.startswith("//") and not re.search(r'[:?#<>"|\x00-\x1f]', path)
+
+
+def standalone_video_poster(line: str) -> tuple[str, str] | None:
+    """Only [![caption](poster)](local.mp4) on its own line, never a video file lookup."""
+    stripped = line.strip()
+    if not stripped.startswith("[![") or _NON_PARAGRAPH.match(line):
+        return None
+    image = _image_at(stripped, 1)
+    if not image or not stripped.startswith("](", image[0]):
+        return None
+    target = _destination_at(stripped, image[0] + 2)
+    if not target or target[0] != len(stripped):
+        return None
+    _, alt, poster = image
+    video = target[2]
+    if not _local_path(video) or not _local_path(poster) or not re.search(r"[^/\\]\.mp4$", video, re.I):
+        return None
+    if not re.search(r"[^/\\]\.(?:jpe?g|png|webp|gif)$", poster, re.I):
+        return None
+    # Keep format names in prose ("从 .mp4 转成 .gif"), not filenames or
+    # paths. A Chinese suffix after a filename isn't a regex word boundary.
+    if re.search(r"^(?:/|\.\.?/)|\\|://|[^\s./]\.(?:mp4|jpe?g|png|webp|gif)(?![a-z0-9])", alt, re.I):
+        alt = ""
+    return alt, poster
 
 
 def contains_unbound_image(content: object) -> bool:
@@ -101,6 +141,10 @@ def promote_paragraph_images(markdown: str, *, line_numbers: list[int] | None = 
     for index in prose:
         line = lines[index]
         visible = mask_inline_code(line)
+        # Splitting an earlier inline image must not turn a following linked
+        # image into a standalone video poster. Leave ambiguous lines intact.
+        if "[![" in visible and ".mp4" in visible.lower():
+            continue
         chunks = []
         cursor = 0
         while match := _IMAGE_START.search(visible, cursor):

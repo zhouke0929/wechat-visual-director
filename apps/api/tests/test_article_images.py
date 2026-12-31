@@ -59,6 +59,75 @@ def test_inline_image_not_confused_with_examples():
     assert [b.content["source"] for b in result.parsed.blocks if b.type == "image_reference"] == ["actual.png"]
 
 
+def test_video_reminder_belongs_to_the_linked_occurrence_not_the_image_or_caption():
+    result = run_preflight(
+        "# 两段演示\r\n\r\n![同图](截图/样本(1).jpg)\r\n"
+        "[![同图](截图/样本(1).jpg)](微信补插/演示(1).MP4)\r\n"
+        "中间一段。\r\n"
+        '[![](<截图/样本(1).jpg> "收尾")](<视频/原件 2.mp4> "不使用外层标题")\r\n'
+        "![动画](过程.gif)"
+    )
+    assert result.report.planning_allowed and not result.report.draft_creation_allowed
+    assert result.parsed.image_reference_count == 4
+    findings = [f for f in result.report.findings if f.code == "source_image_requires_import"]
+    assert [(f.block_id, f.details) for f in findings] == [
+        ("block-002", {"source": "截图/样本(1).jpg"}),
+        ("block-003", {"source": "截图/样本(1).jpg", "video_poster_caption": "同图"}),
+        ("block-005", {"source": "截图/样本(1).jpg", "video_poster_caption": "收尾"}),
+        ("block-006", {"source": "过程.gif"}),
+    ]
+    assert [b.id for b in result.parsed.blocks if b.type == "image_reference" and b.content.get("video_poster")] == [
+        "block-003", "block-005"
+    ]
+    assert ".mp4" not in str(result.parsed.blocks).lower() and ".mp4" not in str(result.report).lower()
+    assert "不使用外层标题" not in str(result.parsed.blocks)
+    replay = run_preflight(result.normalized_markdown, promote_images=False)
+    assert replay.parsed.blocks == result.parsed.blocks
+
+
+@pytest.mark.parametrize("caption", [
+    "", "视频/演示.mp4", r"D:\片段\现场.mp4", "https://example.org/demo", "素材/客户/演示.mp4的开头",
+])
+def test_video_poster_with_no_safe_caption_does_not_expose_file_or_invent_a_label(caption):
+    result = run_preflight("# 演示\n" + rf"[![{caption}](placeholder.png)](D:\片段\原视频.mp4)")
+    assert result.report.planning_allowed
+    assert result.parsed.blocks[1].content == {
+        "alt": "", "source": "placeholder.png", "placeholder": False, "video_poster": True,
+    }
+    finding = next(f for f in result.report.findings if f.code == "placeholder_image")
+    assert finding.details == {"source": "placeholder.png", "video_poster_caption": ""}
+
+
+def test_video_poster_caption_may_discuss_video_formats():
+    caption = "这就是从 .mp4 转成 .gif 的效果"
+    result = run_preflight(f"# 演示\n\n[![{caption}](图.jpg)](片.mp4)")
+    assert result.parsed.blocks[1].content["alt"] == caption
+
+
+@pytest.mark.parametrize("line", [
+    "[![图](海报.png)](https://example.org/a.mp4)", "[![图](海报.png)](//example.org/a.mp4)",
+    r"[![图](海报.png)](\\server\a.mp4)", "[![图](海报.png)](file:///a.mp4)",
+    "[![图](https://example.org/海报.png)](a.mp4)", "[![图](海报.mp4)](a.mp4)",
+    "[![图](海报.png)](a.mp4#片段)", "[![图](海报.png)](a.mp4)文字",
+    "[![图](海报.png)](a(1.mp4)", "[![图](海报.png)](a.mp4)(b.mp4)",
+    "前文[![图](海报.png)](a.mp4)", "![普通图](a.jpg)[![图](海报.png)](a.mp4)",
+    "1. [![图](海报.png)](a.mp4)", "> [![图](海报.png)](a.mp4)",
+])
+def test_ambiguous_or_remote_poster_links_still_require_source_repair(line):
+    result = run_preflight("# 演示\n\n" + line)
+    assert not result.report.planning_allowed
+    assert any(f.code == "unbound_image_reference" for f in result.report.findings)
+
+
+def test_poster_examples_and_existing_tasks_are_not_reinterpreted():
+    link = "[![图](海报.png)](a.mp4)"
+    result = run_preflight(f"# 演示\n\n例：`{link}`\n\n~~~\n{link}\n~~~\n\n<!-- {link} -->")
+    assert result.report.planning_allowed and result.parsed.image_reference_count == 0
+    legacy = run_preflight(f"# 演示\n\n前言\n{link}\n收尾。", promote_images=False, source_parser_version=3)
+    assert [(b.id, b.type) for b in legacy.parsed.blocks] == [("block-001", "heading"), ("block-002", "paragraph")]
+    assert not legacy.report.planning_allowed
+
+
 @pytest.mark.parametrize("version", [1, 2])
 def test_legacy_image_locations_stay_stable_and_unbound_paths_must_be_fixed(version):
     old = "# 标题\n\n原来的一段\n![原图](a(1).png)\n仍在这一段。\n\n![独立图](b.png)"

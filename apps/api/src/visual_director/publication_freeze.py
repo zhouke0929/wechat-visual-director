@@ -76,7 +76,7 @@ def freeze_publication(
         plan_id=plan["id"], plan_revision=plan["revision"],
     )
     revision_id = str(uuid.uuid4())
-    extension_by_type = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
+    extension_by_type = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
     stored_assets: list[dict[str, Any]] = []
     manifest_items: list[dict[str, Any]] = []
     for source in prepared["assets"]:

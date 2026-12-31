@@ -11,11 +11,12 @@ from PIL import Image
 from host_fixture import bind_brief
 from visual_director.brief_compiler import apply_visual_system, compile_editorial_brief
 from visual_director.main import create_app
-from visual_director.parser import parse_markdown
+from visual_director.parser import SOURCE_PARSER_VERSION, parse_markdown
 from visual_director.renderer import render_preview
 
 
-@pytest.mark.parametrize("version", [None, 2, 3], ids=["v1_1_snapshot", "v1_2_snapshot", "explicit_empty_roles"])
+@pytest.mark.parametrize("version", [None, 2, 3, SOURCE_PARSER_VERSION],
+                         ids=["v1_1_snapshot", "v1_2_snapshot", "parser_v3", "explicit_empty_roles"])
 def test_reopen_switch_edit_freeze_and_continue_keep_task_semantics(tmp_path, version):
     legacy = version is None
     markdown = (
@@ -42,7 +43,7 @@ def test_reopen_switch_edit_freeze_and_continue_keep_task_semantics(tmp_path, ve
                             files={"image_file": ("cover.png", image.getvalue(), "image/png")})
         assert cover.status_code == 200
         task_version = cover.json()["task"]["version"]
-        if version != 3:
+        if version != SOURCE_PARSER_VERSION:
             summary = repo.get_task(tid)["input_summary"]
             if legacy:
                 del summary["source_parser_version"]
@@ -69,13 +70,16 @@ def test_reopen_switch_edit_freeze_and_continue_keep_task_semantics(tmp_path, ve
             doc = BeautifulSoup(client.get(editor["preview_url"]).text, "html.parser")
             assert ("basic_roles" not in snapshot) if legacy else snapshot["basic_roles"] == {}
             assert repo.get_task(tid)["input_summary"].get("source_parser_version") == version
-            assert editor["blocks"][-1]["block_id"] == ("block-007" if version == 3 else "block-008")
+            assert editor["blocks"][-1]["block_id"] == ("block-007" if (version or 1) >= 3 else "block-008")
             assert [(b["block_id"], b["content"]) for b in context] == [(b["block_id"], b["content"]) for b in editor["blocks"]]
             assert context[2]["content"] == (["已确认", "已确认"] if legacy else ["✅ 已确认", "❌ 已确认"])
             assert context[4]["type"] == ("reference_list" if legacy else "unordered_list")
             assert doc.select_one('[data-editor-block-ids="block-002"]').name == ("section" if legacy else "p")
-            menu = doc.select_one('[data-editor-block-ids="block-005"]').get_text()
-            assert ("https://example.org/enroll" in menu) == (not legacy)
+            menu = doc.select_one('[data-editor-block-ids="block-005"]')
+            assert [(a.get_text(), a["href"]) for a in menu.select("a")] == [
+                ("报名", "https://example.org/enroll"), ("取消", "https://example.org/cancel"),
+            ]
+            assert len(menu.select('[data-content-role="reference-item"]')) == (2 if legacy else 0)
             return editor, snapshot
         editor, snapshot = assert_state()
         theme = "toy_storybook" if snapshot["visual_system"] != "toy_storybook" else "light_reading"

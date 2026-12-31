@@ -12,8 +12,9 @@ import { LocalSettingsLink } from "@/components/software-update";
 import { ImageReviewPanel } from "@/components/image-review-panel";
 import { CoverReviewPanel } from "@/components/cover-review-panel";
 import { ThemeQuickPick } from "@/components/theme-quick-pick";
-import { pendingSourceImages, SourceImageImports } from "@/components/source-image-imports";
+import { sourceImageImports, SourceImageImports } from "@/components/source-image-imports";
 import { PublicationPanel, type PublicationSync } from "@/components/publication-panel";
+import { VideoPosterNote, videoReminder } from "@/components/video-poster-note";
 import {
   ResilientPreviewFrame,
   type InlineSaveState,
@@ -27,6 +28,7 @@ import {
   absoluteApiUrl,
   assertRuntimeCompatibility,
   acceptImageCandidate,
+  ClipboardTooLarge,
   ContentEditConflict,
   continueEditingPublication,
   cropCoverCandidate,
@@ -105,6 +107,12 @@ function supportsRichClipboard() {
   return typeof navigator.clipboard?.write === "function" && typeof ClipboardItem !== "undefined";
 }
 
+function draftSuccess(revision: PublicationRevision | null, message: string, receipt = "公众号草稿已创建。") {
+  return revision?.video_posters?.length
+    ? `${receipt}${videoReminder(revision.video_posters.length)}。`
+    : message;
+}
+
 async function copyRichArticle(loadPayload: () => Promise<ClipboardPayload>) {
   const payloadPromise = loadPayload();
   const html = payloadPromise.then(payload => new Blob([payload.html], { type: "text/html" }));
@@ -114,11 +122,17 @@ async function copyRichArticle(loadPayload: () => Promise<ClipboardPayload>) {
   // Start the write in the click gesture even if autosave and image preparation are still running.
   const write = navigator.clipboard.write([new ClipboardItem({ "text/html": html, "text/plain": text })]);
   void write.catch(() => undefined);
-  await payloadPromise;
+  const payload = await payloadPromise;
   await write;
+  return payload;
 }
 
-function workingCopyError(reason: unknown) {
+function workingCopyError(reason: unknown, canCreateDraft: boolean) {
+  if (reason instanceof ClipboardTooLarge) {
+    return canCreateDraft
+      ? "图文超过本地复制上限，尚未复制。可减少或缩小图片，或使用「创建公众号草稿」。"
+      : "图文超过本地复制上限，尚未复制。可减少或缩小图片，或保存最终版本后下载交付包。";
+  }
   if (reason instanceof DOMException && ["NotAllowedError", "SecurityError"].includes(reason.name)) {
     return "浏览器未允许此次图文复制，尚未复制。请保持页面在前台并检查剪贴板权限。";
   }
@@ -879,7 +893,7 @@ export default function TaskReviewPage() {
         const result = await createWechatDraft(frozen.task, frozen.revision);
         await load();
         if (result.operation.status === "succeeded") {
-          setNotice("最终版本已保存，并创建微信公众号草稿。请到公众号后台完成最终审核。");
+          setNotice(draftSuccess(frozen.revision, "最终版本已保存，并创建微信公众号草稿。请到公众号后台完成最终审核。"));
         } else if (result.operation.status === "unknown") {
           setError("最终版本已保存，但草稿创建结果未知。请先到公众号草稿箱核对，不要重复点击。");
         } else {
@@ -911,7 +925,7 @@ export default function TaskReviewPage() {
       const result = await createWechatDraft(detail.task, revision);
       await load();
       if (result.operation.status === "succeeded") {
-        setNotice("微信公众号草稿已创建，请到后台完成最终审核和发布。");
+        setNotice(draftSuccess(revision, "微信公众号草稿已创建，请到后台完成最终审核和发布。"));
       } else if (result.operation.status === "unknown") {
         setError("发布结果未知，请先到公众号草稿箱核对，不要重复点击。");
       } else {
@@ -934,7 +948,7 @@ export default function TaskReviewPage() {
       if (!supportsRichClipboard()) {
         throw new Error("当前浏览器不支持图文剪贴板，尚未复制。请换用支持富文本复制的浏览器。");
       }
-      await copyRichArticle(async () => {
+      const payload = await copyRichArticle(async () => {
         try {
           await flushInlineEditsRef.current?.();
         } catch (reason) {
@@ -942,7 +956,8 @@ export default function TaskReviewPage() {
         }
         return getWorkingClipboardPayload(reviewedBody());
       });
-      setNotice("图文已复制。请在公众号后台粘贴正文，标题和封面在后台填写。");
+      const reminder = payload.video_poster_count ? `${videoReminder(payload.video_poster_count)}。` : "";
+      setNotice(`图文已复制。${reminder}${payload.motion_warning ?? "请在公众号后台粘贴正文，标题和封面在后台填写。"}`);
     } catch (reason) {
       if (reason instanceof DeliveryConflict) {
         setDeliveryConflict("正文、主题或配图已有新版。本次未复制。");
@@ -951,7 +966,7 @@ export default function TaskReviewPage() {
       if (publicationReadiness?.blockers.some(item => item.code === "source_image_not_controlled")) {
         enterWorkbench("source-images");
       }
-      setError(workingCopyError(reason));
+      setError(workingCopyError(reason, Boolean(wechatPublisher?.ready)));
     } finally {
       setPublicationBusy("");
     }
@@ -962,30 +977,15 @@ export default function TaskReviewPage() {
     setError("");
     setNotice("");
     if (!uploadImages) setCopyFallbackRevisionId(null);
-    const richClipboard = typeof navigator.clipboard?.write === "function" && typeof ClipboardItem !== "undefined";
+    const richClipboard = supportsRichClipboard();
     try {
       if (!richClipboard) {
         throw new Error("当前浏览器不支持图文剪贴板，尚未复制。请换用支持富文本复制的浏览器，或下载交付包。");
       }
-      const payloadPromise = getClipboardPayload(revision.id, uploadImages);
-      if (richClipboard) {
-        const htmlBlob = payloadPromise.then(payload => new Blob([payload.html], { type: "text/html" }));
-        const textBlob = payloadPromise.then(payload => new Blob([payload.text], { type: "text/plain" }));
-        // Some browsers stop reading after the first rejected representation.
-        // Observe both promises; the original rejection still reaches write and the UI.
-        void htmlBlob.catch(() => undefined);
-        void textBlob.catch(() => undefined);
-        // Start clipboard.write in the click gesture, before network image preparation.
-        const clipboardWrite = navigator.clipboard.write([
-          new ClipboardItem({
-            "text/html": htmlBlob,
-            "text/plain": textBlob,
-          }),
-        ]);
-        const [payload] = await Promise.all([payloadPromise, clipboardWrite]);
-        setCopyFallbackRevisionId(null);
-        setNotice(`图文已复制${payload.image_count ? `（含 ${payload.image_count} 处图片）` : ""}。${payload.warnings.length ? payload.warnings.join(" ") : "粘贴到公众号后台后，请保存并检查手机预览。"}`);
-      }
+      const payload = await copyRichArticle(() => getClipboardPayload(revision.id, uploadImages));
+      setCopyFallbackRevisionId(null);
+      const reminder = payload.video_poster_count ? `${videoReminder(payload.video_poster_count)}。` : "";
+      setNotice(`图文已复制${payload.image_count ? `（含 ${payload.image_count} 处图片）` : ""}。${reminder}${payload.warnings.length ? payload.warnings.join(" ") : "粘贴到公众号后台后，请保存并检查手机预览。"}`);
     } catch (reason) {
       if (richClipboard && !uploadImages) setCopyFallbackRevisionId(revision.id);
       if (reason instanceof DOMException && ["NotAllowedError", "SecurityError"].includes(reason.name)) {
@@ -1009,7 +1009,7 @@ export default function TaskReviewPage() {
       const result = await retryWechatDraft(detail.task, operation);
       await load();
       if (result.operation.status === "succeeded") {
-        setNotice("微信公众号草稿已创建，请到后台完成最终审核和发布。");
+        setNotice(draftSuccess(activeRevision, "微信公众号草稿已创建，请到后台完成最终审核和发布。"));
       } else if (result.operation.status === "unknown") {
         setError("重试结果未知，请先到公众号草稿箱核对，不要再次重试。");
       } else {
@@ -1042,7 +1042,7 @@ export default function TaskReviewPage() {
       await load();
       setNotice(
         outcome === "confirmed_succeeded"
-          ? "已记录后台核对结果：草稿存在，本次交付已完成。"
+          ? draftSuccess(activeRevision, "已记录后台核对结果：草稿存在，本次交付已完成。", "已记录后台核对结果：草稿存在。")
           : "已记录后台核对结果：未发现草稿，锁定已解除，现在可以重新保存。",
       );
     } catch (reason) {
@@ -1155,7 +1155,12 @@ export default function TaskReviewPage() {
     frozenId ? "微信配置暂时无法读取。" : "微信配置暂时无法读取，保存最终版本只会保存到本地。");
   const coverRetry = activePlan && retryPanel("cover", "封面", () => readCover(activePlan.id));
   const imagesRetry = activePlan && retryPanel("images", "配图", () => readImages(activePlan.id));
-  const missingSourceImages = pendingSourceImages(detail.input_summary.preflight_report?.findings ?? []);
+  const { missing: missingSourceImages, total: sourceCount } = sourceImageImports(detail.input_summary.preflight_report?.findings ?? []);
+  const imageStatusLabel = imagesRetry ? "待重试"
+    : missingSourceImages.length ? `${missingSourceImages.length} 张原图待导入`
+    : !imageReview ? "加载中"
+    : totalImageCount ? `${resolvedImageCount}/${totalImageCount}`
+    : sourceCount ? `${sourceCount} 张原图` : "无需审核";
 
   return (
     <main className={`review-page${activePlan && !frozenId ? " review-page-workbench" : ""}`}>
@@ -1236,7 +1241,7 @@ export default function TaskReviewPage() {
                   >
                     <span>02</span>
                     <strong>配图审核</strong>
-                    <small>{imagesRetry ? "待重试" : missingSourceImages.length ? `${missingSourceImages.length} 张原图待导入` : imageReview ? `${resolvedImageCount}/${totalImageCount}` : "加载中"}</small>
+                    <small>{imageStatusLabel}</small>
                   </button>
                   <button
                     aria-selected={activeEditorTab === "cover"}
@@ -1251,6 +1256,7 @@ export default function TaskReviewPage() {
                   </button>
                 </div>
 
+                <VideoPosterNote posters={detail.video_posters} />
                 {returnNotice && (
                   <div className="workbench-return-notice" role="status">
                     {returnNotice.held ? (

@@ -4,6 +4,7 @@ import json
 import os
 import threading
 import time
+from io import BytesIO
 from unittest.mock import Mock
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -14,6 +15,15 @@ from bs4 import BeautifulSoup
 from PIL import Image
 
 from visual_director import cli
+
+
+def animated_gif(size=(480, 360)):
+    output = BytesIO()
+    Image.new("RGB", size, "orange").save(
+        output, "GIF", save_all=True, append_images=[Image.new("RGB", size, "blue")],
+        duration=[90, 1330], loop=0,
+    )
+    return output.getvalue()
 
 
 @pytest.fixture
@@ -77,11 +87,13 @@ def _check_delivery(get, task_id, originals):
         for anchor, original in zip(anchors, originals, strict=True):
             img, = anchor.select("img")
             src = img["src"]
+            if original.suffix.lower() == ".gif" and markup == copy:
+                assert src.startswith("data:image/gif;base64,")
             data = base64.b64decode(src.partition(",")[2]) if src.startswith("data:") else get(src)
             assert data == original.read_bytes()
 
 
-@pytest.mark.parametrize("case", ["two_files", "supply_missing", "one_file_twice"])
+@pytest.mark.parametrize("case", ["two_files", "supply_missing", "one_file_twice", "gif_twice"])
 def test_import_originals_then_submit_the_same_brief(service, tmp_path, case):
     from test_agent_image_authority import authored_brief
     task, get = service
@@ -90,6 +102,9 @@ def test_import_originals_then_submit_the_same_brief(service, tmp_path, case):
     Image.new("RGB", (480, 360), "blue").save(second)
     if case == "one_file_twice":
         second = first
+    elif case == "gif_twice":
+        first = second = tmp_path / "灯光秀.GIF"
+        first.write_bytes(animated_gif())
     article = tmp_path / "article.md"
     source = f"# 一日两景\n\n天亮了。\n\n![早晨]({first.name})\n\n天暗了。\n\n![傍晚]({second.name})"
     article.write_text(source, encoding="utf-8")

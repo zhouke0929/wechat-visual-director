@@ -7,12 +7,12 @@ from typing import Any
 
 import yaml
 
-from .markdown_images import standalone_image
+from .markdown_images import standalone_image, standalone_video_poster
 from .markdown_syntax import MarkdownInputError, fenced_lines, mask_inline_code, public_markdown, table_cells
 from .step_content import explicit_step_title
 
 
-SOURCE_PARSER_VERSION = 3
+SOURCE_PARSER_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -184,8 +184,9 @@ def parse_markdown(
             cursor += 1
             continue
 
+        poster = standalone_video_poster(line) if current and source_parser_version >= 4 else None
         if current:
-            image_reference = standalone_image(stripped)
+            image_reference = poster or standalone_image(stripped)
         else:
             old_image = IMAGE_LINE_RE.fullmatch(stripped)
             image_reference = old_image.groups() if old_image else None
@@ -200,6 +201,7 @@ def parse_markdown(
                         "alt": alt,
                         "source": source,
                         "placeholder": "picsum.photos" in source.lower(),
+                        **({"video_poster": True} if poster else {}),
                     },
                 )
             )

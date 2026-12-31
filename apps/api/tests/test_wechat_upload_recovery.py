@@ -30,13 +30,26 @@ def test_webp_transport_conversion_preserves_source_and_alpha(tmp_path, clipboar
     file = tmp_path / 'original.webp'
     Image.new('RGBA' if alpha else 'RGB', (32, 24), (220, 40, 30, 80) if alpha else (220, 40, 30)).save(file, 'WEBP', lossless=True)
     original = file.read_bytes()
-    assets[1].update(relative_filename=file.name, output_sha256=hashlib.sha256(original).hexdigest())
+    assets[1].update(content_type='image/webp', relative_filename=file.name, output_sha256=hashlib.sha256(original).hexdigest())
+    paths['body-id'] = (file, 'image/webp')
     uploads = []
     def request(req, **kwargs):
-        uploads.append(req)
+        if '/token?' in req.full_url:
+            return _Response({'access_token':'test-token'})
+        if '/draft/add?' in req.full_url:
+            return _Response({'media_id':'test-draft'})
+        if b'cover.png' not in req.data:
+            uploads.append(req)
         return _Response({'url':'https://mmbiz.qpic.cn/test','media_id':'test-media'})
     p = publisher(tmp_path, request)
-    p._upload_cached_image('test-token', assets[1], file, 'image/webp', clipboard=clipboard)
+
+    def deliver():
+        if clipboard:
+            assert p.prepare_clipboard_images(_revision(), assets, paths.__getitem__)['asset_urls']
+        else:
+            assert p.publish(_revision(), assets, paths.__getitem__).status == 'succeeded'
+
+    deliver()
     wire = uploads[0].data
     assert b'filename="original.png"' in wire
     assert b'Content-Type: image/png' in wire
@@ -46,7 +59,7 @@ def test_webp_transport_conversion_preserves_source_and_alpha(tmp_path, clipboar
         if alpha:
             assert converted.getpixel((0, 0))[3] == 80
     assert file.read_bytes() == original
-    p._upload_cached_image('test-token', assets[1], file, 'image/webp', clipboard=clipboard)
+    deliver()
     assert len(uploads) == 1
 
 
@@ -101,10 +114,47 @@ def test_token_requests_are_serialized_and_stale_rejections_reuse_refresh(tmp_pa
     p = publisher(tmp_path, request)
     with ThreadPoolExecutor(max_workers=12) as pool:
         assert set(pool.map(lambda _:p._access_token(), range(30))) == {'test-token-1'}
-        assert set(pool.map(lambda _:p._refresh_rejected_token('test-token-1'), range(30))) == {'test-token-2'}
+        assert set(pool.map(lambda _:p._access_token(rejected_token='test-token-1'), range(30))) == {'test-token-2'}
     assert len(calls)==2
     p.invalidate_token_cache()
     assert p._access_token()=='test-token-3'
+
+
+@pytest.mark.parametrize('change_at', ['preflight', 'copy', 'draft'])
+def test_account_switch_never_retries_or_caches_for_another_account(tmp_path, change_at):
+    assets, paths = _assets(tmp_path)
+    calls = []
+    account = 'first-account'
+
+    def read_asset(asset_id):
+        nonlocal account
+        if change_at == 'preflight':
+            account = 'second-account'
+        return paths[asset_id]
+
+    def request(req, **kwargs):
+        nonlocal account
+        calls.append(urlsplit(req.full_url).path)
+        assert account == 'first-account'
+        if '/token?' in req.full_url:
+            return _Response({'access_token':'first-token'})
+        if change_at == 'copy' or '/draft/add?' in req.full_url:
+            account = 'second-account'
+            return _Response({'errcode':40014})
+        return _Response({'media_id':'test-image', 'url':'https://mmbiz.qpic.cn/test'})
+
+    p = publisher(tmp_path, request)
+    p._credentials = lambda: (account, 'test-secret', 'test')
+    if change_at == 'copy':
+        error = p.prepare_clipboard_images(_revision(), assets, read_asset)['error']
+        assert not p._image_cache
+    else:
+        result = p.publish(_revision(), assets, read_asset)
+        assert result.status == 'failed'
+        error = result.error
+    assert error['code'] == 'wechat_account_changed'
+    assert calls.count('/cgi-bin/token') == (0 if change_at == 'preflight' else 1)
+    assert calls.count('/cgi-bin/draft/add') == (1 if change_at == 'draft' else 0)
 
 
 def test_format_error_is_actionable_and_not_blindly_retryable():
@@ -114,13 +164,33 @@ def test_format_error_is_actionable_and_not_blindly_retryable():
     assert 'private raw error' not in str(result.error)
 
 
-def test_animated_webp_is_not_silently_flattened():
-    out=BytesIO()
-    first=Image.new('RGB',(24,24),'red')
-    first.save(out,'WEBP',save_all=True,append_images=[Image.new('RGB',(24,24),'blue')],duration=100,loop=0)
-    with pytest.raises(WechatApiError) as error:
-        WechatDraftPublisher._prepare_upload_image('animation.webp','image/webp',out.getvalue())
-    assert error.value.errcode==40113
+@pytest.mark.parametrize('problem', ['animated_webp', 'changed', 'missing'])
+def test_bad_last_asset_stops_both_transports_before_token(tmp_path, problem):
+    assets, paths = _assets(tmp_path)
+    revision = _revision()
+    revision['frozen_html'] = revision['frozen_html'].replace('</main>', '<img src="asset://last" /></main>')
+    # Deliberately label the animation PNG: inspect bytes, not just the suffix.
+    path = tmp_path / 'last.png'
+    first = Image.new('RGB', (24, 24), 'red')
+    first.save(path, 'WEBP', save_all=True, append_images=[Image.new('RGB', (24, 24), 'blue')], duration=100, loop=0)
+    assets.append({**assets[1], 'id':'last-id', 'asset_token':'last', 'relative_filename':path.name,
+                   'output_sha256':hashlib.sha256(path.read_bytes()).hexdigest()})
+    paths['last-id'] = (path, 'image/png')
+    if problem == 'changed':
+        first.save(path, 'PNG')
+    elif problem == 'missing':
+        path.unlink()
+    p = publisher(tmp_path, lambda *a, **kw: pytest.fail('No token or upload before full preflight'))
+    result = p.publish(revision, assets, paths.__getitem__, before_create=lambda:pytest.fail('No draft'))
+    clipboard = p.prepare_clipboard_images(revision, assets, paths.__getitem__)
+    assert result.status == 'failed' and result.error == clipboard['error']
+    assert not result.error['retryable']
+    assert result.error['details'] == {'stage':'preflight'}
+    if problem == 'animated_webp':
+        assert result.error['code'] == 'animated_webp_requires_gif'
+        assert '原始 GIF' in result.error['message']
+    else:
+        assert result.error['code'] == 'frozen_image_invalid'
 
 
 @pytest.mark.parametrize("transport_error", [TimeoutError('test-timeout'), IncompleteRead(b'{', 42)])

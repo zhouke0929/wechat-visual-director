@@ -468,7 +468,7 @@ export async function replacePreflightAsset(
   findingCode: string,
   blockId: string | null,
   file: File,
-): Promise<Pick<TaskDetail, "task" | "input_summary" | "progress" | "last_error">> {
+): Promise<Pick<TaskDetail, "task" | "input_summary" | "progress" | "last_error" | "video_posters">> {
   const form = new FormData();
   form.append("expected_task_version", String(task.version));
   if (blockId) form.append("block_id", blockId);
@@ -481,7 +481,7 @@ export async function replacePreflightAsset(
       body: form,
     },
   );
-  return parseResponse<Pick<TaskDetail, "task" | "input_summary" | "progress" | "last_error">>(response);
+  return parseResponse<Pick<TaskDetail, "task" | "input_summary" | "progress" | "last_error" | "video_posters">>(response);
 }
 
 export async function getTask(taskId: string): Promise<TaskDetail> {
@@ -804,11 +804,13 @@ export async function getPublicationRevisions(taskId: string): Promise<Publicati
 }
 
 export class DeliveryConflict extends Error {}
+export class ClipboardTooLarge extends Error {}
 
 async function parseDeliveryResponse<T>(response: Response): Promise<T> {
   if (response.status === 409) {
     const body = await response.json().catch(() => null);
     if (body?.error?.code === "version_conflict") throw new DeliveryConflict(body.error.message);
+    if (body?.error?.code === "clipboard_too_large") throw new ClipboardTooLarge(body.error.message);
     throw new Error(body?.error?.message ?? "交付失败，请检查预览后重试。");
   }
   return parseResponse<T>(response);

@@ -21,6 +21,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from .version import TASK_WORKFLOW_CONTRACT_VERSION, application_version, runtime_identity
 from .image_provider import IMAGE_PROVIDER_SETTINGS_SCHEMA_VERSION
+from .image_import import SOURCE_MIME_TYPES
 from .task_handoff import task_handoff
 from .onboarding import DEFAULT_PUBLIC_IP_ENDPOINTS, PublicIpProbe
 from .data_recovery import DATASET_DATABASE, DataRecoveryError, recover_dataset, scan_datasets
@@ -578,13 +579,7 @@ def _multipart_image(fields: dict[str, str], filename: str, content: bytes) -> t
             ]
         )
 
-    content_types = {
-        ".png": "image/png",
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".webp": "image/webp",
-    }
-    content_type = content_types.get(Path(filename).suffix.lower(), "application/octet-stream")
+    content_type = SOURCE_MIME_TYPES.get(Path(filename).suffix.lower(), "application/octet-stream")
     chunks.extend(
         [
             f"--{boundary}\r\n".encode(),
@@ -1303,8 +1298,8 @@ def _upload_source(args: argparse.Namespace, slot: dict[str, Any], value: str, v
     # Only explicit CLI arguments are files. Never resolve an article's src, even relative to the manuscript.
     path = Path(value)
     suffix = path.suffix.lower()
-    if value.replace("\\", "/").startswith("//") or "://" in value or suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
-        raise CliError("invalid_source_file", "请提供本地 PNG、JPEG 或 WebP 文件。")
+    if value.replace("\\", "/").startswith("//") or "://" in value or suffix not in SOURCE_MIME_TYPES:
+        raise CliError("invalid_source_file", "请提供本地 PNG、JPEG、WebP 或 GIF 文件。")
     try:
         if not path.is_file():
             raise FileNotFoundError

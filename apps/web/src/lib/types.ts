@@ -261,7 +261,7 @@ export type PreflightFinding = {
     asset_id: string;
     asset_role: "cover" | "body_image";
     content_url: string;
-    content_type: "image/png" | "image/jpeg" | "image/webp";
+    content_type: "image/png" | "image/jpeg" | "image/webp" | "image/gif";
     output_sha256: string;
     width: number;
     height: number;
@@ -283,7 +283,15 @@ export type PreflightReport = {
   draft_creation_allowed: boolean;
 };
 
+export type VideoPoster = {
+  block_id: string;
+  source_index: number;
+  caption: string;
+  content_url: string | null;
+};
+
 export type TaskDetail = {
+  video_posters?: VideoPoster[];
   review_path: string | null;
   task: Task;
   delivery_guard: DeliveryGuard | null;
@@ -569,6 +577,7 @@ export type CoverReuseSource = {
   source_id: string;
   label: string;
   content_url: string;
+  is_gif?: boolean;
 };
 
 export type CoverWorkspace = {
@@ -659,6 +668,7 @@ export type PublicationReadiness = {
 };
 
 export type PublicationRevision = {
+  video_posters?: VideoPoster[];
   id: string;
   task_id: string;
   revision_number: number;
@@ -671,6 +681,7 @@ export type PublicationRevision = {
     cover_count: number;
     source_image_count: number;
     planned_image_count: number;
+    body_gif_count?: number;
     brand_asset_count: number;
   };
   preflight_status: string;
@@ -828,6 +839,7 @@ export type PublicIpProbe = {
 };
 
 export type ClipboardPayload = {
+  video_poster_count?: number;
   schema_version: "clipboard_payload.v0.1";
   title: string;
   html: string;
@@ -836,6 +848,7 @@ export type ClipboardPayload = {
   warnings: string[];
   image_count?: number;
   image_transport?: "no_images" | "local_urls" | "wechat_hosted" | "embedded_data";
+  motion_warning?: string;
   html_bytes?: number;
 };
 

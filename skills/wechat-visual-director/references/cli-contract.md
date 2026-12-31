@@ -84,7 +84,8 @@
 & "{launcher}" task import-sources <task-id> --source-binding <context.source_binding> --expected-task-version <version> --source block-003 "C:\稿件\图一.png" --source block-005 "C:\稿件\图二.jpg" --json
 ```
 
-- 每处引用传一组 `--source`，同一文件出现两次就传两个图位。只传缺图位（`asset_id` 为空），除非用户明确要换已有原图。PNG、JPEG、WebP，至少 480×240，单张不超过 10 MiB。不要把原图交给 `image import`。
+- 每处引用传一组 `--source`，同一文件出现两次就传两个图位。只传缺图位（`asset_id` 为空），除非用户明确要换已有原图。正文原图支持 PNG、JPEG、WebP、GIF，至少 480×240，单张不超过 10 MiB。GIF 交原文件，不转码。不要把原图交给 `image import`。
+- 视频海报在 `context.source_images` 对应项有 `video_poster: true`。逐处核对，只给该图位传海报图片，不传 MP4。按原文顺序简短告知作者哪些海报要在公众号后台换成哪段原视频。旧核心不识别时，明确说明缺少提醒，不静默删掉视频引用。
 - 读 `summary` 和按原文排列的 `items`：`imported` 已导入，`replaced` 已更新，`unchanged` 内容相同，`already_present` 已有且本次未传。只补 `missing` 或 `failed`（看 `code`），不用重传成功项。缺图或部分失败退出码为 5，仍要读 JSON。
 - `version_conflict` 或 `next_action=refresh_context` 时，重读上下文核对原稿、图位和已保存的摘要，不直接重试或覆盖。其余情况用回执的 `expected_task_version` 继续；已有成稿不再 `task plan`，冻结稿不自动解锁。
 

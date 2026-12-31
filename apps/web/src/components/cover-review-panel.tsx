@@ -228,6 +228,7 @@ export function CoverReviewPanel({ taskId, busy, review, onGenerate, onFallback,
             {review.reuse_sources.map((source, index) => (
               <button disabled={Boolean(busy)} key={source.source_type + source.source_id} onClick={() => void onReuse(source)} type="button">
                 <img alt={`${source.source_type === "controlled_source_image" ? "原稿图片" : "正文配图"} ${index + 1}`} src={absoluteApiUrl(source.content_url)} />
+                {source.is_gif && <span>取首帧</span>}
               </button>
             ))}
           </div>

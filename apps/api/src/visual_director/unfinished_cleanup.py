@@ -89,7 +89,7 @@ def _blocked_tasks(db: sqlite3.Connection, cutoff: datetime) -> set[str]:
 
 def _image_size(repo: Repository, name: str, digest: str) -> int | None:
     # Only imports managed by this Workbench, never an original on the author's disk.
-    if not re.fullmatch(r"preflight-[0-9a-f-]{36}\.(?:jpg|jpeg|webp|png)", name):
+    if not re.fullmatch(r"preflight-[0-9a-f-]{36}\.(?:jpg|jpeg|webp|png|gif)", name):
         return None
     path = repo.image_asset_dir / name
     try:

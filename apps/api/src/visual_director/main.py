@@ -51,6 +51,7 @@ from .brand import brand_asset_path, load_brand_profile, public_brand_profile
 from .blind_review import BLIND_REVIEW_DIMENSIONS, BlindReviewDataset, load_blind_review_dataset
 from .parser import SOURCE_PARSER_VERSION, ParsedArticle, classify_article, legacy_notes_affect_output, parse_markdown
 from .preflight import PREFLIGHT_RULESET_VERSION, PREFLIGHT_SCHEMA_VERSION, blocks_draft, blocks_planning, run_preflight
+from .image_import import ImageImportError, inspect_upload
 from .image_provider import (
     DEFAULT_AGNES_ENDPOINT,
     DEFAULT_AGNES_MODEL,
@@ -154,6 +155,7 @@ from .onboarding import (
 from .delivery import (
     build_clipboard_payload,
     ClipboardPreparationError,
+    BundleAssetError,
     build_delivery_files,
     build_delivery_zip,
     extract_delivery_body,
@@ -508,9 +510,37 @@ def _cover_candidate_text_absence(candidate: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _working_video_posters(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """Match 配图审核 numbering, including ordinary or not-yet-imported originals."""
+    originals = (
+        finding for finding in report.get("findings", [])
+        if finding.get("resolution_policy") == "REPLACE_ASSET" and finding.get("block_id")
+    )
+    return [
+        {
+            "block_id": finding["block_id"],
+            "source_index": index,
+            "caption": finding["details"]["video_poster_caption"],
+            "content_url": (finding.get("resolution_evidence") or {}).get("content_url"),
+        }
+        for index, finding in enumerate(originals, start=1)
+        if "video_poster_caption" in (finding.get("details") or {})
+    ]
+
+
 def _public_publication_revision(revision: dict[str, Any], *, suggested_draft_slot: str) -> dict[str, Any]:
     manifest = revision["asset_manifest"]
     roles = [item["asset_role"] for item in manifest.get("items", [])]
+    originals = (item for item in manifest.get("items", []) if item["asset_role"] == "source_body_image")
+    posters = [
+        {
+            "block_id": item["block_id"],
+            "source_index": index,
+            "caption": item["video_poster_caption"],
+            "content_url": f'/api/v1/publication-assets/{item["id"]}/content',
+        }
+        for index, item in enumerate(originals, start=1) if "video_poster_caption" in item
+    ]
     preflight_status = revision["compatibility_report"].get("preflight_status", "PASS")
     return {
         key: value
@@ -518,12 +548,17 @@ def _public_publication_revision(revision: dict[str, Any], *, suggested_draft_sl
         if key not in {"frozen_html", "visual_plan", "asset_manifest"}
     } | {
         "title": revision["metadata"]["title"],
+        **({"video_posters": posters} if posters else {}),
         "preflight_status": preflight_status,
         "compatibility_status": revision["compatibility_report"]["status"],
         "asset_summary": {
             "cover_count": roles.count("cover"),
             "source_image_count": roles.count("source_body_image"),
             "planned_image_count": roles.count("planned_image"),
+            "body_gif_count": sum(
+                item["asset_role"] in {"source_body_image", "planned_image"} and item.get("content_type") == "image/gif"
+                for item in manifest.get("items", [])
+            ),
             "brand_asset_count": roles.count("brand_cta"),
         },
         "preview_url": f'/api/v1/publication-revisions/{revision["id"]}/content',
@@ -551,7 +586,10 @@ def _source_image_inventory(parsed: ParsedArticle, report: dict[str, Any]) -> li
     for block in parsed.blocks:
         if block.type != "image_reference" or block.id not in by_block:
             continue
-        items.append({"block_id": block.id, "finding_code": by_block[block.id]["code"]})
+        items.append({
+            "block_id": block.id, "finding_code": by_block[block.id]["code"],
+            **({"video_poster": True} if block.content.get("video_poster") else {}),
+        })
     return items
 
 
@@ -1198,6 +1236,7 @@ def create_app(
             if body_only:
                 document = extract_delivery_body(document)
             asset_sources: list[dict[str, Any]] = []
+            posters = {item["block_id"]: item["caption"] for item in _working_video_posters(report)}
 
             def add_path_asset(
                 *,
@@ -1215,10 +1254,17 @@ def create_app(
                 expected_digest: str | None = None,
             ) -> None:
                 try:
-                    content = path.read_bytes()
+                    # Only freezing needs a snapshot of every file. Readiness
+                    # and working copy can hash one at a time; copy checks the
+                    # digest again when it reads each image within its budget.
+                    if freeze is not None:
+                        content = path.read_bytes()
+                        digest = hashlib.sha256(content).hexdigest()
+                    else:
+                        with path.open("rb") as stream:
+                            digest = hashlib.file_digest(stream, "sha256").hexdigest()
                 except OSError as exc:
                     raise VersionConflictError("图片文件已变化，请查看新版后再试。") from exc
-                digest = hashlib.sha256(content).hexdigest()
                 if expected_digest is not None and digest != expected_digest:
                     raise VersionConflictError("图片文件与确认时不一致，请重新选择图片。")
                 asset_sources.append(
@@ -1229,9 +1275,10 @@ def create_app(
                         "source_resource_id": resource_id,
                         "source_url": source_url,
                         "block_id": block_id,
+                        **({"video_poster_caption": posters[block_id]} if block_id in posters else {}),
                         "image_slot_id": image_slot_id,
                         "path": path,
-                        "content": content,
+                        **({"content": content} if freeze is not None else {}),
                         "content_type": content_type,
                         "output_sha256": digest,
                         "width": width,
@@ -1252,7 +1299,10 @@ def create_app(
                     width=int(cover_asset["width"]),
                     height=int(cover_asset["height"]),
                 )
-            for block_id, asset in replacement_by_block.items():
+            # Preserve article order even if images were supplied in a different order.
+            for source_block in source_blocks:
+                block_id = source_block.id
+                asset = replacement_by_block[block_id]
                 path, content_type = repository.get_preflight_asset(asset["id"])
                 add_path_asset(
                     token=f"source-{block_id}",
@@ -1289,8 +1339,9 @@ def create_app(
                 asset["block_id"] or asset["image_slot_id"]: asset["source_url"]
                 for asset in asset_sources if asset["asset_role"] in {"source_body_image", "planned_image"}
             }
-            if not images_match_article(document, parsed, plan, body_sources,
-                                        legacy=source_version(task) < 3):
+            if len(replacement_by_block) != len(source_blocks) or not images_match_article(
+                document, parsed, plan, body_sources, legacy=source_version(task) < 3,
+            ):
                 block("image_placement_mismatch", image_mismatch, "plan", plan["id"], "rerender_theme")
                 checks["assets_complete"] = "blocking"
             if cta_path is not None:
@@ -2426,8 +2477,10 @@ def create_app(
     def task_detail(task_id: str) -> dict[str, Any]:
         snapshot = repository.delivery_snapshot(task_id)
         task = snapshot.task
+        posters = _working_video_posters(task["input_summary"].get("preflight_report") or {})
         return {
             "task": _public_task(task),
+            **({"video_posters": posters} if posters else {}),
             "delivery_guard": snapshot.guard,
             "progress": task["progress"],
             "input_summary": task["input_summary"],
@@ -2682,7 +2735,8 @@ def create_app(
                 {"frozen_html": prepared["frozen_html"], "metadata": {"title": prepared["task"]["title"]}},
                 assets,
                 lambda asset_id: f"asset://{asset_id}",
-                read_asset=lambda asset_id: (by_id[asset_id]["content"], by_id[asset_id]["content_type"]),
+                read_asset=lambda asset_id: (by_id[asset_id].get("path") or by_id[asset_id]["content"],
+                                             by_id[asset_id]["content_type"]),
             )
             # Recheck after building the clipboard. Even legacy callers now have a body hash.
             if not repository.delivery_snapshot(task_id).matches_body(prepared["snapshot"].guard):
@@ -2727,7 +2781,10 @@ def create_app(
     def download_publication_bundle(revision_id: str) -> Response:
         revision = repository.get_publication_revision(revision_id)
         assets = repository.list_publication_assets(revision_id)
-        files = build_delivery_files(revision, assets, repository.get_publication_asset)
+        try:
+            files = build_delivery_files(revision, assets, repository.get_publication_asset)
+        except (BundleAssetError, NotFoundError):
+            return _error(409, "frozen_image_invalid", "图片缺失或与定稿不符，未生成交付包。请检查图片后重新保存最终版本。")
         archive = build_delivery_zip(files)
         return Response(
             content=archive,
@@ -2965,15 +3022,11 @@ def create_app(
         if len(content) > 10 * 1024 * 1024:
             return _error(413, "image_too_large", "单张图片不能超过 10MB")
         try:
-            with Image.open(BytesIO(content)) as image:
-                image.verify()
-            with Image.open(BytesIO(content)) as image:
-                width, height = image.size
-                image_format = (image.format or "").upper()
-                if image_format in {"PNG", "JPEG", "WEBP"}:
-                    image.load()  # verify() alone does not decode a truncated JPEG or corrupt pixel stream.
-        except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Image.DecompressionBombError):
-            return _error(422, "invalid_image", "上传文件不是有效图片")
+            width, height, content_type, extension = await run_in_threadpool(
+                inspect_upload, content, allow_gif=finding_code in {"source_image_requires_import", "placeholder_image"},
+            )
+        except ImageImportError as exc:
+            return _error(exc.status, exc.code, str(exc))
         if width < 480 or height < 240:
             return _error(
                 422,
@@ -2981,14 +3034,6 @@ def create_app(
                 "图片尺寸过小，宽度至少 480px、高度至少 240px",
                 details={"width": width, "height": height},
             )
-        format_map = {
-            "PNG": ("image/png", ".png"),
-            "JPEG": ("image/jpeg", ".jpg"),
-            "WEBP": ("image/webp", ".webp"),
-        }
-        if image_format not in format_map:
-            return _error(415, "unsupported_image_type", "只支持 PNG、JPEG 和 WEBP")
-        content_type, extension = format_map[image_format]
         try:
             task = repository.replace_preflight_asset(
                 task_id=task_id,
@@ -3748,6 +3793,7 @@ def create_app(
                 "source_id": asset["id"],
                 "label": "原稿受控图片" if kind == "controlled_source_image" else f"已采纳正文配图 · {position}",
                 "content_url": asset["content_url"],
+                **({"is_gif": True} if asset.get("content_type") == "image/gif" else {}),
             }
             for kind, position, asset in body_images(replacements, repository.list_image_slot_states(task_id, plan_id))
             if asset is not None
@@ -4832,25 +4878,15 @@ def create_app(
         task, _, _, image_slot = image_slot_for_plan(task_id, plan_id, image_slot_id)
         parsed = parsed_task_article(task)
         source_fingerprint = image_source_fingerprint(parsed, image_slot)
-        content = await image_file.read()
+        content = await image_file.read(8 * 1024 * 1024 + 1)
         if len(content) > 8 * 1024 * 1024:
             return _error(413, "image_too_large", "替换图片不能超过 8MB")
         try:
-            with Image.open(BytesIO(content)) as image:
-                image.verify()
-            with Image.open(BytesIO(content)) as image:
-                width, height = image.size
-                image_format = (image.format or "").upper()
-        except (UnidentifiedImageError, OSError):
-            return _error(422, "invalid_image", "上传文件不是有效图片")
-        format_map = {
-            "PNG": ("image/png", ".png"),
-            "JPEG": ("image/jpeg", ".jpg"),
-            "WEBP": ("image/webp", ".webp"),
-        }
-        if image_format not in format_map:
-            return _error(415, "unsupported_image_type", "只支持 PNG、JPEG 和 WEBP")
-        content_type, extension = format_map[image_format]
+            width, height, content_type, extension = await run_in_threadpool(
+                inspect_upload, content, allow_gif=True,
+            )
+        except ImageImportError as exc:
+            return _error(exc.status, exc.code, str(exc))
         expected_ratio = 4 / 3 if image_slot["aspect_ratio"] == "4:3" else 16 / 9
         actual_ratio = width / height
         ratio_valid = abs(actual_ratio - expected_ratio) / expected_ratio <= 0.08

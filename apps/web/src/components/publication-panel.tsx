@@ -6,6 +6,7 @@ import { metadataPending, sameDraft } from "@/lib/edit-guards";
 import { listLocalEdits, localEditPrefix, newEditId } from "@/lib/local-edits";
 import { ArticlePreviewViewport } from "@/components/article-preview-viewport";
 import { ResilientPreviewFrame } from "@/components/resilient-preview-frame";
+import { VideoPosterNote } from "@/components/video-poster-note";
 import type {
   DraftOperation,
   PublicationBlocker,
@@ -304,6 +305,7 @@ export function PublicationPanel({
               <div><dt>摘要</dt><dd>{revision.metadata.digest || "由公众号后台自动处理"}</dd></div>
               <div><dt>版本</dt><dd>R{String(revision.revision_number).padStart(2, "0")} · {revision.frozen_html_hash.slice(0, 10)}</dd></div>
             </dl>
+            <VideoPosterNote posters={revision.video_posters} />
 
             {operation ? (
               <>
@@ -391,12 +393,14 @@ export function PublicationPanel({
               <div className="delivery-action-stack delivery-fallback-stack" role="region" aria-label="复制备用方式">
                 <strong>复制遇到问题？</strong>
                 <p>请先根据错误提示检查浏览器剪贴板权限或图片大小。浏览器需允许图文复制；下载交付包不依赖剪贴板权限。</p>
-                <p>{publisher?.ready
-                  ? "如果需要改用公众号图片地址，可以先上传图片再复制。这会使用已配置的公众号连接，不会创建草稿；仍需浏览器允许图文复制。"
+                <p id="copy-upload-notice">{publisher?.ready
+                  ? revision.asset_summary.body_gif_count
+                    ? "上传后，正文 GIF 会保存到微信公众号素材库。此操作只上传图片，不创建草稿。"
+                    : "如果需要改用公众号图片地址，可以先上传图片再复制。这会使用已配置的公众号连接，不会创建草稿；仍需浏览器允许图文复制。"
                   : "如果图片过大，可以缩小图片后重试，或下载交付包后分别导入正文与图片。"}</p>
                 {publisher?.ready ? (
                   <div className="delivery-action-row">
-                    <button disabled={Boolean(busy)} onClick={() => onCopy(true)} type="button">上传图片后复制</button>
+                    <button aria-describedby="copy-upload-notice" disabled={Boolean(busy)} onClick={() => onCopy(true)} type="button">上传图片后复制</button>
                   </div>
                 ) : null}
               </div>

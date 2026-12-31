@@ -1,7 +1,9 @@
 import type { PreflightFinding } from "@/lib/types";
 
+export const BODY_IMAGE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif";
+
 type Props = {
-  missing: ReturnType<typeof pendingSourceImages>;
+  missing: ReturnType<typeof sourceImageImports>["missing"];
   busyBlockId: string | null;
   onImport: (finding: PreflightFinding, file: File) => Promise<void>;
 };
@@ -16,10 +18,12 @@ function filenameOf(source: unknown) {
   }
 }
 
-export function pendingSourceImages(findings: PreflightFinding[]) {
-  return findings.filter((finding) => finding.resolution_policy === "REPLACE_ASSET" && finding.block_id)
-    .map((finding, i) => ({ finding, title: `原稿图片 ${i + 1}`, filename: filenameOf(finding.details?.source) }))
-    .filter(({ finding }) => !finding.resolved_at);
+export function sourceImageImports(findings: PreflightFinding[]) {
+  const sources = findings.filter((finding) => finding.resolution_policy === "REPLACE_ASSET" && finding.block_id);
+  const missing = sources.flatMap((finding, i) => finding.resolved_at ? [] : [
+    { finding, title: `原稿图片 ${i + 1}`, filename: filenameOf(finding.details?.source) },
+  ]);
+  return { missing, total: sources.length };
 }
 
 export function SourceImageImports({ missing, busyBlockId, onImport }: Props) {
@@ -36,7 +40,7 @@ export function SourceImageImports({ missing, busyBlockId, onImport }: Props) {
             <label className={`workspace-button image-upload-button${busyBlockId ? " disabled" : ""}`}>
               {busyBlockId === finding.block_id ? "上传中…" : "上传原图"}
               <input
-                accept="image/png,image/jpeg,image/webp"
+                accept={BODY_IMAGE_ACCEPT}
                 aria-label={`上传${title}${filename ? `：${filename}` : ""}`}
                 disabled={Boolean(busyBlockId)}
                 onChange={(event) => {
@@ -47,7 +51,7 @@ export function SourceImageImports({ missing, busyBlockId, onImport }: Props) {
                 type="file"
               />
             </label>
-            <small>PNG / JPG / WebP，至少 480 × 240 像素</small>
+            <small>PNG/JPG/WebP/GIF，至少 480×240 像素</small>
           </div>
         );
       })}

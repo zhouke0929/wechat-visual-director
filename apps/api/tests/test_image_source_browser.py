@@ -1,10 +1,14 @@
 """Check per-image review actions and the source binding after an edit."""
 
+import base64
+
 import httpx
 import pytest
 
 from test_agent_image_authority import authored_brief
 from test_api_workflow import _png_bytes
+from test_delivery_guard_browser import _copy, _freeze
+from test_embedded_clipboard import motion_bytes
 from test_image_source_binding import article, returned
 from test_inline_blur_browser import blur_task, live_page  # noqa: F401 - isolated Workbench
 from test_inline_integrity_browser import blur
@@ -16,34 +20,37 @@ RAIN = "窗外下起了大雨。"
 SCENE = "午后阳光穿过窗棂，落在一把木椅的椅背上。"
 
 
-@pytest.fixture
-def scene(blur_task, live_page):
-    page, pw = live_page
-    base = blur_task[0]
-    source = f"# 窗边\n\n{CHAIR}\n\n这是另一段。"
+def _plan(page, base, source, intents):
     api = base + "/api/v1/article-tasks"
     task = page.request.post(api, multipart={
         "markdown_file": {"name": "window.md", "mimeType": "text/markdown", "buffer": source.encode()},
     }).json()["task"]
     url = f'{api}/{task["id"]}'
     context = page.request.get(url + "/editorial-brief/context").json()["context"]
-    brief = authored_brief([{
-        "anchor_block_id": "block-002", "source_block_ids": ["block-002"], "purpose": "atmosphere",
-        "necessity": "optional", "aspect_ratio": "4:3", "visual_metaphor": SCENE,
-        "forbidden_elements": ["text_in_model_image", "qr_code", "logo"],
-    }])
+    brief = authored_brief(intents)
     brief["source_binding"] = context["source_binding"]
     brief["article"]["article_type"] = context["planner_input"]["requested_article_type"]
     result = page.request.post(url + "/generate-plans", data={
         "mode": "start", "planner": "host_agent", "expected_task_version": task["version"], "editorial_brief": brief,
     })
     assert result.ok, result.text()
+    return url, base + result.json()["review_path"]
+
+
+@pytest.fixture
+def scene(blur_task, live_page):
+    page, pw = live_page
+    url, review = _plan(page, blur_task[0], f"# 窗边\n\n{CHAIR}\n\n这是另一段。", [{
+        "anchor_block_id": "block-002", "source_block_ids": ["block-002"], "purpose": "atmosphere",
+        "necessity": "optional", "aspect_ratio": "4:3", "visual_metaphor": SCENE,
+        "forbidden_elements": ["text_in_model_image", "qr_code", "logo"],
+    }])
     plan_id = page.request.get(url + "/plans").json()["selected_plan_id"]
     slots = f"{url}/plans/{plan_id}/image-slots"
     requests = []
     page.on("request", lambda r: requests.append(r.post_data_json)
             if r.method == "POST" and r.url.startswith(slots + "/") and r.url.endswith("/generate") else None)
-    page.goto(base + result.json()["review_path"], wait_until="networkidle")
+    page.goto(review, wait_until="networkidle")
     page.get_by_role("tab", name="内容校对", exact=True).click()
     return page, pw, slots, requests
 
@@ -144,7 +151,8 @@ class TestImageApi:
         assert "reuse_scene_for_source" not in request
 
 
-def test_changed_source_without_image_api_still_allows_skip_and_upload(scene):
+@pytest.mark.parametrize("fmt", ["png", "gif"])
+def test_changed_source_without_image_api_still_allows_skip_and_upload(scene, fmt):
     page, pw, slots, requests = scene
     edit(page, "block-002", RAIN)
     page.get_by_role("tab", name="配图审核").click()
@@ -155,12 +163,106 @@ def test_changed_source_without_image_api_still_allows_skip_and_upload(scene):
         page.get_by_role("button", name="跳过此处").click()
     assert skipped.value.ok, skipped.value.text()
     pw.expect(page.get_by_role("button", name="已跳过")).to_be_visible()
+    control = page.locator(".image-upload-button input")
+    assert f"image/{fmt}" in control.get_attribute("accept").split(",")
+    data = _png_bytes() if fmt == "png" else motion_bytes("GIF", ["red", "blue"])
     with page.expect_response(slots + "/*/replace") as uploaded:
-        page.locator(".image-upload-button input").set_input_files(
-            {"name": "rain.png", "mimeType": "image/png", "buffer": _png_bytes()}
-        )
+        control.set_input_files({"name": f"rain.{fmt}", "mimeType": f"image/{fmt}", "buffer": data})
     assert uploaded.value.ok, uploaded.value.text()
     slot, = page.request.get(slots).json()["items"]
     assert slot["source_status"] == "source_changed"
     assert slot["state"]["selected_candidate_id"]
     assert not requests
+
+
+def _check_widths(page, control):
+    desktop = page.viewport_size
+    for width in (375, desktop["width"]):
+        page.set_viewport_size({**desktop, "width": width})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert control.evaluate("el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth")
+
+
+@pytest.mark.parametrize("fmt", ["gif", "webp"])
+def test_original_motion_without_planned_slots_and_local_copy(blur_task, live_page, fmt):
+    page, pw = live_page
+    url, review = _plan(page, blur_task[0], f"# 窗边\n\n{CHAIR}\n\n![清晨](./morning.{fmt})", [])
+    page.goto(review, wait_until="networkidle")
+    tab = page.get_by_role("tab", name="配图审核")
+    pw.expect(tab).to_contain_text("1 张原图待导入")
+    tab.click()
+    _check_widths(page, page.get_by_role("region", name="待导入的原稿图片"))
+    original = page.get_by_role("region", name="待导入的原稿图片").locator("input")
+    assert f"image/{fmt}" in original.get_attribute("accept").split(",")
+    data = motion_bytes(fmt.upper(), ["green", "blue"])
+    with page.expect_response("**/source_image_requires_import/replace-asset") as uploaded:
+        original.set_input_files({"name": f"morning.{fmt}", "mimeType": f"image/{fmt}", "buffer": data})
+    assert uploaded.value.ok, uploaded.value.text()
+    pw.expect(tab.locator("small")).to_have_text("1 张原图")
+    # _copy exercises the real ClipboardItem; it never changes the OS clipboard.
+    copied = _copy(page, url)
+    assert copied.ok, copied.text()
+    toast = page.locator(".toast-success")
+    pw.expect(toast).to_contain_text("图文已复制")
+    assert f"data:image/{fmt};base64," + base64.b64encode(data).decode() in page.evaluate("window.copied")
+    if fmt == "webp":
+        pw.expect(toast).to_contain_text("动画 WebP")
+        return
+    pw.expect(toast).not_to_contain_text("动画 WebP")
+    _check_gif_cover_and_fallback(page, pw, url)
+
+
+def _check_gif_cover_and_fallback(page, pw, url):
+    page.get_by_role("tab", name="文章封面").click()
+    reuse = page.get_by_role("button", name="原稿图片 1 取首帧")
+    pw.expect(reuse).to_be_visible()
+    _check_widths(page, reuse)
+    cover = page.get_by_label("上传并采用")
+    assert "image/gif" not in cover.get_attribute("accept").split(",")
+    with page.expect_response("**/missing_cover/replace-asset") as replaced:
+        cover.set_input_files({"name": "cover.png", "mimeType": "image/png", "buffer": _png_bytes(900, 383)})
+    assert replaced.value.ok, replaced.value.text()
+    frozen = _freeze(page, url)
+    assert frozen.ok, frozen.text()
+    assert frozen.json()["revision"]["asset_summary"]["body_gif_count"] == 1
+
+    # Simulate configured WeChat and a local size limit, never make an external request.
+    uploads = []
+
+    def simulate_upload(route):
+        uploads.append(route.request.method)
+        route.fulfill(json={"html": "<p>模拟图文</p>", "text": "模拟图文", "warnings": []})
+
+    page.route("**/publishers/wechat/status", lambda route: route.fulfill(json={"ready": True}))
+    page.route("**/clipboard/wechat", simulate_upload)
+    page.route("**/clipboard", _too_large)
+    page.reload(wait_until="networkidle")
+    page.evaluate("() => Object.defineProperty(navigator.clipboard, 'write', {value:async () => {}})")
+    page.get_by_role("button", name="复制图文", exact=True).click()
+    fallback = page.get_by_role("region", name="复制备用方式")
+    pw.expect(fallback).to_contain_text("正文 GIF 会保存到微信公众号素材库")
+    upload = fallback.get_by_role("button", name="上传图片后复制")
+    pw.expect(upload).to_be_enabled()
+    _check_widths(page, fallback)
+    assert not uploads
+    upload.click()
+    pw.expect(fallback).to_have_count(0)
+    pw.expect(page.locator(".toast-success")).to_contain_text("图文已复制")
+    assert uploads == ["POST"]
+
+
+def _too_large(route):
+    route.fulfill(status=409, json={"error": {"code": "clipboard_too_large", "message": "图文过大"}})
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_oversize_working_copy_offers_only_available_exit(blur_task, live_page, ready):
+    page, pw = live_page
+    url = blur_task[0] + blur_task[1]
+    if ready:
+        page.route("**/publishers/wechat/status", lambda route: route.fulfill(json={"ready": True}))
+        page.reload(wait_until="networkidle")
+    page.route(url + "/clipboard?*", _too_large)
+    assert _copy(page, url).status == 409
+    pw.expect(page.locator(".toast-error")).to_contain_text("创建公众号草稿" if ready else "下载交付包")
+    assert not page.evaluate("Boolean(window.copied)")

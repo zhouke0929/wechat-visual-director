@@ -76,9 +76,10 @@ button.media-primary:hover:not(:disabled) { background: #0a5c56; color: white; }
 .cover-desk > .cover-choices { padding-top: 0; }
 .cover-desk > .cover-choices > header { margin-bottom: 4px; }
 .cover-source-strip > div { display: flex; gap: 9px; overflow-x: auto; padding: 3px; }
-.cover-source-strip button { width: 106px; height: 68px; padding: 2px; flex: 0 0 auto; border: 1px solid var(--line); background: var(--surface); }
+.cover-source-strip button { position: relative; width: 106px; height: 68px; padding: 2px; flex: 0 0 auto; border: 1px solid var(--line); background: var(--surface); }
 .cover-source-strip button:hover:not(:disabled) { border-color: var(--teal); }
 .cover-source-strip img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.cover-source-strip button span { position: absolute; left: 2px; bottom: 2px; padding: 2px 5px; background: var(--ink); color: var(--surface); font-size: var(--media-note); line-height: 1.5; }
 .cover-crop-frame { position: relative; aspect-ratio: 5 / 4; overflow: hidden; background: #e5e2d9; }
 .cover-crop-frame img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .cover-display-area { position: absolute; left: calc(50% + var(--cover-display-x)); top: calc(50% + var(--cover-display-y)); width: var(--cover-display-width); aspect-ratio: 900 / 383; box-sizing: border-box; transform: translate(-50%, -50%); border: 2px solid rgba(255,255,255,.96); box-shadow: 0 0 0 999px rgba(17,34,31,.2), inset 0 0 0 1px rgba(17,34,31,.22); pointer-events: none; }

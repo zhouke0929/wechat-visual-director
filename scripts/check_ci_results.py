@@ -17,6 +17,9 @@ REQUIRED = {p.stem for p in API_TESTS.glob("test_*_browser.py")} | {
     "test_theme_pack_conflicts", "test_theme_replace_journey", "test_theme_import_cli",
     "test_render_change_scope", "test_browser_server",
     "test_light_edit_rules", "test_light_edit_workflow", "test_cli_light_edits",
+    "test_article_images", "test_source_compatibility",
+    "test_source_asset_retry", "test_source_import_workflow", "test_embedded_clipboard",
+    "test_wechat_clipboard", "test_wechat_upload_recovery",
 }
 
 

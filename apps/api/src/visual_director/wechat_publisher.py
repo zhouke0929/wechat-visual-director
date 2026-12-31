@@ -26,6 +26,8 @@ from .theme_delivery import legacy_drawing_present
 TOKEN_ENDPOINT = "https://api.weixin.qq.com/cgi-bin/token"
 API_BASE = "https://api.weixin.qq.com/cgi-bin"
 TOKEN_REJECTION_CODES = {40001, 40014, 42001}
+MATERIAL_ENDPOINT = "material/add_material"
+BODY_IMAGE_ENDPOINT = "media/uploadimg"
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,94 @@ class WechatPublishResult:
     status: str
     media_id: str | None
     error: dict[str, Any] | None
+
+
+class _LocalDeliveryError(ValueError):
+    def __init__(
+        self,
+        code: str = "frozen_image_invalid",
+        message: str = "图片缺失或与定稿不符，请检查图片后重新保存最终版本。",
+        *,
+        stage: str = "preflight",
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.stage = stage
+
+
+@dataclass(frozen=True)
+class _ImageUpload:
+    asset: dict[str, Any]
+    path: Path
+    digest: str
+    endpoint: str
+    filename: str
+    content_type: str
+    convert_webp: bool
+
+    def read(self) -> bytes:
+        # Never retain the entire article in memory. Check again after preflight
+        # in case an asset changed while waiting for WeChat or another upload.
+        try:
+            content = self.path.read_bytes()
+            if hashlib.sha256(content).hexdigest() != self.digest:
+                raise _LocalDeliveryError()
+            if not self.convert_webp:
+                return content
+            with Image.open(BytesIO(content)) as image:
+                image = ImageOps.exif_transpose(image)
+                mode = "RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB"
+                output = BytesIO()
+                image.convert(mode).save(output, format="PNG", optimize=True)
+                return output.getvalue()
+        except (OSError, Image.DecompressionBombError) as exc:
+            raise _LocalDeliveryError() from exc
+
+
+def _plan_uploads(
+    assets: list[dict[str, Any]],
+    read_asset: Callable[[str], tuple[Path, str]],
+    *,
+    clipboard: bool,
+) -> list[_ImageUpload]:
+    """Check every selected frozen file before obtaining a token or uploading any file."""
+    uploads = []
+    try:
+        for asset in assets:
+            path, mime = read_asset(asset["id"])
+            filename = Path(asset.get("relative_filename") or path.name)
+            with path.open("rb") as stream:
+                header = stream.read(12)
+                stream.seek(0)
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if asset.get("output_sha256") and digest != asset["output_sha256"]:
+                raise _LocalDeliveryError()
+            gif = header[:6] in (b"GIF87a", b"GIF89a")
+            webp = header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+            if gif:
+                if asset["asset_role"] == "cover":
+                    raise _LocalDeliveryError("gif_cover_unsupported", "请使用静态封面后重新保存最终版本。")
+                filename, mime = filename.with_suffix(".gif"), "image/gif"
+            elif webp:
+                with Image.open(path) as image:
+                    if image.is_animated:
+                        raise _LocalDeliveryError(
+                            "animated_webp_requires_gif",
+                            "这篇稿含动画 WebP，本次未上传。请换回原始 GIF，或改用静态图片后重新保存最终版本。",
+                        )
+                    image.load()
+                filename, mime = filename.with_suffix(".png"), "image/png"
+            elif mime.lower() in {"image/webp", "image/gif"} or filename.suffix.lower() in {".webp", ".gif"}:
+                raise _LocalDeliveryError()
+            # Keep uploadimg for static clipboard images. Both GIF flows use the
+            # original file and permanent image URL tested with draft/add.
+            endpoint = BODY_IMAGE_ENDPOINT if clipboard and not gif else MATERIAL_ENDPOINT
+            uploads.append(_ImageUpload(asset, path, digest, endpoint, filename.name, mime, webp))
+    except _LocalDeliveryError:
+        raise
+    except (OSError, LookupError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise _LocalDeliveryError() from exc
+    return uploads
 
 
 class WechatApiError(RuntimeError):
@@ -80,35 +170,20 @@ class WechatDraftPublisher:
         self._image_cache_set = image_cache_set
         self._image_upload_lock = threading.RLock()
 
-    def _upload_cached_image(self, token: str, asset: dict[str, Any], path: Path, content_type: str, *, clipboard: bool = False) -> tuple[dict[str, Any], str]:
-        content = path.read_bytes()
-        digest = hashlib.sha256(content).hexdigest()
-        if asset.get("output_sha256") and digest != asset["output_sha256"]:
-            raise ValueError("冻结图片校验失败，请重新确认最终版本")
-        app_id, _, _ = self._credentials()
-        purpose = "cover" if asset["asset_role"] == "cover" else "body"
-        key = hashlib.sha256(f"{self.api_base}|{app_id}|{purpose}|{digest}".encode()).hexdigest()
+    def _upload_cached_image(self, token: str, upload: _ImageUpload, app_id: str | None) -> tuple[dict[str, Any], str]:
+        purpose = "cover" if upload.asset["asset_role"] == "cover" else "body"
+        # The old cache omitted the endpoint; do not consume those entries. An
+        # uploadimg URL is not a permanent material, nor a valid cover receipt.
+        identity = f"{self.api_base}/{upload.endpoint}|{app_id}|{purpose}|{upload.content_type}|{upload.digest}"
+        key = hashlib.sha256(identity.encode()).hexdigest()
         with self._image_upload_lock:
             cached = (self._image_cache_get(key) if self._image_cache_get else self._image_cache.get(key)) if app_id else None
             if cached and cached["expires_at"] > self.clock():
                 return cached["result"], token
-            filename = str(asset.get("relative_filename") or path.name)
-            filename, content_type, content = self._prepare_upload_image(filename, content_type, content)
-            if clipboard:
-                body, multipart_type = self._multipart_image(filename, content_type, content)
-                def send(current_token: str) -> dict[str, Any]:
-                    endpoint = f"{self.api_base}/media/uploadimg?{urllib.parse.urlencode({'access_token': current_token})}"
-                    request = urllib.request.Request(endpoint, data=body, headers={"Content-Type": multipart_type}, method="POST")
-                    return self._open_json(request, stage="upload_image")
-                try:
-                    uploaded = send(token)
-                except WechatApiError as error:
-                    if error.errcode not in TOKEN_REJECTION_CODES:
-                        raise
-                    token = self._refresh_rejected_token(token)
-                    uploaded = send(token)
-            else:
-                uploaded, token = self._upload_image_with_token_refresh(token, filename=filename, content_type=content_type, content=content)
+            uploaded, token = self._upload_image_with_token_refresh(
+                token, app_id=app_id, endpoint=upload.endpoint, filename=upload.filename,
+                content_type=upload.content_type, content=upload.read(),
+            )
             url = urllib.parse.urlsplit(str(uploaded.get("url") or ""))
             if url.scheme not in {"http", "https"} or not url.hostname or (purpose == "cover" and not uploaded.get("media_id")):
                 raise ValueError("微信未返回有效图片地址，请重试图片准备")
@@ -126,7 +201,7 @@ class WechatDraftPublisher:
         if legacy_drawing_present(revision.get("frozen_html", "")):
             return {"error": {"code": "theme_delivery_refresh_required", "message": "请先更新主题渲染并重新确认最终版本", "retryable": False}}
         # Only upload assets actually used by the copied body; exclude cover/unused files.
-        body = extract_delivery_body(revision["frozen_html"])
+        body = extract_delivery_body(_responsive_delivery_document(revision["frozen_html"]))
         sources = set(DeliveryMarkup(body).image_sources)
         selected = [a for a in assets if a["asset_role"] != "cover" and f'asset://{a["asset_token"]}' in sources]
         if sources - {f'asset://{a["asset_token"]}' for a in selected}:
@@ -137,11 +212,12 @@ class WechatDraftPublisher:
             return {"error": {"code": "wechat_publisher_not_ready", "message": "带图复制需要在本地设置中配置微信公众号连接；也可下载交付包手动上传图片。", "retryable": True}}
         urls: dict[str, str] = {}
         try:
-            token = self._access_token()
-            for asset in selected:
-                path, content_type = read_asset(asset["id"])
-                uploaded, token = self._upload_cached_image(token, asset, path, content_type, clipboard=True)
-                urls[asset["id"]] = uploaded["url"]
+            app_id = self._credentials()[0]
+            uploads = _plan_uploads(selected, read_asset, clipboard=True)
+            token = self._access_token(expected_app_id=app_id)
+            for upload in uploads:
+                uploaded, token = self._upload_cached_image(token, upload, app_id)
+                urls[upload.asset["id"]] = uploaded["url"]
         except (WechatApiError, urllib.error.URLError, TimeoutError, OSError, ValueError, HTTPException) as error:
             result = self._classified_error(error, stage="upload_image")
             return {"error": result.error}
@@ -242,31 +318,29 @@ class WechatDraftPublisher:
             raise WechatApiError(code, str(payload.get("errmsg") or "WeChat API error"), stage=stage)
         return payload
 
-    def _access_token(self, *, force_refresh: bool = False) -> str:
+    def _access_token(self, *, expected_app_id: str | None = None, rejected_token: str | None = None) -> str:
         # A concurrent upload must not race another refresh in this process.
         with self._token_lock:
-            return self._fetch_access_token(force_refresh=force_refresh)
+            app_id, app_secret, _ = self._credentials()
+            if expected_app_id is not None and app_id != expected_app_id:
+                raise _LocalDeliveryError(
+                    "wechat_account_changed", "公众号配置已切换，已停止本次操作。请核对公众号后重试。",
+                    stage="token",
+                )
+            if not app_id or not app_secret:
+                raise WechatApiError(None, "微信公众号 AppID 或 AppSecret 未配置", stage="token")
+            # Reuse a concurrent refresh only for this account, never the rejected token.
+            cached = self._token_cache.get(app_id)
+            if cached and cached[0] != rejected_token and cached[1] > self.clock() + 120:
+                return cached[0]
+            return self._fetch_access_token(app_id, app_secret)
 
     def invalidate_token_cache(self) -> None:
         """A separate connection probe may have replaced our cached token."""
         with self._token_lock:
             self._token_cache.clear()
 
-    def _refresh_rejected_token(self, rejected_token: str) -> str:
-        with self._token_lock:
-            app_id, _, _ = self._credentials()
-            cached = self._token_cache.get(app_id)
-            if cached and cached[0] != rejected_token and cached[1] > self.clock() + 120:
-                return cached[0]
-            return self._access_token(force_refresh=True)
-
-    def _fetch_access_token(self, *, force_refresh: bool = False) -> str:
-        app_id, app_secret, _ = self._credentials()
-        if not app_id or not app_secret:
-            raise WechatApiError(None, "微信公众号 AppID 或 AppSecret 未配置", stage="token")
-        cached = self._token_cache.get(app_id)
-        if cached and not force_refresh and cached[1] > self.clock() + 120:
-            return cached[0]
+    def _fetch_access_token(self, app_id: str, app_secret: str) -> str:
         query = urllib.parse.urlencode(
             {"grant_type": "client_credential", "appid": app_id, "secret": app_secret}
         )
@@ -280,25 +354,6 @@ class WechatDraftPublisher:
         return token
 
     @staticmethod
-    def _prepare_upload_image(filename: str, content_type: str, content: bytes) -> tuple[str, str, bytes]:
-        """Convert WebP at the transport boundary, never mutate frozen assets.
-
-        PNG keeps transparency and avoids another lossy encoding of the source.
-        Other formats remain byte-identical; their files were validated on import.
-        """
-        is_webp = content[:4] == b"RIFF" and content[8:12] == b"WEBP"
-        if not (is_webp or content_type.lower() == "image/webp" or Path(filename).suffix.lower() == ".webp"):
-            return filename, content_type, content
-        with Image.open(BytesIO(content)) as image:
-            if getattr(image, "is_animated", False):
-                raise WechatApiError(40113, "animated WebP requires an explicit static image", stage="upload_image")
-            image = ImageOps.exif_transpose(image)
-            converted = image.convert("RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB")
-            output = BytesIO()
-            converted.save(output, format="PNG", optimize=True)
-        return f"{Path(filename).stem}.png", "image/png", output.getvalue()
-
-    @staticmethod
     def _multipart_image(filename: str, content_type: str, content: bytes) -> tuple[bytes, str]:
         boundary = f"----VisualDirector{uuid.uuid4().hex}"
         body = (
@@ -308,36 +363,37 @@ class WechatDraftPublisher:
         ).encode("utf-8") + content + f"\r\n--{boundary}--\r\n".encode("ascii")
         return body, f"multipart/form-data; boundary={boundary}"
 
-    def _upload_image(self, token: str, *, filename: str, content_type: str, content: bytes) -> dict[str, Any]:
-        body, multipart_type = self._multipart_image(filename, content_type, content)
-        endpoint = f"{self.api_base}/material/add_material?{urllib.parse.urlencode({'access_token': token, 'type': 'image'})}"
-        request = urllib.request.Request(
-            endpoint,
-            data=body,
-            headers={"Content-Type": multipart_type, "Content-Length": str(len(body))},
-            method="POST",
-        )
-        return self._open_json(request, stage="upload_image")
-
     def _upload_image_with_token_refresh(
         self,
         token: str,
         *,
+        app_id: str | None,
+        endpoint: str,
         filename: str,
         content_type: str,
         content: bytes,
     ) -> tuple[dict[str, Any], str]:
+        body, multipart_type = self._multipart_image(filename, content_type, content)
+
+        def send(current_token: str) -> dict[str, Any]:
+            params = {"access_token": current_token}
+            if endpoint == MATERIAL_ENDPOINT:
+                params["type"] = "image"
+            request = urllib.request.Request(
+                f"{self.api_base}/{endpoint}?{urllib.parse.urlencode(params)}",
+                data=body,
+                headers={"Content-Type": multipart_type, "Content-Length": str(len(body))},
+                method="POST",
+            )
+            return self._open_json(request, stage="upload_image")
+
         try:
-            return self._upload_image(
-                token, filename=filename, content_type=content_type, content=content
-            ), token
+            return send(token), token
         except WechatApiError as error:
             if error.errcode not in TOKEN_REJECTION_CODES:
                 raise
-        refreshed = self._refresh_rejected_token(token)
-        return self._upload_image(
-            refreshed, filename=filename, content_type=content_type, content=content
-        ), refreshed
+        refreshed = self._access_token(expected_app_id=app_id, rejected_token=token)
+        return send(refreshed), refreshed
 
     def _create_draft(self, token: str, article: dict[str, Any]) -> dict[str, Any]:
         endpoint = f"{self.api_base}/draft/add?{urllib.parse.urlencode({'access_token': token})}"
@@ -352,6 +408,12 @@ class WechatDraftPublisher:
 
     @staticmethod
     def _classified_error(error: BaseException, *, stage: str) -> WechatPublishResult:
+        if isinstance(error, _LocalDeliveryError):
+            return WechatPublishResult(
+                status="failed", media_id=None,
+                error={"code": error.code, "message": str(error), "retryable": False,
+                       "details": {"stage": error.stage}},
+            )
         if isinstance(error, WechatApiError):
             mapping = {
                 40001: ("wechat_token_invalid", "微信访问凭据无效。连接检测成功不代表旧凭据仍有效；请检测连接后重试，并避免多个工具同时刷新同一公众号凭据。"),
@@ -434,26 +496,22 @@ class WechatDraftPublisher:
         if body_sources - {f'asset://{a["asset_token"]}' for a in assets if a["asset_role"] != "cover"}:
             return WechatPublishResult(status="failed", media_id=None, error=self._unresolved_body_image_error())
         article_body = markup.normalize_empty_elements()
+        selected = [a for a in assets if a["asset_role"] == "cover" or f'asset://{a["asset_token"]}' in body_sources]
         try:
-            token = self._access_token()
+            if sum(a["asset_role"] == "cover" for a in selected) != 1:
+                raise _LocalDeliveryError("cover_upload_failed", "请检查封面后重新保存最终版本。")
+            app_id = self._credentials()[0]
+            uploads = _plan_uploads(selected, read_asset, clipboard=False)
+            token = self._access_token(expected_app_id=app_id)
         except (WechatApiError, urllib.error.URLError, TimeoutError, OSError, ValueError, HTTPException) as error:
             return self._classified_error(error, stage="token")
 
-        uploaded_by_hash: dict[str, dict[str, Any]] = {}
         token_to_url = {}
         cover_media_id: str | None = None
         try:
-            for asset in assets:
-                if asset["asset_role"] != "cover" and f'asset://{asset["asset_token"]}' not in body_sources:
-                    continue
-                path, content_type = read_asset(asset["id"])
-                digest = str(asset.get("output_sha256") or path)
-                uploaded = uploaded_by_hash.get(digest)
-                if uploaded and asset["asset_role"] == "cover" and not uploaded.get("media_id"):
-                    uploaded = None
-                if uploaded is None:
-                    uploaded, token = self._upload_cached_image(token, asset, path, content_type)
-                    uploaded_by_hash[digest] = uploaded
+            for upload in uploads:
+                asset = upload.asset
+                uploaded, token = self._upload_cached_image(token, upload, app_id)
                 image_url = str(uploaded.get("url") or "")
                 if asset["asset_role"] == "cover":
                     cover_media_id = str(uploaded.get("media_id") or "") or None
@@ -496,7 +554,8 @@ class WechatDraftPublisher:
             except WechatApiError as error:
                 if error.errcode not in TOKEN_REJECTION_CODES:
                     raise
-                payload = self._create_draft(self._refresh_rejected_token(token), article)
+                refreshed = self._access_token(expected_app_id=app_id, rejected_token=token)
+                payload = self._create_draft(refreshed, article)
         except (WechatApiError, urllib.error.URLError, TimeoutError, OSError, ValueError, HTTPException) as error:
             return self._classified_error(error, stage="create_draft")
         media_id = payload.get("media_id")
