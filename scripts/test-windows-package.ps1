@@ -21,13 +21,21 @@ $InstallRoot = Join-Path $TestRoot "installed"
 $HostHome = Join-Path $TestRoot "host"
 if (-not $WebBase -and $ApiBase) { $WebBase = $ApiBase -replace '/api/v1$', '' }
 if (-not $WebBase) {
-    $Listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-    try {
-        $Listener.Start()
-        $WebBase = "http://127.0.0.1:$($Listener.LocalEndpoint.Port)"
-    } finally {
-        $Listener.Stop()
+    # Some Windows hosts put dynamically allocated ports below 10000.
+    for ($Attempt = 0; $Attempt -lt 32; $Attempt++) {
+        $Port = Get-Random -Minimum 49152 -Maximum 65536
+        $Listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port)
+        try {
+            $Listener.Start()
+            $WebBase = "http://127.0.0.1:$Port"
+            break
+        } catch [Net.Sockets.SocketException] {
+            continue
+        } finally {
+            $Listener.Stop()
+        }
     }
+    if (-not $WebBase) { throw "No free high loopback port for the isolated package test." }
 }
 if (-not $ApiBase) { $ApiBase = "$WebBase/api/v1" }
 if ($WebBase -notmatch '^http://127\.0\.0\.1:([1-9][0-9]{4})$' -or

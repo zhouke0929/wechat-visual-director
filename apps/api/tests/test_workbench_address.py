@@ -1,6 +1,8 @@
 """Persistent CLI: install address, process ownership and recovery after a slow start."""
 
 import json
+import os
+import subprocess
 
 import pytest
 
@@ -109,8 +111,11 @@ def test_serve_and_stop_are_mutually_exclusive(installed):
 
 
 def test_timeout_leaves_a_stoppable_process(installed, monkeypatch):
+    def no_listener(*args, **kwargs):
+        raise ConnectionRefusedError
+
     monkeypatch.setattr(cli, "_probe_json", lambda *a, **kw: None)
-    monkeypatch.setattr(cli.socket, "create_connection", lambda *a, **kw: (_ for _ in ()).throw(ConnectionRefusedError()))
+    monkeypatch.setattr(cli.socket, "create_connection", no_listener)
     monkeypatch.setattr(cli, "_spawn_detached", lambda *a, **kw: 1234)
     with pytest.raises(cli.CliError) as error:
         cli._ensure_services(API, WEB, timeout=0)
@@ -121,3 +126,42 @@ def test_timeout_leaves_a_stoppable_process(installed, monkeypatch):
     assert code == 0 and result["stopped"] == {"api": 1234}
     assert not cli._runtime_state_path().exists()
     assert cli._connection_address() == (API, WEB)
+
+
+def test_inconclusive_process_query_protects_runtime_record(installed, monkeypatch):
+    record()
+    original = cli._runtime_state_path().read_bytes()
+
+    def inaccessible(*args, **kwargs):
+        raise PermissionError
+
+    monkeypatch.setattr(cli, "_read_process_command", inaccessible)
+    monkeypatch.setattr(cli, "_terminate_process_tree", lambda pid: pytest.fail("unverified PID"))
+    monkeypatch.setattr(cli, "_probe_json", lambda *a, **kw: pytest.fail("unexpected probe"))
+    for action in (cli._stop_services, lambda: cli._ensure_services(OTHER + "/api/v1", OTHER)):
+        with pytest.raises(cli.CliError) as exc:
+            action()
+        assert exc.value.code == "runtime_unknown"
+        assert cli._runtime_state_path().read_bytes() == original
+
+
+def test_process_missing_and_process_unreadable_are_distinct(installed, monkeypatch):
+    if os.name == "nt":
+        for status, value in ((1, ""), (0, ""), (0, "ABSENT")):
+            monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], status, value))
+            if value == "ABSENT":
+                assert cli._process_command_line(1234) is None
+            else:
+                with pytest.raises(cli.CliError, match="无法核对"):
+                    cli._process_command_line(1234)
+    else:
+        monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 1, ""))
+        monkeypatch.setattr(os, "kill", lambda pid, signal: None)
+        with pytest.raises(cli.CliError, match="无法核对"):
+            cli._process_command_line(99999999)
+
+
+def test_old_web_launcher_is_not_proof_of_ownership(installed):
+    assert not cli._matches_recorded_service("web", "pnpm dev -p 3000", {})
+    assert not cli._matches_recorded_service("api", "uvicorn visual_director.main:app --port 53241", {})
+    assert cli._matches_recorded_service("api", command(), {"api_base": API, "web_base": OTHER})

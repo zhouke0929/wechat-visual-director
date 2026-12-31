@@ -875,7 +875,9 @@ def _start_or_reuse(api_base: str, web_base: str, *, timeout: float) -> dict[str
         write_json(_runtime_state_path(), state)
         _wait_until(lambda: _probe_json(api_health_url) is not None, timeout=timeout, label="API")
         listener = _listening_process_id(api_port)
-        if listener and listener != started["api"] and _matches_api_instance(_process_command_line(listener) or "", state):
+        if listener and listener != started["api"] and _matches_recorded_service(
+            "api", _process_command_line(listener) or "", state
+        ):
             started["api"] = listener
             write_json(_runtime_state_path(), state)
         api_health = _probe_json(api_health_url)
@@ -940,13 +942,21 @@ def _port_from_url(url: str, default: int) -> int:
 
 
 def _process_command_line(pid: int) -> str | None:
+    try:
+        return _read_process_command(pid)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise CliError("runtime_unknown", "无法核对旧工作台进程，请稍后重试。", exit_code=3, retryable=True) from exc
+
+
+def _read_process_command(pid: int) -> str | None:
     if pid <= 0:
         return None
     if os.name == "nt":
         script = (
             "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-            f"$p = Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}' -ErrorAction SilentlyContinue; "
-            "if ($null -ne $p) { [Console]::Out.Write($p.CommandLine) }"
+            f"$p = Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}' -ErrorAction Stop; "
+            "if ($null -eq $p) { [Console]::Out.Write('ABSENT'); exit 0 }; "
+            "[Console]::Out.Write($p.CommandLine)"
         )
         result = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
@@ -958,12 +968,14 @@ def _process_command_line(pid: int) -> str | None:
             check=False,
         )
         value = result.stdout.strip()
-        return value or None
+        if result.returncode or not value:
+            raise OSError("Could not verify process identity")
+        return None if value == "ABSENT" else value
     proc_cmdline = Path(f"/proc/{pid}/cmdline")
     if proc_cmdline.is_file():
         try:
             return proc_cmdline.read_bytes().replace(b"\0", b" ").decode("utf-8", errors="replace").strip() or None
-        except OSError:
+        except FileNotFoundError:
             return None
     result = subprocess.run(
         ["ps", "-ww", "-p", str(pid), "-o", "command="],
@@ -974,7 +986,14 @@ def _process_command_line(pid: int) -> str | None:
         timeout=5,
         check=False,
     )
-    return result.stdout.strip() or None
+    if result.returncode == 0 and result.stdout.strip():
+        return result.stdout.strip()
+    # ps cannot distinguish a missing PID from an inaccessible one by stdout.
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None
+    raise OSError("Could not verify process identity")
 
 
 def _command_matches_service(service: str, command_line: str) -> bool:
@@ -989,18 +1008,26 @@ def _command_matches_service(service: str, command_line: str) -> bool:
     return False
 
 
-def _matches_api_instance(command_line: str, state: dict[str, Any]) -> bool:
+def _matches_recorded_service(service: str, command_line: str, state: dict[str, Any]) -> bool:
     # A recycled PID can point at another installation of the very same module.
-    try:
-        api, _ = validate_address(state["api_base"], state.get("web_base"))
-    except (KeyError, ValueError):
+    if not _command_matches_service(service, command_line):
         return False
     command = command_line.replace('"', "")
+    if service == "web" or "visual_director.service_host" not in command:
+        # Old pnpm / uvicorn hosts didn't have a per-install log argument.
+        # A generic name alone is never proof that we own the listener.
+        commands = state.get("commands")
+        saved = commands.get(service) if isinstance(commands, dict) else None
+        return bool(isinstance(saved, list) and all(isinstance(arg, str) for arg in saved)
+                    and " ".join(saved) == command and str(_project_root()) in command)
+    try:
+        # Older source checkouts could serve their UI on a separate port.
+        api, _ = validate_address(state["api_base"], None)
+    except (KeyError, ValueError):
+        return False
     port = _port_from_url(api, 80)
     if not re.search(rf"(?:^|\s)--port(?:=|\s+){port}(?:\s|$)", command):
         return False
-    if "visual_director.service_host" not in command:
-        return _command_matches_service("api", command)
     log_path = re.search(r"\s--log-file\s+(.+)$", command)
     return bool(log_path and Path(log_path[1]) == _runtime_home() / "logs" / "api.log")
 
@@ -1057,9 +1084,7 @@ def _stop_recorded_services() -> tuple[dict[str, Any], int]:
             absent[service] = pid
             remaining.pop(service, None)
             continue
-        if not _command_matches_service(service, command_line) or (
-            service == "api" and not _matches_api_instance(command_line, state)
-        ):
+        if not _matches_recorded_service(service, command_line, state):
             refused[service] = {
                 "pid": pid,
                 "reason": "process_identity_mismatch",
