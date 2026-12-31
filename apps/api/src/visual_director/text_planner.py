@@ -11,7 +11,7 @@ from .component_opportunities import component_opportunity_diagnostics
 
 
 TEXT_PLANNER_PROMPT_VERSION = "text_planner.v0.14-cover-concept"
-HOST_AGENT_PROMPT_VERSION = "host_agent_editorial_brief.v0.16-heading-roles"
+HOST_AGENT_PROMPT_VERSION = "host_agent_editorial_brief.v0.17-comparison"
 
 EDITORIAL_BRIEF_OUTPUT_RULES = [
     "输出必须是合法 JSON 对象，不要使用 Markdown 代码块。",
@@ -31,7 +31,8 @@ EDITORIAL_BRIEF_OUTPUT_RULES = [
     "logic_path 必须引用含 3–5 项的 ordered_list；before_after_timeline 必须引用恰好两项且明确为前后的列表。",
     "每个组件只引用要展示的原文，不夹带其他候选段落。concept_explainer 用于解释术语的含义，绑定 H3–H6 与紧随的定义段；合并 2–4 个连续术语时逐一列出每一对，只选一对就只展示这一对。",
     "case_card 与 faq_card 只能引用 H3–H6 子标题及其紧随段落；warning_note 只突出文章对读者明确提出的风险或适用限制，不因引用中含命令、否定词，或正文提到作者顾虑就使用。",
-    "action_checklist 与 section_summary 绑定完整原文列表；comparison_card 绑定确有两方的两项列表，或分别表达双方的两个相邻段落。不要把多方压成两方。",
+    "action_checklist 与 section_summary 绑定完整原文列表；comparison_card 只用于同一维度下确有两方可比的两项列表或两个相邻段落。不要把多方压成两方。",
+    "先看并排能否帮助读者比较。两份文件的大小可以对比；同一作者先后追问、沿着经历往下讲，连读更清楚就用 plain。不要为了对比补写立场。",
     "数据来源、资料来源、规则来源、参考来源与来源说明都使用来源小字，不得用作强组件；即使来源只概括官网、公开账号或行业资料而没有具体链接，也仍属于来源说明。",
     "quote 块不自动等于 key_evidence。感受、原话和修辞摘句保持 plain，由渲染器使用普通引用样式；无需为它们增加强组件。只有内容确实为论点提供事实、数据或来源依据时才选择 evidence_callout，不能仅因使用了引用格式而升级为证据。",
     "任意两个强组件之间至少保留一个未被组件消费的正文块。",

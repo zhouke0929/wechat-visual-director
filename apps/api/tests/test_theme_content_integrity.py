@@ -8,6 +8,7 @@ from visual_director import theme_gallery
 from visual_director.brief_compiler import visual_system_configuration
 from visual_director.component_catalog import VISUAL_SYSTEM_ORDER
 from visual_director.content_editor import validate_content_for_block
+from visual_director.editorial_brief import SectionBrief, resolve_section_bindings
 from visual_director.foundation_structure import _render_table
 from visual_director.parser import parse_markdown
 from visual_director.renderer import render_preview
@@ -38,6 +39,32 @@ def test_native_tables_keep_authored_columns_and_empty_cells(theme):
 
 
 @pytest.mark.parametrize("theme", VISUAL_SYSTEM_ORDER)
+def test_comparison_decorations_do_not_invent_a_debate_or_erase_authored_words(theme):
+    palette = visual_system_configuration(theme)["palette"]
+    # Include an older plan that paired consecutive questions, a true comparison
+    # and language the author actually used. Never strip labels from the source.
+    for left, right in [
+        ("第一次试做，我问：能跑起来吗？", "做完第三次，我问：可以给朋友试了吗？"),
+        ("演示动图占 3.8 MB。", "完整程序占 740 KB。"),
+        ("来信：我同意。", "回信：请附上对照观点。"),
+    ]:
+        parsed = parse_markdown(f"# 记录\n\n{left}\n\n{right}")
+        section = SectionBrief(
+            source_block_ids=[b.id for b in parsed.blocks[-2:]], semantic_role="comparison",
+            visual_priority="medium", component_intent="comparison_card", reasoning="并排展示。",
+        )
+        fields = resolve_section_bindings(section, {b.id: b for b in parsed.blocks}, 0)
+        markup = theme_gallery._component_specimen(
+            parsed, "comparison_card", theme, palette, {"comparison_card": fields},
+        )["html"]
+        text = BeautifulSoup(markup, "html.parser").get_text()
+        assert text.count(left) == text.count(right) == 1 and text.index(left) < text.index(right)
+        decorations = text.replace(left, "").replace(right, "")
+        for label in ("对照观点", "CONTRAST", "DEBATE", "VS", "ALTERNATIVE", "来信", "回信"):
+            assert label not in decorations, (theme, label)
+
+
+@pytest.mark.parametrize("theme", VISUAL_SYSTEM_ORDER)
 def test_each_semantic_component_keeps_its_long_bound_fields_in_order(theme):
     parsed = parse_markdown(theme_gallery.THEME_FIXTURE)
     refs_to_text = {}
@@ -58,6 +85,8 @@ def test_each_semantic_component_keeps_its_long_bound_fields_in_order(theme):
     for role, fields in bindings.items():
         markup = theme_gallery._component_specimen(parsed, role, theme, palette, bindings)["html"]
         text = BeautifulSoup(markup, "html.parser").get_text()
+        for label in ("来信：", "回信：", "开篇提问", "CASE / 01", "ALTERNATIVE B"):
+            assert label not in text, (theme, role, label)
         refs = [ref for value in fields.values() for ref in (value if isinstance(value, list) else [value])]
         cursor = 0
         for ref in refs:

@@ -667,7 +667,7 @@ def _render_native_semantic(
             return (
                 f'<section style="margin:29px 0;border:1px solid {primary};background-color:{surface};">'
                 f'<p style="height:7px;margin:0;background-color:{primary};"><span style="display:block;width:27%;height:7px;background-color:{secondary};">&#160;</span></p>'
-                f'<section style="border-bottom:1px solid #B7C5C0;white-space:normal;"><span style="{sizing}display:inline-block;width:25%;padding:15px 8px;color:{accent};font-family:Georgia,serif;font-size:10px;font-weight:800;letter-spacing:.12em;vertical-align:top;">CASE / 01</span>'
+                f'<section style="border-bottom:1px solid #B7C5C0;white-space:normal;"><span style="{sizing}display:inline-block;width:25%;padding:15px 8px;color:{accent};font-family:Georgia,serif;font-size:10px;font-weight:800;letter-spacing:.12em;vertical-align:top;">CASE</span>'
                 f'<strong style="box-sizing:border-box;display:inline-block;width:75%;padding:13px 13px;border-left:1px solid #B7C5C0;color:{primary};font-size:17px;line-height:1.55;vertical-align:top;">{title}</strong></section>'
                 f'<p style="margin:0;padding:15px 16px 17px;color:{ink};font-size:15px;line-height:1.84;">{body}</p></section>'
             )
@@ -887,8 +887,8 @@ def _render_native_semantic(
         if variant == "advice_letter":
             return (
                 f'<section style="margin:29px 0;padding:18px 17px;border:1px solid #E2CEB1;border-radius:3px 18px 4px 18px;background-color:#FFF8EC;box-shadow:5px 5px 0 {accent_pale};">'
-                f'<p style="margin:0 0 12px;color:{ink};font-family:Georgia,\'Noto Serif SC\',serif;font-size:17px;font-weight:750;line-height:1.68;">来信：{question}</p>'
-                f'<p style="margin:0;padding-top:12px;border-top:1px dashed #D7C3A6;color:#4A514D;font-size:15px;line-height:1.84;">回信：{answer}</p></section>'
+                f'<p style="margin:0 0 12px;color:{ink};font-family:Georgia,\'Noto Serif SC\',serif;font-size:17px;font-weight:750;line-height:1.68;">问：{question}</p>'
+                f'<p style="margin:0;padding-top:12px;border-top:1px dashed #D7C3A6;color:#4A514D;font-size:15px;line-height:1.84;">答：{answer}</p></section>'
             )
         if variant == "campus_dialogue":
             return (
@@ -961,16 +961,16 @@ def _render_native_semantic(
                 f'<span style="display:block;margin-bottom:11px;color:{accent};font-family:Georgia,serif;font-size:28px;font-weight:800;">A</span>'
                 f'<p style="margin:0;color:{ink};font-size:14px;line-height:1.75;">{left}</p></section>'
                 f'<section style="box-sizing:border-box;display:inline-block;width:62%;margin-top:14px;padding:15px 0 17px 17px;border-left:1px solid #AEBBB5;background-color:{pale};vertical-align:top;">'
-                f'<span style="display:block;margin-bottom:9px;color:{primary};font-family:Georgia,serif;font-size:18px;font-weight:800;">B / CONTRAST</span>'
+                f'<span style="display:block;margin-bottom:9px;color:{primary};font-family:Georgia,serif;font-size:18px;font-weight:800;">B</span>'
                 f'<p style="margin:0;color:{ink};font-size:14px;line-height:1.78;">{right}</p></section>'
                 f'</section>'
             )
         if variant == "debate_cards":
             return (
                 f'<section style="margin:31px 0;padding:15px 10px;background-color:{secondary_pale};white-space:normal;">'
-                f'<p style="margin:-23px 0 15px;text-align:center;"><span style="display:inline-block;padding:4px 12px;background-color:{primary};color:#FFFFFF;font-size:9px;font-weight:800;letter-spacing:.14em;">CAMPUS DEBATE</span></p>'
+                f'<p style="margin:-23px 0 15px;text-align:center;"><span style="display:inline-block;padding:4px 12px;background-color:{primary};color:#FFFFFF;font-size:9px;font-weight:800;letter-spacing:.14em;">CAMPUS PAIR</span></p>'
                 f'<section style="box-sizing:border-box;display:inline-block;width:46%;padding:15px 13px;border-top:5px solid {accent};background-color:{surface};transform:rotate(-1deg);vertical-align:top;"><p style="margin:0;color:{ink};font-size:14px;line-height:1.78;">{left}</p></section>'
-                f'<span style="display:inline-block;width:8%;padding-top:45px;color:{sky};font-family:Georgia,serif;font-size:14px;font-weight:800;text-align:center;vertical-align:top;">VS</span>'
+                f'<span style="display:inline-block;width:8%;padding-top:45px;color:{sky};font-family:Georgia,serif;font-size:14px;font-weight:800;text-align:center;vertical-align:top;">·</span>'
                 f'<section style="box-sizing:border-box;display:inline-block;width:46%;margin-top:17px;padding:15px 13px;border-bottom:5px solid {primary};background-color:{surface};transform:rotate(1deg);vertical-align:top;"><p style="margin:0;color:{ink};font-size:14px;line-height:1.78;">{right}</p></section></section>'
             )
         if variant == "soft_split":
@@ -996,7 +996,7 @@ def _render_native_semantic(
                 f'<span style="display:block;margin-bottom:14px;color:{accent};font-family:Georgia,serif;font-size:35px;font-weight:800;line-height:1;">A</span>'
                 f'<p style="margin:0;color:{ink};font-size:14px;line-height:1.8;">{left}</p></section>'
                 f'<section style="box-sizing:border-box;display:inline-block;width:58%;min-width:0;min-height:164px;margin-top:18px;padding:15px 0 18px 17px;background-color:{pale};overflow-wrap:anywhere;vertical-align:top;">'
-                f'<span style="display:block;max-width:100%;margin-bottom:12px;color:{primary};font-family:Georgia,serif;font-size:18px;font-weight:800;line-height:1.25;overflow-wrap:anywhere;">B / 对照观点</span>'
+                f'<span style="display:block;max-width:100%;margin-bottom:12px;color:{primary};font-family:Georgia,serif;font-size:18px;font-weight:800;line-height:1.25;overflow-wrap:anywhere;">B</span>'
                 f'<p style="margin:0;color:{ink};font-size:14px;font-weight:700;line-height:1.8;">{right}</p></section></section>'
             )
         if variant == "dual_channel":

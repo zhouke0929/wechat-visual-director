@@ -688,7 +688,8 @@ def test_editorial_comparison_uses_mobile_safe_columns() -> None:
         },
         article,
     )
-    assert "B / 对照观点" in document
+    assert ">A</span>" in document and ">B</span>" in document
+    assert "对照观点" not in document
     assert "COUNTERPOINT" not in document
     assert document.count("overflow-wrap:anywhere") >= 3
 

@@ -31,6 +31,26 @@ REVISION = "10e5661afbe39e9999c7e8a3b5ca943f67c12ba5"
 MODES = {"default": {}, "legacy": {"WVD_RENDERER_PILOT": "0"},
          "structure": {"WVD_RENDERER_PILOT": "1"},
          "reading": {"WVD_RENDERER_PILOT": "1", "WVD_READING_RULES_PILOT": "1"}}
+# Neutral captions apply to all newly rendered themes, independent of the
+# typography switches. The archived v1 oracle and frozen HTML stay intact.
+NEUTRAL_CAPTIONS = {
+    "business_review/before_after_timeline": "9d09fb8730b3b2da463bce33a2c603161f3069f70e0914d0b66a1ea669cd4092",
+    "business_review/comparison_card": "fd564cfb0f4e7cfc2e56ffe2b003e403a6f2d7a1707f0854e4fafedb7c1b9cbb",
+    "business_review/question_hook": "4dc3ec0db7cd9ddccc3d949eb5584b6785c67bf64fa6c4407f55681e722e00dd",
+    "cinematic_story/question_hook": "edbdb4545311ffdb9cdd328957cf185a1784518725d43902a6718dec845cd8cf",
+    "editorial_contrast/comparison_card": "1589c185510b7c1d98236e8d16684f8d6a649183274311a0d222777a7e77d8f7",
+    "pop_poster/question_hook": "f5f1cf6cd1d741608242993ca8b75c2ef4b87a0155a2ac5612a07593609c54b8",
+    "structured_grid/case_card": "e49496213a29b26720ab1725cd05c6a99470651f9ba9b286ce4b27bc9093104e",
+    "structured_grid/comparison_card": "ca5ee994888b1fa9983df6a06b372adc419e867c214001c56727ea5ab1e2bac2",
+    "vintage_press/question_hook": "8d14103cbbc8fd08d99f474d8dcae34e4547abeac02fddffe3a61b4f0722580c",
+    "warm_humanist/faq_card": "1cdd7b85f8f003b44950c29aa3afe2a5177e97aad482bcd97fba75a4b6f5b265",
+    "warm_humanist/whole_article": "e2efa22cc612768ceee40ae0e9dfbf4be90e5a0c97b3feeead02a99c5b12193d",
+    "youth_campus/comparison_card": "85fa8edc85fb0102624a3783e0227e319dffedd55375034f4f7f065c47568ca0",
+}
+LEGACY_NEUTRAL_CAPTIONS = {
+    "structured_grid/case_card": "186cabe404a726167bb4ca4cb45dd19f30ad8d458b18cf81e09a358354f7dc20",
+    "warm_humanist/whole_article": "8ef700b00e4f3be87a1bde448038bdeafbc07ccfa393b9243de45808cd312ef8",
+}
 # Digests from the approved isolated poster/step trial, not a refresh of v1.
 # The legacy rollback digests always remain pinned to v1.
 APPROVED_POSTER_STEPS = {
@@ -64,7 +84,6 @@ STORYBOARD_SAMPLES = {
 APPROVED_INK_SAMPLES = {
     "future_tech/before_after_timeline": "92af0435957fee4d454100a5458c3975fa0ba6a1c6805e10c27a6cbdbfb997b1",
     "warm_humanist/paragraph": "354209311ef7b09ba31bc3079fb6910d4757e8805709109367fbf21a0c1fc919",
-    "warm_humanist/whole_article": "8c3239df994812884f58352a7b860ea8a0582d359a90ce5468bfa9a7bf803a42",
 }
 # S5/15a: replace the natural atlas leaf image, retaining the legacy baseline.
 ATLAS_LEAF_SAMPLES = {
@@ -100,7 +119,6 @@ GRID_REGISTER_SAMPLES = {
     "structured_grid/quote": "2686b8d9a748efe6bd8aa89929244e88ae51cfc4be80bb5cd737a65f3393e56f",
     "structured_grid/evidence_callout": "df6990d73d15daed3b5d03b1ff1fe5cb54ad54d7cc73a39f2b947c08352d4fdc",
     "structured_grid/concept_explainer": "e372945daf50b026f1efd3d8da074904dc00297b2c3db315f499e18f51538dde",
-    "structured_grid/case_card": "61815b16e7238bfbeff2848ed9c65e8abf3423636939d4ddcfa71245aff7d6ca",
     "structured_grid/whole_article": "4f3f7b6bc9a94b1c9cfb1b85b1d81c98c23746619c401584daf6f11e0884ba21",
     "structured_grid/logic_path_stress": "39a2e0bb3ac17dfd689055288a00a0b413522ea00baf2b41e237f6389f2a15d4",
 }
@@ -220,6 +238,9 @@ def test_complete_catalog_matches_pinned_renderer(mode, fixed_catalog):
         overlay = json.loads(ORACLE.with_name("catalog-v1.0.0-darwin.json").read_text(encoding="utf-8"))
         assert overlay["revision"] == REVISION
         expected.update(overlay[mode])
+    expected.update(NEUTRAL_CAPTIONS)
+    if mode == "legacy":
+        expected.update(LEGACY_NEUTRAL_CAPTIONS)
     # The WeChat-safe table border applies even with typography pilots off.
     expected["structured_grid/table"] = "938403058398ae80660e677c43e7918af7948074fbffc6f2daa593f7684288e9"
     if mode == "legacy":

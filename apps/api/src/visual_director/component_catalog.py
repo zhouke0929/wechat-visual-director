@@ -473,7 +473,7 @@ COMPONENT_CATALOG: dict[str, dict[str, Any]] = {
         "system_variants": {
             "light_reading": {"value": "orbit_comparison", "label": "轻盈·环流对照"},
             "warm_humanist": {"value": "postcard_split", "label": "人文·相册对页"},
-            "youth_campus": {"value": "debate_cards", "label": "校园·辩题对页"},
+            "youth_campus": {"value": "debate_cards", "label": "校园·并排对照"},
             "editorial_contrast": {"value": "editorial_split", "label": "编辑·对开版面"},
             "structured_grid": {"value": "split_ledger", "label": "网格·错位账页"},
             "future_tech": {"value": "dual_channel", "label": "科技·双页对照"},

@@ -553,6 +553,29 @@ def test_requested_plain_and_unmentioned_warnings_both_remain_plain() -> None:
     assert "不适用对外发布" in preview and "删除原始记录" in preview
 
 
+def test_follow_up_questions_chosen_as_plain_remain_in_reading_order() -> None:
+    first, second = "头一天，我问：能做出来吗？", "隔天我又问：别人也能用吗？"
+    parsed, plan = _compile_with_sections(f"# 试做\n\n{first}\n\n{second}", [{
+        "source_block_ids": ["block-002", "block-003"], "semantic_role": "plain_narrative",
+        "visual_priority": "medium", "component_intent": "plain", "reasoning": "作者在接着讲经历。",
+    }])
+    assert plan["slots"] == []
+    preview = render_preview(parsed, plan)
+    assert preview.index(first) < preview.index(second)
+
+
+def test_host_can_compare_two_quantities_without_a_suggested_component() -> None:
+    first, second = "原始素材包需要 860 MB。", "压缩版只要 24 MB。"
+    parsed, plan = _compile_with_sections(f"# 带走资料\n\n两份包包含相同的素材。\n\n{first}\n\n{second}", [{
+        "source_block_ids": ["block-003", "block-004"], "semantic_role": "comparison",
+        "visual_priority": "high", "component_intent": "comparison_card", "reasoning": "比较同一份资料的大小。",
+    }])
+    assert "comparison_card" not in component_opportunity_diagnostics(parsed)["eligible_component_types"]
+    assert [s["component_type"] for s in plan["slots"]] == ["comparison_card"]
+    preview = render_preview(parsed, plan)
+    assert preview.index(first) < preview.index(second)
+
+
 def test_unrequested_sequence_and_comparison_keep_source_structure() -> None:
     parsed, plan = _compile_with_sections("""# 办理流程
 
